@@ -1343,112 +1343,127 @@ struct SettingsView: View {
                         }
                     }
                 case .playback:
-                    card(title: "播放", note: nil) {
-                        Toggle("弹幕默认开启", isOn: $danmakuDefaultOn).foregroundColor(Theme.text)
-                        Toggle("自动连播下一集（预留）", isOn: $autoNext).foregroundColor(Theme.text)
-                        Text("手势：双击左右快退/快进 10 秒，长按 2 倍速，横滑调进度，左半屏竖滑调亮度，右半屏竖滑调音量。播放器支持画中画小窗口与全屏。")
-                            .font(.caption).foregroundColor(Theme.secondary)
-                    }
+                    playbackSection
                 case .appearance:
-                    card(title: "外观", note: "主题色、深浅模式与海报样式，修改后立即生效并保存。") {
-                        Text("主题色").foregroundColor(Theme.text)
-                        HStack(spacing: 14) {
-                            ForEach(Array([("green", "竹绿", Color(red: 0.16, green: 0.85, blue: 0.55)),
-                                     ("pink", "粉色", Color(red: 1.0, green: 0.42, blue: 0.62)),
-                                     ("blue", "蓝色", Color(red: 0.25, green: 0.62, blue: 1.0)),
-                                     ("purple", "紫色", Color(red: 0.66, green: 0.45, blue: 1.0)),
-                                     ("orange", "橙色", Color(red: 1.0, green: 0.58, blue: 0.20)),
-                                     ("red", "红色", Color(red: 1.0, green: 0.32, blue: 0.32))].enumerated()), id: \.offset) { _, item in
-                                Button {
-                                    accentName = item.0; appearance.bump()
-                                } label: {
-                                    VStack(spacing: 5) {
-                                        Circle().fill(item.2).frame(width: 38, height: 38)
-                                            .overlay(Circle().stroke(Color.white,
-                                                lineWidth: accentName == item.0 ? 3 : 0))
-                                        Text(item.1).font(.caption)
-                                            .foregroundColor(accentName == item.0 ? Theme.accent : Theme.secondary)
-                                    }
-                                    .frame(minWidth: 48, minHeight: 64)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        HStack {
-                            Text("深浅模式").foregroundColor(Theme.text)
-                            Spacer()
-                            Picker("", selection: Binding(
-                                get: { appearanceMode },
-                                set: { appearanceMode = $0; appearance.bump() })) {
-                                Text("深色").tag("dark")
-                                Text("浅色").tag("light")
-                                Text("跟随系统").tag("system")
-                            }
-                            .pickerStyle(.segmented)
-                            .frame(maxWidth: 300)
-                        }
-                        HStack {
-                            Text("海报圆角").foregroundColor(Theme.text)
-                            Slider(value: Binding(
-                                get: { posterRadius },
-                                set: { posterRadius = $0; appearance.bump() }), in: 0...24, step: 2)
-                            Text("\(Int(posterRadius))").foregroundColor(Theme.secondary)
-                                .frame(width: 30)
-                        }
-                        HStack {
-                            Text("海报大小").foregroundColor(Theme.text)
-                            Spacer()
-                            Picker("", selection: Binding(
-                                get: { gridMin },
-                                set: { gridMin = $0; appearance.bump() })) {
-                                Text("紧凑").tag(100.0)
-                                Text("标准").tag(118.0)
-                                Text("大图").tag(142.0)
-                            }
-                            .pickerStyle(.segmented)
-                            .frame(maxWidth: 300)
-                        }
-                        Divider().background(Theme.text.opacity(0.1))
-                        Text("应用图标").foregroundColor(Theme.text)
-                        HStack(spacing: 10) {
-                            ForEach(Array([("奶牛", nil as String?), ("奶牛特写", "AppIconCow"), ("奶牛全景", "AppIconGreen"), ("奶牛粉框", "AppIconPink")].enumerated()), id: \.offset) { _, item in
-                                Button(item.0) {
-                                    if UIApplication.shared.supportsAlternateIcons {
-                                        UIApplication.shared.setAlternateIconName(item.1) { _ in }
-                                    }
-                                }
-                                .font(.caption).foregroundColor(Theme.accent)
-                                .padding(.horizontal, 10).padding(.vertical, 8)
-                                .background(Theme.cardLight).cornerRadius(9)
-                            }
-                        }
-                        Text("开机画面").foregroundColor(Theme.text)
-                        TextField("开机文字（例如：CatTV 陪你看剧）", text: $splashText)
-                            .foregroundColor(Theme.text)
-                            .padding(10).background(Theme.cardLight).cornerRadius(9)
-                        Picker("开机样式", selection: $splashStyle) {
-                            Text("奶牛大图").tag("cow")
-                            Text("简洁文字").tag("text")
-                            Text("关闭").tag("off")
-                        }.pickerStyle(.segmented)
-                    }
+                    appearanceSection
                 case .about:
-                    card(title: "关于", note: nil) {
-                        HStack {
-                            Text("版本").foregroundColor(Theme.text)
-                            Spacer()
-                            Text("1.5.0").foregroundColor(Theme.secondary)
-                        }
-                        Text("CatTV iOS 版不内置任何片源，所有内容来自你自己添加的源。请只添加你有权使用的源。")
-                            .font(.caption).foregroundColor(Theme.secondary)
-                    }
+                    aboutSection
                 }
             }
             .padding(16)
         }
     }
 
+
+
+    private var appearanceSection: some View {
+                card(title: "外观", note: "主题色、深浅模式与海报样式，修改后立即生效并保存。") {
+                    Text("主题色").foregroundColor(Theme.text)
+                    HStack(spacing: 14) {
+                        ForEach(Array([("green", "竹绿", Color(red: 0.16, green: 0.85, blue: 0.55)),
+                                 ("pink", "粉色", Color(red: 1.0, green: 0.42, blue: 0.62)),
+                                 ("blue", "蓝色", Color(red: 0.25, green: 0.62, blue: 1.0)),
+                                 ("purple", "紫色", Color(red: 0.66, green: 0.45, blue: 1.0)),
+                                 ("orange", "橙色", Color(red: 1.0, green: 0.58, blue: 0.20)),
+                                 ("red", "红色", Color(red: 1.0, green: 0.32, blue: 0.32))].enumerated()), id: \.offset) { _, item in
+                            Button {
+                                accentName = item.0; appearance.bump()
+                            } label: {
+                                VStack(spacing: 5) {
+                                    Circle().fill(item.2).frame(width: 38, height: 38)
+                                        .overlay(Circle().stroke(Color.white,
+                                            lineWidth: accentName == item.0 ? 3 : 0))
+                                    Text(item.1).font(.caption)
+                                        .foregroundColor(accentName == item.0 ? Theme.accent : Theme.secondary)
+                                }
+                                .frame(minWidth: 48, minHeight: 64)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    HStack {
+                        Text("深浅模式").foregroundColor(Theme.text)
+                        Spacer()
+                        Picker("", selection: Binding(
+                            get: { appearanceMode },
+                            set: { appearanceMode = $0; appearance.bump() })) {
+                            Text("深色").tag("dark")
+                            Text("浅色").tag("light")
+                            Text("跟随系统").tag("system")
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(maxWidth: 300)
+                    }
+                    HStack {
+                        Text("海报圆角").foregroundColor(Theme.text)
+                        Slider(value: Binding(
+                            get: { posterRadius },
+                            set: { posterRadius = $0; appearance.bump() }), in: 0...24, step: 2)
+                        Text("\(Int(posterRadius))").foregroundColor(Theme.secondary)
+                            .frame(width: 30)
+                    }
+                    HStack {
+                        Text("海报大小").foregroundColor(Theme.text)
+                        Spacer()
+                        Picker("", selection: Binding(
+                            get: { gridMin },
+                            set: { gridMin = $0; appearance.bump() })) {
+                            Text("紧凑").tag(100.0)
+                            Text("标准").tag(118.0)
+                            Text("大图").tag(142.0)
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(maxWidth: 300)
+                    }
+                    Divider().background(Theme.text.opacity(0.1))
+                    Text("应用图标").foregroundColor(Theme.text)
+                    HStack(spacing: 10) {
+                        ForEach(Array([("奶牛", nil as String?), ("奶牛特写", "AppIconCow"), ("奶牛全景", "AppIconGreen"), ("奶牛粉框", "AppIconPink")].enumerated()), id: \.offset) { _, item in
+                            Button(item.0) {
+                                if UIApplication.shared.supportsAlternateIcons {
+                                    UIApplication.shared.setAlternateIconName(item.1) { _ in }
+                                }
+                            }
+                            .font(.caption).foregroundColor(Theme.accent)
+                            .padding(.horizontal, 10).padding(.vertical, 8)
+                            .background(Theme.cardLight).cornerRadius(9)
+                        }
+                    }
+                    Text("开机画面").foregroundColor(Theme.text)
+                    TextField("开机文字（例如：CatTV 陪你看剧）", text: $splashText)
+                        .foregroundColor(Theme.text)
+                        .padding(10).background(Theme.cardLight).cornerRadius(9)
+                    Picker("开机样式", selection: $splashStyle) {
+                        Text("奶牛大图").tag("cow")
+                        Text("简洁文字").tag("text")
+                        Text("关闭").tag("off")
+                    }.pickerStyle(.segmented)
+                }
+    }
+
+
+    private var playbackSection: some View {
+                card(title: "播放", note: nil) {
+                    Toggle("弹幕默认开启", isOn: $danmakuDefaultOn).foregroundColor(Theme.text)
+                    Toggle("自动连播下一集（预留）", isOn: $autoNext).foregroundColor(Theme.text)
+                    Text("手势：双击左右快退/快进 10 秒，长按 2 倍速，横滑调进度，左半屏竖滑调亮度，右半屏竖滑调音量。播放器支持画中画小窗口与全屏。")
+                        .font(.caption).foregroundColor(Theme.secondary)
+                }
+    }
+
+
+    private var aboutSection: some View {
+                card(title: "关于", note: nil) {
+                    HStack {
+                        Text("版本").foregroundColor(Theme.text)
+                        Spacer()
+                        Text("1.5.0").foregroundColor(Theme.secondary)
+                    }
+                    Text("CatTV iOS 版不内置任何片源，所有内容来自你自己添加的源。请只添加你有权使用的源。")
+                        .font(.caption).foregroundColor(Theme.secondary)
+                }
+    }
 
     private var cloudSection: some View {
         card(title: "网盘源", note: "单独分类，不混在点播源里。WebDAV/Alist 可直接浏览播放；阿里云盘/夸克需账号登录授权，CatTV 不能代登录，只能保存分享链接并提示限制。") {
