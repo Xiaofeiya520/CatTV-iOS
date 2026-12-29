@@ -938,9 +938,19 @@ struct PlayPageView: View {
         guard let ep = currentEpisode else { return }
         var resumeAt: Double = 0
         let recordID = (source?.url ?? shown.sourceURL) + "|" + shown.id + "|" + ep.url
-        if resume, let record = history.records.first(where: { $0.id == recordID }),
-           record.position > 5, record.duration == 0 || record.position < record.duration - 10 {
-            resumeAt = record.position
+        if resume {
+            // 同源记录优先；换源后按片名+集数找回上次进度续播
+            let epDigits = ep.name.filter { $0.isNumber }
+            let record = history.records.first(where: { $0.id == recordID })
+                ?? history.records.first(where: {
+                    $0.name == shown.name &&
+                    ($0.episodeName == ep.name ||
+                     (!epDigits.isEmpty && $0.episodeName.filter { $0.isNumber } == epDigits))
+                })
+            if let record = record, record.position > 5,
+               record.duration == 0 || record.position < record.duration - 10 {
+                resumeAt = record.position
+            }
         }
         history.upsert(WatchRecord(
             id: recordID, vodID: shown.id, name: shown.name, pic: shown.pic,
