@@ -4,7 +4,6 @@ import UIKit
 import UniformTypeIdentifiers
 import Speech
 import ImageIO
-import MobileCoreServices
 
 // MARK: - 通用请求头 / 测速
 
@@ -432,7 +431,7 @@ enum CaptureService {
         }
         guard frames.count > 2 else { return nil }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("cattv-\(Int(Date().timeIntervalSince1970)).gif")
-        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, kUTTypeGIF, frames.count, nil) else { return nil }
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.gif.identifier as CFString, frames.count, nil) else { return nil }
         let props = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary
         CGImageDestinationSetProperties(dest, props)
         let frameProps = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 0.125]] as CFDictionary

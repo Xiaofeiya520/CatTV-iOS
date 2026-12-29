@@ -1412,7 +1412,7 @@ struct SettingsView: View {
                         Divider().background(Theme.text.opacity(0.1))
                         Text("应用图标").foregroundColor(Theme.text)
                         HStack(spacing: 10) {
-                            ForEach([("奶牛", nil as String?), ("奶牛特写", "AppIconCow"), ("奶牛全景", "AppIconGreen"), ("奶牛粉框", "AppIconPink")], id: \.0) { item in
+                            ForEach(Array([("奶牛", nil as String?), ("奶牛特写", "AppIconCow"), ("奶牛全景", "AppIconGreen"), ("奶牛粉框", "AppIconPink")].enumerated()), id: \.offset) { _, item in
                                 Button(item.0) {
                                     if UIApplication.shared.supportsAlternateIcons {
                                         UIApplication.shared.setAlternateIconName(item.1) { _ in }
