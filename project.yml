@@ -9,6 +9,18 @@ targets:
     platform: iOS
     sources:
       - CatTV
+      - path: CatTV/AppIconCow@2x.png
+        buildPhase: resources
+      - path: CatTV/AppIconCow@3x.png
+        buildPhase: resources
+      - path: CatTV/AppIconGreen@2x.png
+        buildPhase: resources
+      - path: CatTV/AppIconGreen@3x.png
+        buildPhase: resources
+      - path: CatTV/AppIconPink@2x.png
+        buildPhase: resources
+      - path: CatTV/AppIconPink@3x.png
+        buildPhase: resources
     info:
       path: CatTV/Info.plist
       properties:
@@ -50,25 +62,25 @@ targets:
               UIPrerenderedIcon: true
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
-    postBuildScripts:
+    preBuildScripts:
       - name: Generate alternate icons into app bundle
         script: |
           if [ -f "$SRCROOT/icon.b64" ]; then
-            base64 -D -i "$SRCROOT/icon.b64" -o "$DERIVED_FILE_DIR/cattv-icon-1024.png" || true
+            base64 -D -i "$SRCROOT/icon.b64" -o "/tmp/cattv-icon-1024.png" || true
             for spec in "AppIconCow 0" "AppIconGreen 1" "AppIconPink 2"; do
               set -- $spec
               name=$1; mode=$2
               for px in 120 180; do
                 suffix="@2x"; if [ "$px" = "180" ]; then suffix="@3x"; fi
-                src="$DERIVED_FILE_DIR/cattv-icon-1024.png"
+                src="/tmp/cattv-icon-1024.png"
                 if [ "$mode" = "1" ]; then
-                  sips --cropToHeightWidth 760 760 "$src" --out "$DERIVED_FILE_DIR/cattv-crop.png" >/dev/null || true
-                  src="$DERIVED_FILE_DIR/cattv-crop.png"
+                  sips --cropToHeightWidth 760 760 "$src" --out "/tmp/cattv-crop.png" >/dev/null || true
+                  src="/tmp/cattv-crop.png"
                 elif [ "$mode" = "2" ]; then
-                  sips --padToHeightWidth 1200 1200 --padColor FFE4EC "$src" --out "$DERIVED_FILE_DIR/cattv-pad.png" >/dev/null || true
-                  src="$DERIVED_FILE_DIR/cattv-pad.png"
+                  sips --padToHeightWidth 1200 1200 --padColor FFE4EC "$src" --out "/tmp/cattv-pad.png" >/dev/null || true
+                  src="/tmp/cattv-pad.png"
                 fi
-                sips -z $px $px "$src" --out "$TARGET_BUILD_DIR/$WRAPPER_NAME/$name$suffix.png" >/dev/null || true
+                sips -z $px $px "$src" --out "$SRCROOT/CatTV/$name$suffix.png" >/dev/null || true
               done
             done
           fi
@@ -81,3 +93,4 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ENABLE_USER_SCRIPT_SANDBOXING: "NO"
