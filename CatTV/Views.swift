@@ -2678,8 +2678,14 @@ struct AddSourceView: View {
                     Section(header: Text("TVBox / FongMi JSON 接口"),
                             footer: Text("给配置起个名字，导入的源会按这个名字分组折叠展示，不会全部平铺。支持一行一个 JSON 链接批量导入；开启自动更新后，启动时会自动重新拉取合并，失效站点会标记。也可以直接粘贴 JSON 文本（文本导入不能自动更新）。type=1 苹果CMS 站点可选；lives 导入直播源；danmaku 导入弹幕源；JS/JAR 跳过并计数。")) {
                         TextField("配置名称（例如：单仓聚合）", text: $configName)
-                        TextEditor(text: $url).frame(minHeight: 110)
-                            .autocapitalization(.none).disableAutocorrection(true)
+                        ZStack(alignment: .topLeading) {
+                            if url.isEmpty {
+                                Text("JSON 链接，一行一个").foregroundColor(.secondary)
+                                    .padding(.top, 8).padding(.leading, 5)
+                            }
+                            TextEditor(text: $url).frame(height: 56)
+                                .autocapitalization(.none).disableAutocorrection(true)
+                        }
                         Toggle("自动更新（JSON 链接）", isOn: $autoUpdate)
                         Button(importing ? "导入中…" : "导入配置") {
                             Task { await importTVBox() }
