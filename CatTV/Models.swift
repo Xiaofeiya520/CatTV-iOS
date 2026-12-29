@@ -32,6 +32,7 @@ struct VodItem: Identifiable, Equatable {
     var typeName: String
     var playFrom: String
     var playURL: String
+    var score: String = ""
 }
 
 struct Episode: Identifiable, Equatable {
@@ -52,4 +53,19 @@ struct LiveChannel: Identifiable, Equatable {
     var group: String
     var url: String
     var logo: String
+}
+
+struct WatchRecord: Identifiable, Codable, Equatable {
+    var id: String
+    var vodID: String
+    var name: String
+    var pic: String
+    var remarks: String
+    var episodeName: String
+    var episodeURL: String
+    var sourceName: String
+    var sourceURL: String
+    var position: Double
+    var duration: Double
+    var updatedAt: Date
 }

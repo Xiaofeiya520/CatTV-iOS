@@ -87,7 +87,8 @@ enum CMSService {
                     content: stripHTML(stringValue(v["vod_content"])),
                     typeName: stringValue(v["type_name"]),
                     playFrom: stringValue(v["vod_play_from"]),
-                    playURL: stringValue(v["vod_play_url"])
+                    playURL: stringValue(v["vod_play_url"]),
+                    score: stringValue(v["vod_score"])
                 ))
             }
         }
