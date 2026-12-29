@@ -454,7 +454,7 @@ struct HomeView: View {
         .background(.ultraThinMaterial)
     }
 
-    // 搜索面板（图6）：最近搜索 + 热搜两列排名
+    // 搜索面板：只留最近搜索（热搜已按用户要求删除）
     private var searchPanel: some View {
         ScrollView(.vertical, showsIndicators: false) {
         VStack(alignment: .leading, spacing: 14) {
@@ -477,60 +477,6 @@ struct HomeView: View {
                             .padding(.horizontal, 12).padding(.vertical, 7)
                             .background(Theme.cardLight).cornerRadius(16)
                             .buttonStyle(.plain)
-                    }
-                }
-            }
-            Text("热播 · 当前源").font(.headline).foregroundColor(Theme.text)
-            if recommend.isEmpty {
-                let hot = SearchMemory.hotWords
-                LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading),
-                                    GridItem(.flexible(), alignment: .leading)], alignment: .leading, spacing: 12) {
-                    ForEach(Array(hot.prefix(10).enumerated()), id: \.offset) { index, word in
-                        Button {
-                            keyword = word; showSearchPanel = false; startSearch()
-                        } label: {
-                            HStack(spacing: 10) {
-                                Text("\(index + 1)").font(.subheadline).bold()
-                                    .foregroundColor(index < 3 ? Theme.score : Theme.secondary)
-                                    .frame(width: 18, alignment: .leading)
-                                Text(word).foregroundColor(Theme.text).lineLimit(1)
-                            }
-                            .contentShape(Rectangle())
-                        }.buttonStyle(.plain)
-                    }
-                }
-            } else {
-                // 当前源主页推荐/热播，点击直接播放
-                LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading),
-                                    GridItem(.flexible(), alignment: .leading)], alignment: .leading, spacing: 12) {
-                    ForEach(Array(recommend.prefix(10).enumerated()), id: \.element.id) { index, item in
-                        NavigationLink(destination: DetailView(item: item, source: source)) {
-                            HStack(spacing: 8) {
-                                Text("\(index + 1)").font(.subheadline).bold()
-                                    .foregroundColor(index < 3 ? Theme.score : Theme.secondary)
-                                    .frame(width: 18, alignment: .leading)
-                                PosterImage(urlString: item.pic)
-                                    .frame(width: 30, height: 42).clipped()
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(item.name).foregroundColor(Theme.text).lineLimit(1)
-                                    Text([item.score, item.year, item.typeName]
-                                        .filter { !$0.isEmpty && $0 != "0" && $0 != "0.0" }
-                                        .joined(separator: " · "))
-                                        .font(.caption2).foregroundColor(Theme.secondary).lineLimit(1)
-                                }
-                                Spacer(minLength: 0)
-                                Image(systemName: "play.circle.fill")
-                                    .foregroundColor(Theme.accent)
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .simultaneousGesture(TapGesture().onEnded {
-                            showSearchPanel = false
-                            UIApplication.shared.sendAction(
-                                #selector(UIResponder.resignFirstResponder),
-                                to: nil, from: nil, for: nil)
-                        })
                     }
                 }
             }
