@@ -405,7 +405,7 @@ struct HomeView: View {
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
             .background(Theme.card)
-            .cornerRadius(10)
+            .clipShape(Capsule())
             .frame(width: sizeClass == .regular ? 300 : 170)
             Menu {
                 if let current = source {
@@ -440,13 +440,16 @@ struct HomeView: View {
                         .foregroundColor(store.sourceLocked ? Theme.accent : Theme.secondary)
                     if sizeClass == .regular, let current = source {
                         Text(current.name).font(.subheadline)
-                            .foregroundColor(Theme.secondary).lineLimit(1)
-                            .frame(maxWidth: 130, alignment: .leading)
+                            .foregroundColor(Theme.text).lineLimit(1)
+                            .frame(maxWidth: 150, alignment: .leading)
+                        Image(systemName: "chevron.down")
+                            .font(.caption2).foregroundColor(Theme.secondary)
                     }
                 }
-                .padding(.horizontal, 10).padding(.vertical, 9)
-                .background(Theme.card).cornerRadius(10)
-                .contentShape(Rectangle())
+                .padding(.horizontal, 12).padding(.vertical, 9)
+                .background(Theme.card).clipShape(Capsule())
+                .overlay(Capsule().stroke(Theme.secondary.opacity(0.25), lineWidth: 1))
+                .contentShape(Capsule())
             }
         }
         .padding(.horizontal, 16)
@@ -702,7 +705,7 @@ struct HomeView: View {
                                 VStack(alignment: .leading, spacing: 6) {
                                     ZStack {
                                         PosterImage(urlString: record.pic)
-                                            .frame(width: 230, height: 130).clipped().cornerRadius(12)
+                                            .frame(width: 190, height: 107).clipped().cornerRadius(12)
                                         Image(systemName: "play.circle.fill")
                                             .font(.system(size: 38)).foregroundColor(.white.opacity(0.92))
                                         if record.duration > 0 {
@@ -718,7 +721,7 @@ struct HomeView: View {
                                                 }
                                                 .frame(height: 3)
                                             }
-                                            .frame(width: 230, height: 130)
+                                            .frame(width: 190, height: 107)
                                             .cornerRadius(12)
                                         }
                                     }
@@ -726,7 +729,7 @@ struct HomeView: View {
                                     Text(continueSubtitle(record))
                                         .font(.caption).foregroundColor(Theme.secondary).lineLimit(1)
                                 }
-                                .frame(width: 230, alignment: .leading)
+                                .frame(width: 190, alignment: .leading)
                             }
                             .buttonStyle(.plain)
                             Button {
@@ -768,16 +771,17 @@ struct HomeView: View {
     }
 
     private func posterRow(title: String, items: [VodItem], moreCategory: CMSCategory?) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        // 海报墙：平板横屏 5 列、手机 3 列（参考 MarcoMovie 主页布局思路，独立实现）
+        let columns = sizeClass == .regular ? 5 : 3
+        return VStack(alignment: .leading, spacing: 12) {
             sectionHeader(title: title, moreCategory: moreCategory)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 14) {
-                    ForEach(items.prefix(15)) { item in
-                        NavigationLink(destination: DetailView(item: item, source: source)) {
-                            VodCell(item: item).frame(width: 128)
-                        }
-                        .buttonStyle(.plain)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: columns),
+                      alignment: .leading, spacing: 18) {
+                ForEach(items.prefix(columns * 3)) { item in
+                    NavigationLink(destination: DetailView(item: item, source: source)) {
+                        VodCell(item: item)
                     }
+                    .buttonStyle(.plain)
                 }
             }
         }
@@ -946,7 +950,7 @@ struct VodCell: View {
         VStack(alignment: .leading, spacing: 5) {
             ZStack(alignment: .bottomLeading) {
                 PosterImage(urlString: item.pic)
-                    .frame(height: 175)
+                    .aspectRatio(2.0 / 3.0, contentMode: .fill)
                     .frame(maxWidth: .infinity)
                     .clipped()
                     .cornerRadius(Theme.posterRadius)
