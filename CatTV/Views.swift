@@ -35,6 +35,41 @@ enum Theme {
     }
 }
 
+/// 全局液态玻璃背景：渐变 + 柔光色块，玻璃卡片在其上产生折射感（iOS 15 兼容）
+struct GlassBackground: View {
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: Theme.isLight
+                           ? [Color(red: 0.92, green: 0.96, blue: 1.0), Color(red: 0.98, green: 0.94, blue: 0.98), Color(red: 0.93, green: 0.99, blue: 0.96)]
+                           : [Color(red: 0.02, green: 0.04, blue: 0.09), Color(red: 0.05, green: 0.03, blue: 0.10), Color(red: 0.02, green: 0.08, blue: 0.07)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+            Circle().fill(Theme.accent.opacity(Theme.isLight ? 0.20 : 0.28))
+                .frame(width: 420, height: 420).blur(radius: 90)
+                .offset(x: -260, y: -320)
+            Circle().fill(Color.purple.opacity(Theme.isLight ? 0.16 : 0.30))
+                .frame(width: 460, height: 460).blur(radius: 100)
+                .offset(x: 320, y: -180)
+            Circle().fill(Color.blue.opacity(Theme.isLight ? 0.14 : 0.24))
+                .frame(width: 520, height: 520).blur(radius: 110)
+                .offset(x: 240, y: 380)
+        }
+        .ignoresSafeArea()
+    }
+}
+
+extension View {
+    /// 液态玻璃卡片：毛玻璃 + 高光描边 + 柔影
+    func liquidGlass(cornerRadius: CGFloat = 16) -> some View {
+        self.background(.ultraThinMaterial)
+            .background(Theme.isLight ? Color.white.opacity(0.35) : Color.white.opacity(0.06))
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+            .overlay(RoundedRectangle(cornerRadius: cornerRadius)
+                .stroke(LinearGradient(colors: [Color.white.opacity(0.55), Color.white.opacity(0.08)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1))
+            .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
+    }
+}
+
 /// 外观设置变更时递增 revision，根视图据此重建以即时生效
 final class AppearanceStore: ObservableObject {
     @Published var revision = 0
@@ -106,7 +141,7 @@ struct ContentView: View {
         .overlay {
             if showSplash {
                 ZStack {
-                    Theme.bg.ignoresSafeArea()
+                    GlassBackground()
                     VStack(spacing: 16) {
                         if UserDefaults.standard.string(forKey: "cattv.splash.style") != "text",
                            let icon = UIImage(named: "AppIconCow") ?? UIImage(named: "AppIcon") {
@@ -128,7 +163,7 @@ struct ContentView: View {
         }
         .id(appearance.revision)
         .environmentObject(appearance)
-        .background(Theme.bg.ignoresSafeArea())
+        .background(GlassBackground())
         .preferredColorScheme(Theme.mode == "light" ? .light : (Theme.mode == "system" ? nil : .dark))
         .task { store.autoRefreshSubscriptions() }
         .onChange(of: scenePhase) { phase in
@@ -339,7 +374,7 @@ struct HomeView: View {
                     }
                 }
             }
-            .background(Theme.bg.ignoresSafeArea())
+            .background(GlassBackground())
             .navigationBarHidden(true)
         }
         .navigationViewStyle(.stack)
@@ -399,7 +434,7 @@ struct HomeView: View {
                 }
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(Theme.card)
+            .background(.ultraThinMaterial)
             .clipShape(Capsule())
             .frame(width: sizeClass == .regular ? 300 : 170)
             Menu {
@@ -442,7 +477,7 @@ struct HomeView: View {
                     }
                 }
                 .padding(.horizontal, 12).padding(.vertical, 9)
-                .background(Theme.card).clipShape(Capsule())
+                .background(.ultraThinMaterial).clipShape(Capsule())
                 .overlay(Capsule().stroke(Theme.secondary.opacity(0.25), lineWidth: 1))
                 .contentShape(Capsule())
             }
@@ -473,7 +508,7 @@ struct HomeView: View {
                         Button(word) { keyword = word; showSearchPanel = false; startSearch() }
                             .font(.caption).foregroundColor(Theme.text).lineLimit(1)
                             .padding(.horizontal, 12).padding(.vertical, 7)
-                            .background(Theme.cardLight).cornerRadius(16)
+                            .background(.thinMaterial).cornerRadius(16)
                             .buttonStyle(.plain)
                     }
                 }
@@ -483,7 +518,8 @@ struct HomeView: View {
         }
         .frame(width: sizeClass == .regular ? 430 : 320)
         .frame(maxHeight: 520)
-        .background(Theme.card) // 不透明，避免与下方热播榜文字叠在一起
+        .background(.ultraThinMaterial)
+        .background(Theme.isLight ? Color.white.opacity(0.88) : Color.black.opacity(0.82)) // 玻璃但不透字
         .cornerRadius(16)
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.12), lineWidth: 1))
         .shadow(color: .black.opacity(0.45), radius: 18, y: 6)
@@ -548,7 +584,7 @@ struct HomeView: View {
                         Button("重试") { Task { await reloadHome() } }
                             .font(.caption.bold()).foregroundColor(Theme.accent)
                     }
-                    .padding(12).background(Theme.card).cornerRadius(12)
+                    .padding(12).background(.ultraThinMaterial).cornerRadius(12)
                 }
                 if loading && !recommend.isEmpty {
                     HStack(spacing: 8) {
@@ -679,7 +715,7 @@ struct HomeView: View {
             }
         }
         .padding(16)
-        .background(Theme.card)
+        .background(.ultraThinMaterial)
         .cornerRadius(16)
     }
 
@@ -815,7 +851,7 @@ struct HomeView: View {
             Label(word, systemImage: history ? "clock" : "flame")
                 .font(.caption).foregroundColor(Theme.text)
                 .padding(.horizontal, 10).padding(.vertical, 6)
-                .background(Theme.card).cornerRadius(14)
+                .background(.ultraThinMaterial).cornerRadius(14)
         }
         .buttonStyle(.plain)
     }
@@ -1038,7 +1074,7 @@ struct ChannelView: View {
                     }
                 }
             }
-            .background(Theme.bg.ignoresSafeArea())
+            .background(GlassBackground())
             .navigationBarHidden(true)
         }
         .navigationViewStyle(.stack)
@@ -1216,7 +1252,7 @@ struct CategoryListView: View {
                     .onAppear { Task { await load(next: page + 1) } }
             }
         }
-        .background(Theme.bg.ignoresSafeArea())
+        .background(GlassBackground())
         .navigationTitle(category.name)
         .navigationBarTitleDisplayMode(.inline)
         .task { if items.isEmpty { await load(next: 1) } }
@@ -1260,7 +1296,7 @@ struct MineView: View {
                     ScrollView { LocalLibraryView().padding(16) }
                 }
             }
-            .background(Theme.bg.ignoresSafeArea())
+            .background(GlassBackground())
             .navigationTitle("我的")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -1411,7 +1447,7 @@ struct ResolvedPlayView: View {
                     Text(item.name).font(.headline).foregroundColor(Theme.text)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Theme.bg.ignoresSafeArea())
+                .background(GlassBackground())
             }
         }
         .task { await resolve() }
@@ -1536,7 +1572,7 @@ struct LiveView: View {
                     }
                 }
             }
-            .background(Theme.bg.ignoresSafeArea())
+            .background(GlassBackground())
             .navigationTitle("直播")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1579,7 +1615,7 @@ struct LiveView: View {
                     .foregroundColor(Theme.text).autocapitalization(.none).disableAutocorrection(true)
             }
             .padding(.horizontal, 10).padding(.vertical, 8)
-            .background(Theme.card).cornerRadius(10)
+            .background(.ultraThinMaterial).cornerRadius(10)
             groupChips
             ScrollView {
                 LazyVStack(spacing: 6) {
@@ -1770,7 +1806,7 @@ struct SettingsView: View {
                     }
                 }
             }
-            .background(Theme.bg.ignoresSafeArea())
+            .background(GlassBackground())
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline) // 避免大标题压住搜索框
             .sheet(isPresented: $showingAdd) {
@@ -1789,7 +1825,7 @@ struct SettingsView: View {
             Label("指南", systemImage: "questionmark.circle")
                 .font(.caption).foregroundColor(Theme.text)
                 .padding(.horizontal, 12).padding(.vertical, 7)
-                .background(Theme.cardLight).cornerRadius(16)
+                .background(.thinMaterial).cornerRadius(16)
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundColor(Theme.secondary)
                 TextField("搜索设置项（如 源 / 主题 / 弹幕）", text: $settingsKeyword)
@@ -1802,7 +1838,7 @@ struct SettingsView: View {
                 }
             }
             .padding(.horizontal, 12).padding(.vertical, 9)
-            .background(Theme.card).cornerRadius(12)
+            .background(.ultraThinMaterial).cornerRadius(12)
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
         .background(.ultraThinMaterial)
@@ -1976,13 +2012,13 @@ struct SettingsView: View {
                             }
                             .font(.caption).foregroundColor(Theme.accent)
                             .padding(.horizontal, 10).padding(.vertical, 8)
-                            .background(Theme.cardLight).cornerRadius(9)
+                            .background(.thinMaterial).cornerRadius(9)
                         }
                     }
                     Text("开机画面").foregroundColor(Theme.text)
                     TextField("开机文字（例如：CatTV 陪你看剧）", text: $splashText)
                         .foregroundColor(Theme.text)
-                        .padding(10).background(Theme.cardLight).cornerRadius(9)
+                        .padding(10).background(.thinMaterial).cornerRadius(9)
                     Picker("开机样式", selection: $splashStyle) {
                         Text("奶牛大图").tag("cow")
                         Text("简洁文字").tag("text")
@@ -2021,7 +2057,7 @@ struct SettingsView: View {
                             Image(systemName: "arrow.up.right")
                         }
                         .foregroundColor(Theme.accent)
-                        .padding(12).background(Theme.cardLight).cornerRadius(10)
+                        .padding(12).background(.thinMaterial).cornerRadius(10)
                     }
                     Link(destination: URL(string: "https://github.com/Xiaofeiya520/CatTV-iOS")!) {
                         HStack(spacing: 8) {
@@ -2031,7 +2067,7 @@ struct SettingsView: View {
                             Image(systemName: "arrow.up.right")
                         }
                         .foregroundColor(Theme.accent)
-                        .padding(12).background(Theme.cardLight).cornerRadius(10)
+                        .padding(12).background(.thinMaterial).cornerRadius(10)
                     }
                     Text("CatTV iOS 版不内置任何片源，所有内容来自你自己添加的源。请只添加你有权使用的源。")
                         .font(.caption).foregroundColor(Theme.secondary)
@@ -2050,10 +2086,10 @@ struct SettingsView: View {
                 Text("夸克网盘").tag("quark")
             }.pickerStyle(.segmented)
             TextField("名称（例如：家里 NAS）", text: $cloudName)
-                .foregroundColor(Theme.text).padding(10).background(Theme.cardLight).cornerRadius(9)
+                .foregroundColor(Theme.text).padding(10).background(.thinMaterial).cornerRadius(9)
             TextField(cloudKind == "webdav" ? "地址 https://用户名:密码@主机/路径" : "地址 / 分享链接", text: $cloudURL)
                 .autocapitalization(.none).disableAutocorrection(true)
-                .foregroundColor(Theme.text).padding(10).background(Theme.cardLight).cornerRadius(9)
+                .foregroundColor(Theme.text).padding(10).background(.thinMaterial).cornerRadius(9)
             Button("添加网盘源") {
                 let name = cloudName.trimmingCharacters(in: .whitespaces)
                 store.sources.append(MediaSource(
@@ -2114,7 +2150,7 @@ struct SettingsView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.card)
+        .background(.ultraThinMaterial)
         .cornerRadius(14)
     }
 

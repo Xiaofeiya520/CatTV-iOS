@@ -3,6 +3,7 @@ import AVKit
 import AVFoundation
 import MediaPlayer
 import UIKit
+import KSPlayer
 
 // MARK: - 播放控制
 
@@ -20,35 +21,48 @@ final class PlayerController: NSObject, ObservableObject {
     @Published var subtitles: [SubtitleCue] = []
     var onFailure: ((String) -> Void)?
     var onEnded: (() -> Void)? // 播放完回调（自动下一集）
+    var onProgress: ((Double, Double) -> Void)?
     private var failureFired = false
+    private var endedFired = false
     private var triedWithoutReferer = false
     private var lastURLString = ""
     private var lastResumeAt: Double = 0
-    private var loadStartedAt = Date()
     private var watchdog: DispatchWorkItem?
+    private var pollTimer: Timer?
 
-    let player = AVPlayer()
-    private var timeObserver: Any?
-    private var statusObserver: NSKeyValueObservation?
-    weak var playerLayer: AVPlayerLayer?
-    private var pipController: AVPictureInPictureController?
-    var onProgress: ((Double, Double) -> Void)?
+    /// KSPlayer 内核视图（点播+直播共用，含原生手势/暂停/进度控件，暂停即时响应）
+    let ksView: IOSVideoPlayerView = {
+        KSOptions.secondPlayerType = KSMEPlayer.self // AVPlayer 播不了自动切 FFmpeg 内核
+        let view = IOSVideoPlayerView()
+        view.backgroundColor = .black
+        return view
+    }()
 
     override init() {
         super.init()
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
-        timeObserver = player.addPeriodicTimeObserver(
-            forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] time in
-            guard let self = self else { return }
-            self.current = time.seconds.isFinite ? time.seconds : 0
-            let d = self.player.currentItem?.duration.seconds ?? 0
-            self.duration = d.isFinite ? d : 0
-            self.isPlaying = self.player.rate > 0
-            if self.player.rate > 0 && self.isLoading {
-                self.isLoading = false
-                self.errorText = nil
-            }
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            self?.poll()
+        }
+    }
+
+    private func poll() {
+        guard let layer = ksView.playerLayer else { return }
+        let player = layer.player
+        current = player.currentPlaybackTime.isFinite ? player.currentPlaybackTime : 0
+        duration = player.duration.isFinite ? player.duration : 0
+        isPlaying = layer.state.isPlaying
+        if isPlaying && isLoading {
+            isLoading = false
+            errorText = nil
+        }
+        if layer.state == .playedToTheEnd, !endedFired {
+            endedFired = true
+            isPlaying = false
+            onEnded?()
+        } else if layer.state == .error {
+            fail("播放失败，线路无响应或格式不支持")
         }
     }
 
@@ -59,70 +73,42 @@ final class PlayerController: NSObject, ObservableObject {
     private func load(urlString: String, resumeAt: Double, useReferer: Bool) {
         errorText = nil
         failureFired = false
+        endedFired = false
+        isLoading = true
         lastURLString = urlString
         lastResumeAt = resumeAt
         if useReferer { triedWithoutReferer = false }
-        isLoading = true
-        loadStartedAt = Date()
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed) ?? URL(string: trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "") else {
             fail("播放地址无效：\(trimmed.prefix(60))")
             return
         }
-        // 带浏览器请求头，很多 CDN 不带 Referer/UA 会 403
-        var headers = ["User-Agent": Net.ua]
-        if useReferer, let host = url.host { headers["Referer"] = "https://\(host)/" }
-        let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
-        let item = AVPlayerItem(asset: asset)
-        item.preferredForwardBufferDuration = 4
-        statusObserver?.invalidate()
-        statusObserver = item.observe(\.status, options: [.new]) { [weak self] observed, _ in
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-                if observed.status == .readyToPlay {
-                    self.isLoading = false
-                    self.errorText = nil
-                } else if observed.status == .failed {
-                    let reason = observed.error?.localizedDescription ?? "未知错误"
-                    self.fail("播放失败：\(reason)")
-                }
-            }
+        let options = KSOptions()
+        options.userAgent = Net.ua
+        if useReferer, let host = url.host {
+            options.appendHeader(["Referer": "https://\(host)/", "User-Agent": Net.ua])
+        } else {
+            options.appendHeader(["User-Agent": Net.ua])
         }
-        NotificationCenter.default.removeObserver(self, name: .AVPlayerItemFailedToPlayToEndTime, object: nil)
-        NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime,
-                                               object: item, queue: .main) { [weak self] note in
-            let err = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
-            self?.fail("播放中断：\(err?.localizedDescription ?? "网络错误")")
-        }
-        NotificationCenter.default.removeObserver(self, name: .AVPlayerItemDidPlayToEndTime, object: nil)
-        NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime,
-                                               object: item, queue: .main) { [weak self] _ in
-            self?.isPlaying = false
-            self?.onEnded?()
-        }
-        player.replaceCurrentItem(with: item)
-        player.automaticallyWaitsToMinimizeStalling = false // 快速起播
-        if resumeAt > 5 {
-            player.seek(to: CMTime(seconds: resumeAt, preferredTimescale: 600))
-        }
-        player.rate = rate
-        player.play()
+        if resumeAt > 5 { options.startPlayTime = resumeAt }
+        options.startPlayRate = rate
+        ksView.set(url: url, options: options)
         isPlaying = true
         setupRemoteCommands()
-        // 看门狗：15 秒还没出画面且时长为 0，判定失败触发自动换线路
+        // 看门狗：20 秒还没出画面，判定失败触发自动换线路
         watchdog?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self = self, self.isLoading else { return }
-            if self.duration <= 0 && self.current <= 0 {
+            if self.current <= 0 {
                 self.fail("加载超时，线路无响应")
             }
         }
         watchdog = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: work)
     }
 
     private func fail(_ message: String) {
-        // 部分直播 CDN 带 Referer 反而 403/无响应，去掉 Referer 重试一次再报失败换线路
+        // 部分直播 CDN 带 Referer 反而无响应，去掉 Referer 重试一次再报失败换线路
         if !triedWithoutReferer, !lastURLString.isEmpty {
             triedWithoutReferer = true
             load(urlString: lastURLString, resumeAt: lastResumeAt, useReferer: false)
@@ -161,8 +147,8 @@ final class PlayerController: NSObject, ObservableObject {
         center.pauseCommand.removeTarget(nil)
         center.skipForwardCommand.removeTarget(nil)
         center.skipBackwardCommand.removeTarget(nil)
-        center.playCommand.addTarget { [weak self] _ in self?.player.play(); return .success }
-        center.pauseCommand.addTarget { [weak self] _ in self?.player.pause(); return .success }
+        center.playCommand.addTarget { [weak self] _ in self?.ksView.playerLayer?.play(); return .success }
+        center.pauseCommand.addTarget { [weak self] _ in self?.ksView.playerLayer?.pause(); return .success }
         center.skipForwardCommand.preferredIntervals = [10]
         center.skipBackwardCommand.preferredIntervals = [10]
         center.skipForwardCommand.addTarget { [weak self] _ in self?.seek(by: 10); return .success }
@@ -170,14 +156,13 @@ final class PlayerController: NSObject, ObservableObject {
     }
 
     func toggle() {
-        if player.rate > 0 { player.pause(); isPlaying = false }
-        else { player.rate = rate; player.play(); isPlaying = true }
+        if isPlaying { ksView.playerLayer?.pause(); isPlaying = false }
+        else { ksView.playerLayer?.play(); isPlaying = true }
     }
 
     func seek(to seconds: Double) {
         let target = max(0, duration > 0 ? min(seconds, duration) : seconds)
-        player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
-                    toleranceBefore: .zero, toleranceAfter: .zero)
+        ksView.playerLayer?.seek(time: target, autoPlay: true) { _ in }
         current = target
     }
 
@@ -185,22 +170,16 @@ final class PlayerController: NSObject, ObservableObject {
 
     func setRate(_ newRate: Float) {
         rate = newRate
-        if player.rate > 0 { player.rate = newRate }
+        ksView.playerLayer?.player.playbackRate = newRate
     }
 
     func startPiP() {
-        guard AVPictureInPictureController.isPictureInPictureSupported(),
-              let layer = playerLayer else { return }
-        if pipController == nil {
-            pipController = AVPictureInPictureController(playerLayer: layer)
-            pipController?.delegate = self
-        }
-        pipController?.startPictureInPicture()
+        ksView.playerLayer?.isPipActive = true
     }
 
     func stop() {
         onProgress?(current, duration)
-        player.pause()
+        ksView.playerLayer?.pause()
         isPlaying = false
     }
 
@@ -224,31 +203,8 @@ final class PlayerController: NSObject, ObservableObject {
     }
 }
 
-extension PlayerController: AVPictureInPictureControllerDelegate {}
 
 // MARK: - 视频层 + 投屏按钮
-
-struct VideoLayerView: UIViewRepresentable {
-    var controller: PlayerController
-    func makeUIView(context: Context) -> PlayerLayerUIView {
-        let view = PlayerLayerUIView()
-        view.playerLayer.player = controller.player
-        view.playerLayer.videoGravity = .resizeAspect
-        controller.playerLayer = view.playerLayer
-        return view
-    }
-    func updateUIView(_ uiView: PlayerLayerUIView, context: Context) {
-        if uiView.playerLayer.player !== controller.player {
-            uiView.playerLayer.player = controller.player
-        }
-        controller.playerLayer = uiView.playerLayer
-    }
-}
-
-final class PlayerLayerUIView: UIView {
-    override class var layerClass: AnyClass { AVPlayerLayer.self }
-    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
-}
 
 struct RoutePicker: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
@@ -314,21 +270,12 @@ struct DanmakuOverlay: View {
 
 // MARK: - 播放画面 + 控件 + 手势
 
-struct NativePlayerView: UIViewControllerRepresentable {
+struct KSPlayerSurfaceView: UIViewRepresentable {
     var controller: PlayerController
-    func makeUIViewController(context: Context) -> AVPlayerViewController {
-        let vc = AVPlayerViewController()
-        vc.player = controller.player
-        vc.showsPlaybackControls = true // 系统原生控件：暂停/进度/全屏即时响应
-        vc.allowsPictureInPicturePlayback = true
-        vc.canStartPictureInPictureAutomaticallyFromInline = true
-        vc.videoGravity = .resizeAspect
-        vc.view.backgroundColor = .black
-        return vc
+    func makeUIView(context: Context) -> IOSVideoPlayerView {
+        controller.ksView
     }
-    func updateUIViewController(_ vc: AVPlayerViewController, context: Context) {
-        if vc.player !== controller.player { vc.player = controller.player }
-    }
+    func updateUIView(_ uiView: IOSVideoPlayerView, context: Context) {}
 }
 
 struct PlayerSurface: View {
@@ -345,7 +292,7 @@ struct PlayerSurface: View {
     var body: some View {
         ZStack {
             Color.black
-            NativePlayerView(controller: controller)
+            KSPlayerSurfaceView(controller: controller)
             DanmakuOverlay(controller: controller)
             VStack {
                 Spacer()
@@ -549,7 +496,7 @@ struct PlayPageView: View {
                 }
             }
         }
-        .background(Theme.bg.ignoresSafeArea())
+        .background(GlassBackground())
         .navigationBarHidden(true)
         .fullScreenCover(isPresented: $fullscreen) {
             ZStack {
@@ -608,7 +555,7 @@ struct PlayPageView: View {
                             .font(.caption)
                             .foregroundColor(favorites.contains(id: favoriteID) ? Theme.accent : .white)
                             .padding(.horizontal, 10).padding(.vertical, 6)
-                            .background(Theme.cardLight).cornerRadius(16)
+                            .background(.thinMaterial).cornerRadius(16)
                     }
                     .buttonStyle(.plain)
                 }
@@ -648,7 +595,7 @@ struct PlayPageView: View {
             }
             .padding(16)
         }
-        .background(Theme.card)
+        .background(.ultraThinMaterial)
         .cornerRadius(14)
     }
 
@@ -674,7 +621,7 @@ struct PlayPageView: View {
                 TextField("字幕地址 srt/ass/vtt", text: $subtitleURL)
                     .autocapitalization(.none).disableAutocorrection(true)
                     .font(.caption).foregroundColor(.white)
-                    .padding(8).background(Theme.cardLight).cornerRadius(8)
+                    .padding(8).background(.thinMaterial).cornerRadius(8)
                 Button("加载字幕") {
                     controller.loadSubtitle(urlString: subtitleURL)
                     toolMessage = "字幕加载中…"
@@ -691,7 +638,7 @@ struct PlayPageView: View {
             Label(title, systemImage: icon).font(.caption)
                 .foregroundColor(.white)
                 .padding(.horizontal, 10).padding(.vertical, 8)
-                .background(Theme.cardLight).cornerRadius(9)
+                .background(.thinMaterial).cornerRadius(9)
         }
         .buttonStyle(.plain)
     }
