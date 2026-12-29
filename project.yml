@@ -50,9 +50,10 @@ targets:
               UIPrerenderedIcon: true
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
-    postBuildScripts:
+    preBuildScripts:
       - name: Generate alternate icons into app bundle
         script: |
+          mkdir -p "$TARGET_BUILD_DIR/$WRAPPER_NAME"
           if [ -f "$SRCROOT/icon.b64" ]; then
             base64 -D -i "$SRCROOT/icon.b64" -o "/tmp/cattv-icon-1024.png" || true
             for spec in "AppIconCow 0" "AppIconGreen 1" "AppIconPink 2"; do
