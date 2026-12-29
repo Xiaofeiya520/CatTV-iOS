@@ -18,3 +18,5 @@ open CatTV.xcodeproj
 ```
 
 云端打包见 `.github/workflows/build-ipa.yml`，产出未签名 IPA，需用 AltStore / SideStore 自签安装。
+
+<!-- v1.2 build retry -->
