@@ -28,10 +28,10 @@ enum Theme {
     }
     static let score = Color(red: 1.0, green: 0.72, blue: 0.25)
     static var secondary: Color { text.opacity(0.55) }
-    static var posterRadius: CGFloat { 0 } // 海报直角
+    static var posterRadius: CGFloat { 12 } // 海报圆角柔和，不棱角突出
     static var gridMin: CGFloat {
         let v = UserDefaults.standard.double(forKey: "cattv.appearance.gridMin")
-        return v > 0 ? CGFloat(v) : 88
+        return v > 0 ? min(CGFloat(v), 80) : 72
     }
 }
 
@@ -873,7 +873,7 @@ struct HomeView: View {
 
     private func posterRow(title: String, items: [VodItem], moreCategory: CMSCategory?) -> some View {
         // 海报墙：平板 8 列正常海报尺寸、手机 3 列，标题在海报下方不重叠
-        let columns = sizeClass == .regular ? 10 : 4
+        let columns = sizeClass == .regular ? 12 : 5
         return VStack(alignment: .leading, spacing: 12) {
             sectionHeader(title: title, moreCategory: moreCategory)
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: columns),
@@ -1996,7 +1996,7 @@ struct SettingsView: View {
     @EnvironmentObject var appearance: AppearanceStore
     @AppStorage("cattv.appearance.accent") private var accentName = "green"
     @AppStorage("cattv.appearance.mode") private var appearanceMode = "dark"
-    @AppStorage("cattv.appearance.gridMin") private var gridMin = 88.0
+    @AppStorage("cattv.appearance.gridMin") private var gridMin = 72.0
     @AppStorage("cattv.danmaku.defaultOn") private var danmakuDefaultOn = true
     @AppStorage("cattv.playback.autoNext") private var autoNext = true
     @AppStorage("cattv.splash.text") private var splashText = "CatTV"
@@ -2210,9 +2210,9 @@ struct SettingsView: View {
                         Picker("", selection: Binding(
                             get: { gridMin },
                             set: { gridMin = $0; appearance.bump() })) {
-                            Text("紧凑").tag(76.0)
-                            Text("标准").tag(88.0)
-                            Text("大图").tag(104.0)
+                            Text("紧凑").tag(64.0)
+                            Text("标准").tag(72.0)
+                            Text("大图").tag(80.0)
                         }
                         .pickerStyle(.segmented)
                         .frame(maxWidth: 300)
