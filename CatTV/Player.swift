@@ -61,7 +61,7 @@ final class PlayerController: NSObject, ObservableObject {
             endedFired = true
             isPlaying = false
             onEnded?()
-        } else if layer.state == .error {
+        } else if layer.state == .error, isLoading {
             fail("播放失败，线路无响应或格式不支持")
         }
     }
@@ -93,18 +93,28 @@ final class PlayerController: NSObject, ObservableObject {
         if resumeAt > 5 { options.startPlayTime = resumeAt }
         options.startPlayRate = rate
         ksView.set(url: url, options: options)
+        ksView.play() // 明确起播，不只依赖 isAutoPlay 默认值
         isPlaying = true
         setupRemoteCommands()
-        // 看门狗：20 秒还没出画面，判定失败触发自动换线路
+        // 看门狗：25 秒还没出画面且不在缓冲，判定失败触发自动换线路
         watchdog?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self = self, self.isLoading else { return }
-            if self.current <= 0 {
+            let state = self.ksView.playerLayer?.state
+            if self.current <= 0, state != .buffering, state != .bufferFinished, state != .readyToPlay {
                 self.fail("加载超时，线路无响应")
+            } else if self.current <= 0 {
+                // 还在缓冲，再等 15 秒
+                let retry = DispatchWorkItem { [weak self] in
+                    guard let self = self, self.isLoading, self.current <= 0 else { return }
+                    self.fail("加载超时，线路无响应")
+                }
+                self.watchdog = retry
+                DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: retry)
             }
         }
         watchdog = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 25, execute: work)
     }
 
     private func fail(_ message: String) {
@@ -156,8 +166,8 @@ final class PlayerController: NSObject, ObservableObject {
     }
 
     func toggle() {
-        if isPlaying { ksView.playerLayer?.pause(); isPlaying = false }
-        else { ksView.playerLayer?.play(); isPlaying = true }
+        if isPlaying { ksView.pause(); isPlaying = false }
+        else { ksView.play(); isPlaying = true }
     }
 
     func seek(to seconds: Double) {
@@ -273,9 +283,17 @@ struct DanmakuOverlay: View {
 struct KSPlayerSurfaceView: UIViewRepresentable {
     var controller: PlayerController
     func makeUIView(context: Context) -> IOSVideoPlayerView {
-        controller.ksView
+        controller.ksView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        return controller.ksView
     }
-    func updateUIView(_ uiView: IOSVideoPlayerView, context: Context) {}
+    func updateUIView(_ uiView: IOSVideoPlayerView, context: Context) {
+        // 同一个 ksView 被全屏/内嵌两处复用时确保尺寸跟随容器，控件不跑出画面
+        uiView.setNeedsLayout()
+    }
+    @available(iOS 16.0, *)
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: IOSVideoPlayerView, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 320, height: proposal.height ?? 180)
+    }
 }
 
 struct PlayerSurface: View {

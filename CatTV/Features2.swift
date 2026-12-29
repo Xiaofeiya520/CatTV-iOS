@@ -219,7 +219,7 @@ struct DoubanHotView: View {
             }
             row(title: "热门电影", items: movies)
             row(title: "热门剧集", items: tvs)
-            Text("点海报用片名在你的源里聚合搜索").font(.caption2).foregroundColor(Theme.secondary)
+            Text("点海报在当前源匹配后直接播放").font(.caption2).foregroundColor(Theme.secondary)
         }
         .task { if movies.isEmpty { await load() } }
     }
@@ -231,7 +231,12 @@ struct DoubanHotView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .top, spacing: 12) {
                         ForEach(items) { item in
-                            Button { onSearch(item.title) } label: {
+                            NavigationLink(destination: ResolvedPlayView(
+                                item: VodItem(id: "", name: item.title, pic: item.cover,
+                                              remarks: "", year: "", area: "", actor: "",
+                                              director: "", content: "", typeName: "",
+                                              playFrom: "", playURL: ""),
+                                fallbackSource: nil)) {
                                 VStack(alignment: .leading, spacing: 5) {
                                     PosterImage(urlString: item.cover)
                                         .frame(width: 104, height: 148)

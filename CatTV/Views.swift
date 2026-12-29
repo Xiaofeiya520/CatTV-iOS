@@ -306,13 +306,18 @@ struct PosterImage: View {
     var urlString: String
     @State private var image: UIImage?
     var body: some View {
-        Group {
-            if let image = image {
-                Image(uiImage: image).resizable().scaledToFill()
-            } else {
-                Theme.cardLight.overlay(CowLogo(size: 34))
-            }
-        }
+        // 固定容器裁剪：scaledToFill 的图片不能撑大/溢出海报格压住标题
+        Color.clear
+            .overlay(
+                Group {
+                    if let image = image {
+                        Image(uiImage: image).resizable().scaledToFill()
+                    } else {
+                        Theme.cardLight.overlay(CowLogo(size: 34))
+                    }
+                }
+            )
+            .clipped()
         .task(id: urlString) {
             if let cached = PosterCache.shared.object(forKey: urlString as NSString) {
                 image = cached
@@ -346,6 +351,7 @@ struct HomeView: View {
     @State private var searchHistory: [String] = SearchMemory.history
     @State private var showSearchPanel = false
     @State private var hotSearch: [String] = []
+    @State private var homeGeneration = 0
 
     private var source: MediaSource? { store.currentCMS }
     private var isListMode: Bool { searching || selectedCategory != nil }
@@ -386,8 +392,11 @@ struct HomeView: View {
             } else if recommend.isEmpty && !loading { await reloadHome() }
         }
         .onChange(of: store.selectedCMSID) { _ in
+            // 换源：清旧源内容，强制重新拉取（不被 loading 守卫吞掉）
             selectedCategory = nil; keyword = ""; searching = false
-            Task { await reloadHome() }
+            categories = []; recommend = []; sections = []; listItems = []; errorText = nil
+            if let source = source { loadHomeCache(for: source) }
+            Task { await reloadHome(force: true) }
         }
         .onChange(of: scenePhase) { phase in
             // 回前台自动重试加载，不清空已有内容
@@ -487,10 +496,9 @@ struct HomeView: View {
         .background(.ultraThinMaterial)
     }
 
-    // 搜索面板：只留最近搜索（热搜已按用户要求删除）
+    // 搜索面板：只留最近搜索，整齐等宽网格，高度自适应不占半屏
     private var searchPanel: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("最近搜索").font(.headline).foregroundColor(Theme.text)
                 Spacer()
@@ -503,23 +511,26 @@ struct HomeView: View {
             if searchHistory.isEmpty {
                 Text("暂无最近搜索").font(.caption).foregroundColor(Theme.secondary)
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), alignment: .leading)], alignment: .leading, spacing: 8) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4),
+                          alignment: .leading, spacing: 8) {
                     ForEach(searchHistory.prefix(8), id: \.self) { word in
-                        Button(word) { keyword = word; showSearchPanel = false; startSearch() }
-                            .font(.caption).foregroundColor(Theme.text).lineLimit(1)
-                            .padding(.horizontal, 12).padding(.vertical, 7)
-                            .background(.thinMaterial).cornerRadius(16)
-                            .buttonStyle(.plain)
+                        Button { keyword = word; showSearchPanel = false; startSearch() } label: {
+                            Text(word).font(.caption).foregroundColor(Theme.text)
+                                .lineLimit(1).truncationMode(.tail)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(.thinMaterial).cornerRadius(16)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
             }
         }
-        .padding(18)
-        }
-        .frame(width: sizeClass == .regular ? 430 : 320)
-        .frame(maxHeight: 520)
+        .padding(16)
+        .frame(width: sizeClass == .regular ? 420 : 320)
         .background(.ultraThinMaterial)
-        .background(Theme.isLight ? Color.white.opacity(0.88) : Color.black.opacity(0.82)) // 玻璃但不透字
+        .background(Theme.isLight ? Color.white.opacity(0.92) : Color.black.opacity(0.88))
         .cornerRadius(16)
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.12), lineWidth: 1))
         .shadow(color: .black.opacity(0.45), radius: 18, y: 6)
@@ -598,6 +609,7 @@ struct HomeView: View {
                             banner.frame(maxWidth: .infinity)
                             if !rankItems.isEmpty && !showSearchPanel { rankCard.frame(width: 320) }
                         }
+                        .frame(height: 340)
                     } else {
                         banner
                         if !rankItems.isEmpty && !showSearchPanel { rankCard }
@@ -618,6 +630,7 @@ struct HomeView: View {
                 }
             }
             .padding(.horizontal, 16)
+            .padding(.top, 14)
             .padding(.bottom, showSearchPanel ? 460 : 110) // 键盘/胶囊导航避让
         }
     }
@@ -631,6 +644,7 @@ struct HomeView: View {
                             PosterImage(urlString: item.pic)
                                 .frame(maxWidth: .infinity)
                                 .frame(height: sizeClass == .regular ? 340 : 215)
+                                .clipped()
                                 .clipped()
                             LinearGradient(colors: [.black.opacity(0.75), .clear],
                                            startPoint: .bottom, endPoint: .center)
@@ -670,7 +684,7 @@ struct HomeView: View {
             .padding(.bottom, 10)
         }
         .frame(height: sizeClass == .regular ? 340 : 215)
-        .fixedSize(horizontal: false, vertical: true) // 键盘弹出时不被压缩
+        .clipped()
         .cornerRadius(16)
         .onReceive(Timer.publish(every: 5, on: .main, in: .common).autoconnect()) { _ in
             guard bannerItems.count > 1 else { return }
@@ -698,7 +712,7 @@ struct HomeView: View {
                             .foregroundColor(index < 3 ? Theme.score : Theme.secondary)
                             .frame(width: 18)
                         PosterImage(urlString: item.pic)
-                            .frame(width: 38, height: 52).clipped().cornerRadius(5)
+                            .frame(width: 34, height: 44).clipped().cornerRadius(5)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(item.name).foregroundColor(Theme.text).lineLimit(1)
                             Text([item.typeName, item.year].filter { !$0.isEmpty }
@@ -802,8 +816,8 @@ struct HomeView: View {
     }
 
     private func posterRow(title: String, items: [VodItem], moreCategory: CMSCategory?) -> some View {
-        // 海报墙：平板横屏 5 列、手机 3 列（参考 MarcoMovie 主页布局思路，独立实现）
-        let columns = sizeClass == .regular ? 5 : 3
+        // 海报墙：平板 8 列正常海报尺寸、手机 3 列，标题在海报下方不重叠
+        let columns = sizeClass == .regular ? 8 : 3
         return VStack(alignment: .leading, spacing: 12) {
             sectionHeader(title: title, moreCategory: moreCategory)
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: columns),
@@ -885,8 +899,11 @@ struct HomeView: View {
         }
     }
 
-    private func reloadHome() async {
-        guard let source = source, !loading else { return }
+    private func reloadHome(force: Bool = false) async {
+        guard let source = source, force || !loading else { return }
+        homeGeneration += 1
+        let generation = homeGeneration
+        let sourceURL = source.url
         // 先显示上次成功内容，再后台刷新，不整页空白
         if recommend.isEmpty { loadHomeCache(for: source) }
         loading = true; bannerIndex = 0
@@ -894,6 +911,7 @@ struct HomeView: View {
             do {
                 let result = try await CMSService.fetch(base: source.url, page: 1,
                                                         categoryID: nil, keyword: nil)
+                guard generation == homeGeneration, self.source?.url == sourceURL else { return }
                 categories = result.categories
                 recommend = result.items
                 errorText = nil
@@ -926,10 +944,12 @@ struct HomeView: View {
                     try? await Task.sleep(nanoseconds: 600_000_000)
                     continue
                 }
-                errorText = "源「\(source.name)」加载失败：\(error.localizedDescription)"
+                if generation == homeGeneration {
+                    errorText = "源「\(source.name)」加载失败：\(error.localizedDescription)"
+                }
             }
         }
-        loading = false
+        if generation == homeGeneration { loading = false }
     }
 
     private func reloadList() async {
@@ -981,7 +1001,7 @@ struct VodCell: View {
         VStack(alignment: .leading, spacing: 5) {
             ZStack(alignment: .bottomLeading) {
                 PosterImage(urlString: item.pic)
-                    .aspectRatio(2.0 / 3.0, contentMode: .fill)
+                    .aspectRatio(2.0 / 3.0, contentMode: .fit)
                     .frame(maxWidth: .infinity)
                     .clipped()
                     .cornerRadius(Theme.posterRadius)
@@ -1582,6 +1602,8 @@ struct LiveView: View {
                             ForEach(store.liveSources) { s in
                                 Button(s.name) {
                                     store.selectLive(s)
+                                    selectedChannel = nil; channels = []
+                                    controller.stop()
                                     Task { await reload() }
                                 }
                             }
@@ -1601,10 +1623,22 @@ struct LiveView: View {
     }
 
     private var playerArea: some View {
-        PlayerSurface(controller: controller, title: selectedChannel?.name ?? "直播")
-            .aspectRatio(16.0 / 9.0, contentMode: .fit)
-            .cornerRadius(14)
-            .clipped()
+        Group {
+            if selectedChannel == nil {
+                ZStack {
+                    Color.black
+                    VStack(spacing: 10) {
+                        Image(systemName: "tv").font(.largeTitle).foregroundColor(.white.opacity(0.7))
+                        Text("点频道开始播放").foregroundColor(.white.opacity(0.8))
+                    }
+                }
+            } else {
+                PlayerSurface(controller: controller, title: selectedChannel?.name ?? "直播")
+            }
+        }
+        .aspectRatio(16.0 / 9.0, contentMode: .fit)
+        .cornerRadius(14)
+        .clipped()
     }
 
     private var channelPanel: some View {
@@ -1715,9 +1749,8 @@ struct LiveView: View {
             channels = try await LiveService.fetch(urlString: source.url)
             if channels.isEmpty {
                 errorText = "没有解析到频道，请检查直播源地址"
-            } else if selectedChannel == nil, let first = channels.first {
-                play(first)
             }
+            // 进入直播页不自动播放，点频道才播
         } catch {
             errorText = "加载失败：\(error.localizedDescription)"
         }
