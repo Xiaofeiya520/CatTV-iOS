@@ -47,6 +47,8 @@ final class SourceStore: ObservableObject {
     var liveSources: [MediaSource] { sources.filter { $0.type == .live && $0.enabled && !$0.stale } }
     var allLiveSources: [MediaSource] { sources.filter { $0.type == .live } }
     var allDanmakuSources: [MediaSource] { sources.filter { $0.type == .danmaku } }
+    var cloudSources: [MediaSource] { sources.filter { $0.type == .cloud && $0.enabled && !$0.stale } }
+    var allCloudSources: [MediaSource] { sources.filter { $0.type == .cloud } }
 
     /// 当前点播源：优先持久化选中的；锁定且选中源还在就绝不自动换
     var currentCMS: MediaSource? {

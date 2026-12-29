@@ -98,6 +98,13 @@ enum CMSService {
         return CMSPage(categories: categories, items: items, pageCount: max(pageCount, 1))
     }
 
+    /// 是否可直接给 AVPlayer 播放的直链（m3u8/mp4/mov 等）
+    static func isDirectMedia(_ url: String) -> Bool {
+        let lower = url.lowercased()
+        return lower.contains(".m3u8") || lower.contains(".mp4") || lower.contains(".mov")
+            || lower.contains(".m4v") || lower.contains("index.m3u8")
+    }
+
     static func playGroups(from item: VodItem) -> [PlayGroup] {
         let fromNames = item.playFrom.components(separatedBy: "$$$")
         let urlGroups = item.playURL.components(separatedBy: "$$$")
@@ -109,7 +116,12 @@ enum CMSService {
                 if trimmed.isEmpty { continue }
                 if let dollar = trimmed.firstIndex(of: "$") {
                     let name = String(trimmed[trimmed.startIndex..<dollar])
-                    let url = String(trimmed[trimmed.index(after: dollar)...])
+                    var url = String(trimmed[trimmed.index(after: dollar)...])
+                        .trimmingCharacters(in: .whitespaces)
+                    // 地址里可能带中文/空格，未编码时 URL(string:) 会失败导致加载不出来
+                    if URL(string: url) == nil {
+                        url = url.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? url
+                    }
                     if url.hasPrefix("http") {
                         episodes.append(Episode(name: name.isEmpty ? "播放" : name, url: url))
                     }
@@ -121,6 +133,17 @@ enum CMSService {
                 let name = index < fromNames.count && !fromNames[index].isEmpty ? fromNames[index] : "线路\(index + 1)"
                 groups.append(PlayGroup(name: name, episodes: episodes))
             }
+        }
+        // 关键修复：很多 CMS 第一条线路是分享页/HTML（如 liangzi 的 /share/ 地址、
+        // 芒果/腾讯网页），AVPlayer 播不了，之前默认选第一条导致「加载不出来视频」。
+        // 直链线路（m3u8/mp4）排前面；只有非直链时才保留非直链。
+        let direct = groups.filter { $0.episodes.contains { isDirectMedia($0.url) } }
+        if !direct.isEmpty {
+            // 组内也把直链集排前面无关顺序，只保留直链集避免点到分享页
+            return direct.map { group in
+                PlayGroup(name: group.name,
+                          episodes: group.episodes.filter { isDirectMedia($0.url) })
+            }.filter { !$0.episodes.isEmpty }
         }
         return groups
     }
@@ -299,6 +322,8 @@ enum SourceTester {
             return await DanmakuService.test(base: source.url)
         case .tvbox:
             return (try? await TVBoxService.load(input: source.url)) != nil
+        case .cloud:
+            return await CloudService.test(source)
         }
     }
 }

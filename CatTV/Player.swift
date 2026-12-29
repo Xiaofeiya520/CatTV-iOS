@@ -14,6 +14,14 @@ final class PlayerController: NSObject, ObservableObject {
     @Published var danmakuOn = true
     @Published var danmakuItems: [DanmakuItem] = []
     @Published var danmakuStatus = ""
+    @Published var errorText: String?
+    @Published var isLoading = false
+    @Published var subtitleOn = true
+    @Published var subtitles: [SubtitleCue] = []
+    var onFailure: ((String) -> Void)?
+    private var failureFired = false
+    private var loadStartedAt = Date()
+    private var watchdog: DispatchWorkItem?
 
     let player = AVPlayer()
     private var timeObserver: Any?
@@ -37,15 +45,101 @@ final class PlayerController: NSObject, ObservableObject {
     }
 
     func load(urlString: String, resumeAt: Double = 0) {
-        guard let url = URL(string: urlString) else { return }
-        let item = AVPlayerItem(url: url)
+        errorText = nil
+        failureFired = false
+        isLoading = true
+        loadStartedAt = Date()
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed) ?? URL(string: trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "") else {
+            fail("播放地址无效：\(trimmed.prefix(60))")
+            return
+        }
+        // 带浏览器请求头，很多 CDN 不带 Referer/UA 会 403
+        var headers = ["User-Agent": Net.ua]
+        if let host = url.host { headers["Referer"] = "https://\(host)/" }
+        let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+        let item = AVPlayerItem(asset: asset)
+        item.preferredForwardBufferDuration = 10
+        statusObserver?.invalidate()
+        statusObserver = item.observe(\.status, options: [.new]) { [weak self] observed, _ in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if observed.status == .readyToPlay {
+                    self.isLoading = false
+                    self.errorText = nil
+                } else if observed.status == .failed {
+                    let reason = observed.error?.localizedDescription ?? "未知错误"
+                    self.fail("播放失败：\(reason)")
+                }
+            }
+        }
+        NotificationCenter.default.removeObserver(self, name: .AVPlayerItemFailedToPlayToEndTime, object: nil)
+        NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime,
+                                               object: item, queue: .main) { [weak self] note in
+            let err = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+            self?.fail("播放中断：\(err?.localizedDescription ?? "网络错误")")
+        }
         player.replaceCurrentItem(with: item)
-        player.rate = rate
+        player.automaticallyWaitsToMinimizeStalling = true
         if resumeAt > 5 {
             player.seek(to: CMTime(seconds: resumeAt, preferredTimescale: 600))
         }
+        player.rate = rate
         player.play()
         isPlaying = true
+        setupRemoteCommands()
+        // 看门狗：15 秒还没出画面且时长为 0，判定失败触发自动换线路
+        watchdog?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.isLoading else { return }
+            if self.duration <= 0 && self.current <= 0 {
+                self.fail("加载超时，线路无响应")
+            }
+        }
+        watchdog = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: work)
+    }
+
+    private func fail(_ message: String) {
+        isLoading = false
+        errorText = message
+        guard !failureFired else { return }
+        failureFired = true
+        onFailure?(message)
+    }
+
+    func loadSubtitle(urlString: String) {
+        Task {
+            let cues = await SubtitleService.load(urlString: urlString)
+            await MainActor.run { self.subtitles = cues }
+        }
+    }
+
+    var currentSubtitle: String? {
+        guard subtitleOn else { return nil }
+        return subtitles.first { current >= $0.start && current <= $0.end }?.text
+    }
+
+    func updateNowPlaying(title: String) {
+        var info: [String: Any] = [MPMediaItemPropertyTitle: title,
+                                   MPNowPlayingInfoPropertyElapsedPlaybackTime: current,
+                                   MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? rate : 0]
+        if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private func setupRemoteCommands() {
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.removeTarget(nil)
+        center.pauseCommand.removeTarget(nil)
+        center.skipForwardCommand.removeTarget(nil)
+        center.skipBackwardCommand.removeTarget(nil)
+        center.playCommand.addTarget { [weak self] _ in self?.player.play(); return .success }
+        center.pauseCommand.addTarget { [weak self] _ in self?.player.pause(); return .success }
+        center.skipForwardCommand.preferredIntervals = [10]
+        center.skipBackwardCommand.preferredIntervals = [10]
+        center.skipForwardCommand.addTarget { [weak self] _ in self?.seek(by: 10); return .success }
+        center.skipBackwardCommand.addTarget { [weak self] _ in self?.seek(by: -10); return .success }
     }
 
     func toggle() {
@@ -218,6 +312,33 @@ struct PlayerSurface: View {
                 Color.black
                 VideoLayerView(controller: controller)
                 DanmakuOverlay(controller: controller)
+                VStack {
+                    Spacer()
+                    if let sub = controller.currentSubtitle {
+                        Text(sub).font(.system(size: 17, weight: .medium)).foregroundColor(.white)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 12).padding(.vertical, 5)
+                            .background(Color.black.opacity(0.55)).cornerRadius(8)
+                            .padding(.bottom, 64).padding(.horizontal, 20)
+                    }
+                }
+                .allowsHitTesting(false)
+                if controller.isLoading {
+                    VStack(spacing: 10) {
+                        ProgressView().progressViewStyle(.circular).tint(.white)
+                        Text("加载中…").font(.caption).foregroundColor(.white)
+                    }
+                    .padding(18).background(Color.black.opacity(0.55)).cornerRadius(12)
+                }
+                if let error = controller.errorText, !controller.isLoading {
+                    VStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange)
+                        Text(error).font(.caption).foregroundColor(.white)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(16).background(Color.black.opacity(0.65)).cornerRadius(12)
+                    .padding(.horizontal, 30)
+                }
                 gestureLayer(size: geo.size)
                 if let hint = seekHint {
                     Text(hint)
@@ -471,6 +592,15 @@ struct PlayPageView: View {
     @State private var episodePage = 0
     @State private var fullscreen = false
     @State private var started = false
+    @State private var triedGroups: Set<Int> = []
+    @State private var speedLabels: [String: String] = [:]
+    @State private var toolMessage: String?
+    @State private var quoteKeyword = ""
+    @State private var quoteHits: [QuoteHit] = []
+    @State private var subtitleURL = ""
+    @State private var shareItems: [Any] = []
+    @State private var showingShare = false
+    @EnvironmentObject var localLibrary: LocalLibrary
 
     private var shown: VodItem { detail ?? item }
     private var groups: [PlayGroup] { CMSService.playGroups(from: shown) }
@@ -591,6 +721,7 @@ struct PlayPageView: View {
                 if !related.isEmpty {
                     relatedSection
                 }
+                toolsSection
                 if !controller.danmakuStatus.isEmpty {
                     Text(controller.danmakuStatus).font(.caption2).foregroundColor(Theme.secondary)
                 }
@@ -599,6 +730,102 @@ struct PlayPageView: View {
         }
         .background(Theme.card)
         .cornerRadius(14)
+    }
+
+
+    private var toolsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("工具").font(.headline).foregroundColor(.white)
+            if let msg = toolMessage {
+                Text(msg).font(.caption).foregroundColor(.orange)
+            }
+            HStack(spacing: 8) {
+                toolButton("截图", "camera") {
+                    Task {
+                        if let image = await CaptureService.snapshot(player: controller.player, at: controller.current) {
+                            UIImageWriteToSavedPhotosAlbum(image, nil, nil, nil)
+                            shareItems = [image]; showingShare = true
+                            toolMessage = "截图已保存到相册"
+                        } else { toolMessage = "截图失败" }
+                    }
+                }
+                toolButton("GIF", "photo.on.rectangle") {
+                    Task {
+                        toolMessage = "GIF 生成中…"
+                        if let url = await CaptureService.makeGIF(player: controller.player, from: controller.current) {
+                            shareItems = [url]; showingShare = true
+                            toolMessage = "GIF 已生成"
+                        } else { toolMessage = "GIF 生成失败" }
+                    }
+                }
+                toolButton("下载", "arrow.down.circle") {
+                    if let ep = currentEpisode {
+                        localLibrary.download(name: "\(shown.name) \(ep.name)", urlString: ep.url)
+                        toolMessage = "已开始下载，到设置→本地/下载查看"
+                    }
+                }
+                toolButton(controller.subtitleOn ? "字幕开" : "字幕关", "captions.bubble") {
+                    controller.subtitleOn.toggle()
+                }
+            }
+            HStack(spacing: 8) {
+                TextField("字幕地址 srt/ass/vtt", text: $subtitleURL)
+                    .autocapitalization(.none).disableAutocorrection(true)
+                    .font(.caption).foregroundColor(.white)
+                    .padding(8).background(Theme.cardLight).cornerRadius(8)
+                Button("加载字幕") {
+                    controller.loadSubtitle(urlString: subtitleURL)
+                    toolMessage = "字幕加载中…"
+                }.font(.caption).foregroundColor(Theme.accent)
+            }
+            if !controller.subtitles.isEmpty {
+                Text("字幕 \(controller.subtitles.count) 条").font(.caption2).foregroundColor(Theme.secondary)
+            }
+            HStack(spacing: 8) {
+                TextField("台词搜索：输入一句台词", text: $quoteKeyword)
+                    .font(.caption).foregroundColor(.white)
+                    .padding(8).background(Theme.cardLight).cornerRadius(8)
+                Button("搜台词") {
+                    quoteHits = QuoteSearch.search(keyword: quoteKeyword,
+                                                   subtitles: controller.subtitles,
+                                                   danmaku: controller.danmakuItems)
+                    toolMessage = quoteHits.isEmpty ? "没找到（需先加载字幕或弹幕）" : "找到 \(quoteHits.count) 处"
+                }.font(.caption).foregroundColor(Theme.accent)
+            }
+            ForEach(quoteHits.prefix(10)) { hit in
+                Button {
+                    controller.seek(to: hit.time)
+                } label: {
+                    HStack(spacing: 8) {
+                        Text(timeLabel(hit.time)).font(.caption).monospacedDigit()
+                            .foregroundColor(Theme.accent)
+                        Text(hit.text).font(.caption).foregroundColor(.white).lineLimit(1)
+                        Spacer()
+                        Text(hit.origin).font(.caption2).foregroundColor(Theme.secondary)
+                    }
+                    .padding(.vertical, 6).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .sheet(isPresented: $showingShare) {
+            ShareSheet(items: shareItems)
+        }
+    }
+
+    private func toolButton(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon).font(.caption)
+                .foregroundColor(.white)
+                .padding(.horizontal, 10).padding(.vertical, 8)
+                .background(Theme.cardLight).cornerRadius(9)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func timeLabel(_ seconds: Double) -> String {
+        let t = Int(seconds)
+        return String(format: "%02d:%02d", t / 60, t % 60)
     }
 
     private func episodeSection(group: PlayGroup) -> some View {
@@ -754,7 +981,25 @@ struct PlayPageView: View {
         controller.onProgress = { [weak history] position, duration in
             history?.updateProgress(id: recordID, position: position, duration: duration)
         }
+        controller.onFailure = { [self] message in
+            // 自动换下一条没试过的线路
+            let next = groups.indices.first { $0 != groupIndex && !triedGroups.contains($0) }
+            if let next = next {
+                triedGroups.insert(groupIndex)
+                toolMessage = "\(message)，已自动切换线路"
+                selectGroup(next)
+            } else {
+                toolMessage = message + "（所有线路都试过了）"
+            }
+        }
         controller.load(urlString: ep.url, resumeAt: resumeAt)
+        let activity = NSUserActivity(activityType: "app.cattv.ios.continueWatching")
+        activity.title = "继续看 \(shown.name)"
+        activity.isEligibleForSearch = true
+        activity.isEligibleForPrediction = true
+        activity.suggestedInvocationPhrase = "在 CatTV 继续看"
+        activity.becomeCurrent()
+        controller.updateNowPlaying(title: "\(shown.name) \(ep.name)")
         controller.loadDanmaku(sources: store.danmakuSources, title: shown.name, episode: ep.name)
         // 周期保存进度
         Task {
@@ -795,8 +1040,15 @@ struct PlayPageView: View {
             guard let first = group.episodes.first, lineLabels[group.name] == nil else { continue }
             let name = group.name
             Task {
-                if let label = await ResolutionProbe.probe(urlString: first.url) {
-                    await MainActor.run { lineLabels[name] = label }
+                async let label = ResolutionProbe.probe(urlString: first.url)
+                async let ms = Net.speedMs(urlString: first.url)
+                let (l, m) = await (label, ms)
+                await MainActor.run {
+                    var parts: [String] = []
+                    if let l = l { parts.append(l) }
+                    if let m = m { parts.append("\(m)ms") }
+                    if !parts.isEmpty { lineLabels[name] = parts.joined(separator: " ") }
+                    if let m = m { speedLabels[name] = "\(m)ms" }
                 }
             }
         }

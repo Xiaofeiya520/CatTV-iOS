@@ -69,6 +69,7 @@ struct ContentView: View {
     @EnvironmentObject var store: SourceStore
     @StateObject private var appearance = AppearanceStore()
     @State private var tab: AppTab = .home
+    @State private var showSplash = UserDefaults.standard.string(forKey: "cattv.splash.style") != "off"
 
     var body: some View {
         Group {
@@ -88,6 +89,29 @@ struct ContentView: View {
                 }
                 .accentColor(Theme.accent)
             }
+        }
+        .overlay {
+            if showSplash {
+                ZStack {
+                    Theme.bg.ignoresSafeArea()
+                    VStack(spacing: 16) {
+                        if UserDefaults.standard.string(forKey: "cattv.splash.style") != "text",
+                           let icon = UIImage(named: "AppIconCow") ?? UIImage(named: "AppIcon") {
+                            Image(uiImage: icon).resizable().scaledToFit()
+                                .frame(width: 180, height: 180).cornerRadius(36)
+                        } else {
+                            Text("🐄").font(.system(size: 90))
+                        }
+                        Text(UserDefaults.standard.string(forKey: "cattv.splash.text") ?? "CatTV")
+                            .font(.title2).bold().foregroundColor(Theme.text)
+                    }
+                }
+                .transition(.opacity)
+            }
+        }
+        .task {
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            withAnimation { showSplash = false }
         }
         .id(appearance.revision)
         .environmentObject(appearance)
@@ -188,6 +212,8 @@ struct HomeView: View {
     @State private var loading = false
     @State private var errorText: String?
     @State private var bannerIndex = 0
+    @StateObject private var voice = VoiceSearcher()
+    @State private var searchHistory: [String] = SearchMemory.history
 
     private var source: MediaSource? { store.currentCMS }
     private var isListMode: Bool { searching || selectedCategory != nil }
@@ -205,6 +231,24 @@ struct HomeView: View {
                 } else {
                     VStack(spacing: 0) {
                         topBar
+                        if !searching {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(SearchMemory.hotWords, id: \.self) { word in
+                                        chip(word)
+                                    }
+                                    ForEach(searchHistory, id: \.self) { word in
+                                        chip(word, history: true)
+                                    }
+                                    if !searchHistory.isEmpty {
+                                        Button("清空历史") {
+                                            SearchMemory.clear(); searchHistory = []
+                                        }.font(.caption).foregroundColor(Theme.secondary)
+                                    }
+                                }
+                                .padding(.horizontal, 16).padding(.vertical, 8)
+                            }
+                        }
                         content
                     }
                 }
@@ -214,7 +258,11 @@ struct HomeView: View {
         }
         .navigationViewStyle(.stack)
         .task {
-            if recommend.isEmpty && !loading { await reloadHome() }
+            if let pending = UserDefaults.standard.string(forKey: "cattv.pendingSearch"), !pending.isEmpty {
+                UserDefaults.standard.removeObject(forKey: "cattv.pendingSearch")
+                keyword = pending
+                startSearch()
+            } else if recommend.isEmpty && !loading { await reloadHome() }
         }
         .onChange(of: store.selectedCMSID) { _ in
             selectedCategory = nil; keyword = ""; searching = false
@@ -240,6 +288,15 @@ struct HomeView: View {
             }
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundColor(Theme.secondary).font(.subheadline)
+                Button {
+                    voice.toggle { text in
+                        if !text.isEmpty { keyword = text; startSearch() }
+                    }
+                } label: {
+                    Image(systemName: voice.listening ? "mic.fill" : "mic")
+                        .foregroundColor(voice.listening ? .red : Theme.secondary)
+                }
+                .buttonStyle(.plain)
                 TextField("聚合搜索：片名、演员或拼音", text: $keyword)
                     .autocapitalization(.none)
                     .disableAutocorrection(true)
@@ -589,8 +646,23 @@ struct HomeView: View {
         }
     }
 
+    private func chip(_ word: String, history: Bool = false) -> some View {
+        Button {
+            keyword = word
+            startSearch()
+        } label: {
+            Label(word, systemImage: history ? "clock" : "flame")
+                .font(.caption).foregroundColor(Theme.text)
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(Theme.card).cornerRadius(14)
+        }
+        .buttonStyle(.plain)
+    }
+
     private func startSearch() {
         guard !keyword.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        SearchMemory.add(keyword)
+        searchHistory = SearchMemory.history
         searching = true
         Task { await reloadList() }
     }
@@ -603,8 +675,8 @@ struct HomeView: View {
             do {
                 let result = try await CMSService.fetch(base: source.url, page: 1,
                                                         categoryID: nil, keyword: nil)
-                categories = result.categories
-                recommend = result.items
+                categories = result.categories.filter { KidsMode.allows(category: $0.name) }
+                recommend = KidsMode.filter(result.items)
                 var loaded: [(category: CMSCategory, items: [VodItem])] = []
                 for category in categories.prefix(5) {
                     if let page = try? await CMSService.fetch(base: source.url, page: 1,
@@ -632,7 +704,7 @@ struct HomeView: View {
         loading = true; page = 1
         if searching {
             // 聚合搜索：所有启用点播源并行搜索
-            listItems = await AggregateSearch.search(keyword: keyword, sources: store.cmsSources)
+            listItems = KidsMode.filter(await AggregateSearch.search(keyword: keyword, sources: store.cmsSources))
             pageCount = 1
             loading = false
             return
@@ -643,7 +715,7 @@ struct HomeView: View {
                 categoryID: selectedCategory,
                 keyword: nil)
             if categories.isEmpty { categories = result.categories }
-            listItems = result.items
+            listItems = KidsMode.filter(result.items)
             pageCount = result.pageCount
         } catch {
             listItems = []
@@ -1095,6 +1167,10 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case vod = "点播源"
     case live = "直播源"
     case danmaku = "弹幕源"
+    case cloud = "网盘源"
+    case local = "本地/下载"
+    case kids = "儿童模式"
+    case douban = "豆瓣榜单"
     case playback = "播放"
     case appearance = "外观"
     case about = "关于"
@@ -1104,6 +1180,10 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .vod: return "film.fill"
         case .live: return "tv.fill"
         case .danmaku: return "text.bubble.fill"
+        case .cloud: return "icloud.fill"
+        case .local: return "arrow.down.circle.fill"
+        case .kids: return "person.2.fill"
+        case .douban: return "chart.bar.fill"
         case .playback: return "play.circle.fill"
         case .appearance: return "paintbrush.fill"
         case .about: return "info.circle.fill"
@@ -1134,6 +1214,15 @@ struct SettingsView: View {
     @AppStorage("cattv.appearance.gridMin") private var gridMin = 118.0
     @AppStorage("cattv.danmaku.defaultOn") private var danmakuDefaultOn = true
     @AppStorage("cattv.playback.autoNext") private var autoNext = true
+    @AppStorage("cattv.splash.text") private var splashText = "CatTV"
+    @AppStorage("cattv.splash.style") private var splashStyle = "cow"
+    @State private var cloudKind = "webdav"
+    @State private var cloudName = ""
+    @State private var cloudURL = ""
+    @State private var kidsModeRaw = KidsMode.mode
+    @State private var kidsPin = KidsMode.pin
+    @State private var pinInput = ""
+    @State private var kidsMessage: String?
 
     var body: some View {
         NavigationView {
@@ -1218,6 +1307,7 @@ struct SettingsView: View {
         case .vod: return store.allCMSSources.count
         case .live: return store.allLiveSources.count
         case .danmaku: return store.allDanmakuSources.count
+        case .cloud: return store.allCloudSources.count
         default: return 0
         }
     }
@@ -1239,6 +1329,19 @@ struct SettingsView: View {
                     sourceCard(title: "弹幕源",
                                note: "填弹弹play兼容 API 地址（可带 token 路径，如 https://host/87654321），或 TVBox 弹幕模板地址。TVBox 配置里的 danmaku 字段导入时会自动加到这里；本地代理模板（127.0.0.1）在 iOS 上不可用，请换成你自己的弹幕 API。",
                                sources: filtered(store.allDanmakuSources), addType: .danmaku)
+                case .cloud:
+                    cloudSection
+                case .local:
+                    card(title: "本地/下载", note: nil) { LocalLibraryView() }
+                case .kids:
+                    kidsSection
+                case .douban:
+                    card(title: "豆瓣榜单", note: nil) {
+                        DoubanHotView { title in
+                            UserDefaults.standard.set(title, forKey: "cattv.pendingSearch")
+                            refreshMessage = "已记下「\(title)」，回首页会自动搜索"
+                        }
+                    }
                 case .playback:
                     card(title: "播放", note: nil) {
                         Toggle("弹幕默认开启", isOn: $danmakuDefaultOn).foregroundColor(Theme.text)
@@ -1306,13 +1409,36 @@ struct SettingsView: View {
                             .pickerStyle(.segmented)
                             .frame(maxWidth: 300)
                         }
+                        Divider().background(Theme.text.opacity(0.1))
+                        Text("应用图标").foregroundColor(Theme.text)
+                        HStack(spacing: 10) {
+                            ForEach([("奶牛", nil as String?), ("奶牛特写", "AppIconCow"), ("奶牛全景", "AppIconGreen"), ("奶牛粉框", "AppIconPink")], id: \.0) { item in
+                                Button(item.0) {
+                                    if UIApplication.shared.supportsAlternateIcons {
+                                        UIApplication.shared.setAlternateIconName(item.1) { _ in }
+                                    }
+                                }
+                                .font(.caption).foregroundColor(Theme.accent)
+                                .padding(.horizontal, 10).padding(.vertical, 8)
+                                .background(Theme.cardLight).cornerRadius(9)
+                            }
+                        }
+                        Text("开机画面").foregroundColor(Theme.text)
+                        TextField("开机文字（例如：CatTV 陪你看剧）", text: $splashText)
+                            .foregroundColor(Theme.text)
+                            .padding(10).background(Theme.cardLight).cornerRadius(9)
+                        Picker("开机样式", selection: $splashStyle) {
+                            Text("奶牛大图").tag("cow")
+                            Text("简洁文字").tag("text")
+                            Text("关闭").tag("off")
+                        }.pickerStyle(.segmented)
                     }
                 case .about:
                     card(title: "关于", note: nil) {
                         HStack {
                             Text("版本").foregroundColor(Theme.text)
                             Spacer()
-                            Text("1.4.0").foregroundColor(Theme.secondary)
+                            Text("1.5.0").foregroundColor(Theme.secondary)
                         }
                         Text("CatTV iOS 版不内置任何片源，所有内容来自你自己添加的源。请只添加你有权使用的源。")
                             .font(.caption).foregroundColor(Theme.secondary)
@@ -1320,6 +1446,89 @@ struct SettingsView: View {
                 }
             }
             .padding(16)
+        }
+    }
+
+
+    private var cloudSection: some View {
+        card(title: "网盘源", note: "单独分类，不混在点播源里。WebDAV/Alist 可直接浏览播放；阿里云盘/夸克需账号登录授权，CatTV 不能代登录，只能保存分享链接并提示限制。") {
+            Picker("网盘类型", selection: $cloudKind) {
+                Text("WebDAV").tag("webdav")
+                Text("Alist").tag("alist")
+                Text("阿里云盘").tag("aliyun")
+                Text("夸克网盘").tag("quark")
+            }.pickerStyle(.segmented)
+            TextField("名称（例如：家里 NAS）", text: $cloudName)
+                .foregroundColor(Theme.text).padding(10).background(Theme.cardLight).cornerRadius(9)
+            TextField(cloudKind == "webdav" ? "地址 https://用户名:密码@主机/路径" : "地址 / 分享链接", text: $cloudURL)
+                .autocapitalization(.none).disableAutocorrection(true)
+                .foregroundColor(Theme.text).padding(10).background(Theme.cardLight).cornerRadius(9)
+            Button("添加网盘源") {
+                let name = cloudName.trimmingCharacters(in: .whitespaces)
+                store.sources.append(MediaSource(
+                    name: name.isEmpty ? cloudKindName(cloudKind) : name,
+                    url: cloudURL.trimmingCharacters(in: .whitespaces),
+                    type: .cloud, note: cloudKind))
+                cloudName = ""; cloudURL = ""
+            }
+            .foregroundColor(Theme.accent)
+            .disabled(cloudURL.trimmingCharacters(in: .whitespaces).isEmpty)
+            if store.allCloudSources.isEmpty {
+                Text("还没有网盘源").foregroundColor(Theme.secondary).font(.subheadline)
+            }
+            ForEach(store.allCloudSources) { source in
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "icloud.fill").foregroundColor(Theme.accent)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(source.name).foregroundColor(Theme.text)
+                            Text("\(cloudKindName(source.note)) · \(source.url)")
+                                .font(.caption2).foregroundColor(Theme.secondary).lineLimit(1)
+                        }
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { source.enabled },
+                            set: { store.setEnabled(source, $0) })).labelsHidden()
+                        Button { editing = source } label: {
+                            Text("编辑").font(.caption).foregroundColor(Theme.secondary)
+                        }.buttonStyle(.plain)
+                        Button { store.delete(source) } label: {
+                            Image(systemName: "trash").foregroundColor(.red.opacity(0.8))
+                        }.buttonStyle(.plain)
+                    }
+                    CloudBrowseView(source: source)
+                }
+                .padding(.vertical, 8)
+                Divider().background(Theme.text.opacity(0.07))
+            }
+        }
+    }
+
+    private var kidsSection: some View {
+        card(title: "儿童 / 青少年模式", note: "儿童模式只显示动漫/少儿/亲子/纪录等分类；青少年模式过滤恐怖/伦理等分类。关闭或切换需要密码（设置后）。") {
+            Picker("模式", selection: $kidsModeRaw) {
+                Text("关闭").tag("off")
+                Text("儿童模式").tag("kids")
+                Text("青少年模式").tag("teen")
+            }.pickerStyle(.segmented)
+            SecureField("设置密码（4 位以上）", text: $kidsPin)
+                .foregroundColor(Theme.text).padding(10).background(Theme.cardLight).cornerRadius(9)
+            SecureField("输入密码确认切换", text: $pinInput)
+                .foregroundColor(Theme.text).padding(10).background(Theme.cardLight).cornerRadius(9)
+            Button("保存模式") {
+                if !KidsMode.pin.isEmpty && KidsMode.mode != "off" && pinInput != KidsMode.pin {
+                    kidsMessage = "密码不对，不能切换"
+                    kidsModeRaw = KidsMode.mode
+                } else {
+                    KidsMode.mode = kidsModeRaw
+                    KidsMode.pin = kidsPin
+                    kidsMessage = "已保存：\(kidsModeRaw == "off" ? "关闭" : kidsModeRaw == "kids" ? "儿童模式" : "青少年模式")，回首页生效"
+                }
+                pinInput = ""
+            }.foregroundColor(Theme.accent)
+            if let kidsMessage = kidsMessage {
+                Text(kidsMessage).font(.caption).foregroundColor(Theme.secondary)
+            }
         }
     }
 
@@ -1635,7 +1844,7 @@ struct AddSourceView: View {
             Form {
                 Section(header: Text("源类型")) {
                     Picker("类型", selection: $type) {
-                        ForEach(SourceType.allCases) { t in Text(t.rawValue).tag(t) }
+                        ForEach(SourceType.allCases.filter { $0 != .cloud }) { t in Text(t.rawValue).tag(t) }
                     }.pickerStyle(.segmented)
                 }
                 if type == .tvbox {
@@ -1688,6 +1897,7 @@ struct AddSourceView: View {
         case .live: return "填 M3U 直播列表地址，例如 https://example.com/live.m3u"
         case .danmaku: return "填弹弹play兼容 API 地址，可带 token 路径，例如 https://example.com/87654321；也支持含 {name}/{episode} 的弹幕模板地址。"
         case .tvbox: return ""
+        case .cloud: return "网盘源请到设置→网盘源单独添加"
         }
     }
 

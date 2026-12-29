@@ -5,6 +5,7 @@ enum SourceType: String, Codable, CaseIterable, Identifiable {
     case live = "M3U直播"
     case tvbox = "TVBox配置"
     case danmaku = "弹幕源"
+    case cloud = "网盘源"
     var id: String { rawValue }
 }
 
@@ -16,12 +17,13 @@ struct MediaSource: Identifiable, Codable, Equatable {
     var enabled: Bool = true
     var subscriptionID: UUID? = nil   // 所属 JSON 配置订阅分组，nil 为手动添加
     var stale: Bool = false           // 订阅更新后已不在配置中，标记失效
+    var note: String = ""             // 网盘类型：webdav/alist/aliyun/quark
 
-    enum CodingKeys: String, CodingKey { case id, name, url, type, enabled, subscriptionID, stale }
+    enum CodingKeys: String, CodingKey { case id, name, url, type, enabled, subscriptionID, stale, note }
     init(id: UUID = UUID(), name: String, url: String, type: SourceType, enabled: Bool = true,
-         subscriptionID: UUID? = nil, stale: Bool = false) {
+         subscriptionID: UUID? = nil, stale: Bool = false, note: String = "") {
         self.id = id; self.name = name; self.url = url; self.type = type; self.enabled = enabled
-        self.subscriptionID = subscriptionID; self.stale = stale
+        self.subscriptionID = subscriptionID; self.stale = stale; self.note = note
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -32,6 +34,7 @@ struct MediaSource: Identifiable, Codable, Equatable {
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         subscriptionID = try c.decodeIfPresent(UUID.self, forKey: .subscriptionID)
         stale = try c.decodeIfPresent(Bool.self, forKey: .stale) ?? false
+        note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
     }
 }
 
