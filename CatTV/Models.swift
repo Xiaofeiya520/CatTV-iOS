@@ -14,10 +14,14 @@ struct MediaSource: Identifiable, Codable, Equatable {
     var url: String
     var type: SourceType
     var enabled: Bool = true
+    var subscriptionID: UUID? = nil   // 所属 JSON 配置订阅分组，nil 为手动添加
+    var stale: Bool = false           // 订阅更新后已不在配置中，标记失效
 
-    enum CodingKeys: String, CodingKey { case id, name, url, type, enabled }
-    init(id: UUID = UUID(), name: String, url: String, type: SourceType, enabled: Bool = true) {
+    enum CodingKeys: String, CodingKey { case id, name, url, type, enabled, subscriptionID, stale }
+    init(id: UUID = UUID(), name: String, url: String, type: SourceType, enabled: Bool = true,
+         subscriptionID: UUID? = nil, stale: Bool = false) {
         self.id = id; self.name = name; self.url = url; self.type = type; self.enabled = enabled
+        self.subscriptionID = subscriptionID; self.stale = stale
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -26,7 +30,21 @@ struct MediaSource: Identifiable, Codable, Equatable {
         url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
         type = try c.decodeIfPresent(SourceType.self, forKey: .type) ?? .cms
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        subscriptionID = try c.decodeIfPresent(UUID.self, forKey: .subscriptionID)
+        stale = try c.decodeIfPresent(Bool.self, forKey: .stale) ?? false
     }
+}
+
+/// JSON 配置订阅：一个 TVBox/FongMi JSON 链接对应一个分组，可命名、自动更新
+struct SourceSubscription: Identifiable, Codable, Equatable {
+    var id: UUID = UUID()
+    var name: String
+    var url: String                 // 空字符串表示粘贴 JSON 文本导入，不可自动更新
+    var autoUpdate: Bool = true
+    var lastUpdated: Date? = nil
+    var lastError: String? = nil
+    var siteCount: Int = 0
+    var skipped: Int = 0
 }
 
 struct CMSCategory: Identifiable, Equatable {

@@ -4,22 +4,73 @@ final class SourceStore: ObservableObject {
     @Published var sources: [MediaSource] = [] {
         didSet { save() }
     }
+    @Published var subscriptions: [SourceSubscription] = [] {
+        didSet { saveSubscriptions() }
+    }
+    /// 当前选中点播源，持久化，切页/回前台/重启都恢复，不再重置
+    @Published var selectedCMSID: UUID? {
+        didSet { UserDefaults.standard.set(selectedCMSID?.uuidString, forKey: "cattv.selectedCMSID") }
+    }
+    @Published var selectedLiveID: UUID? {
+        didSet { UserDefaults.standard.set(selectedLiveID?.uuidString, forKey: "cattv.selectedLiveID") }
+    }
+    /// 锁定当前源：锁定后不自动切换（手动切换需先解锁）
+    @Published var sourceLocked: Bool {
+        didSet { UserDefaults.standard.set(sourceLocked, forKey: "cattv.sourceLocked") }
+    }
+    @Published var refreshingSubscriptions: Set<UUID> = []
 
     private let key = "cattv.sources.v1"
+    private let subKey = "cattv.subscriptions.v1"
 
     init() {
         if let data = UserDefaults.standard.data(forKey: key),
            let decoded = try? JSONDecoder().decode([MediaSource].self, from: data) {
             sources = decoded
         }
+        if let data = UserDefaults.standard.data(forKey: subKey),
+           let decoded = try? JSONDecoder().decode([SourceSubscription].self, from: data) {
+            subscriptions = decoded
+        }
+        if let raw = UserDefaults.standard.string(forKey: "cattv.selectedCMSID") {
+            selectedCMSID = UUID(uuidString: raw)
+        }
+        if let raw = UserDefaults.standard.string(forKey: "cattv.selectedLiveID") {
+            selectedLiveID = UUID(uuidString: raw)
+        }
+        sourceLocked = UserDefaults.standard.bool(forKey: "cattv.sourceLocked")
     }
 
-    var cmsSources: [MediaSource] { sources.filter { $0.type == .cms && $0.enabled } }
+    var cmsSources: [MediaSource] { sources.filter { $0.type == .cms && $0.enabled && !$0.stale } }
     var allCMSSources: [MediaSource] { sources.filter { $0.type == .cms } }
-    var danmakuSources: [MediaSource] { sources.filter { $0.type == .danmaku && $0.enabled } }
-    var liveSources: [MediaSource] { sources.filter { $0.type == .live && $0.enabled } }
+    var danmakuSources: [MediaSource] { sources.filter { $0.type == .danmaku && $0.enabled && !$0.stale } }
+    var liveSources: [MediaSource] { sources.filter { $0.type == .live && $0.enabled && !$0.stale } }
     var allLiveSources: [MediaSource] { sources.filter { $0.type == .live } }
     var allDanmakuSources: [MediaSource] { sources.filter { $0.type == .danmaku } }
+
+    /// 当前点播源：优先持久化选中的；锁定且选中源还在就绝不自动换
+    var currentCMS: MediaSource? {
+        if let id = selectedCMSID, let found = cmsSources.first(where: { $0.id == id }) {
+            return found
+        }
+        if sourceLocked, let id = selectedCMSID,
+           let found = sources.first(where: { $0.id == id && $0.type == .cms }) {
+            return found
+        }
+        return cmsSources.first
+    }
+    var currentLive: MediaSource? {
+        if let id = selectedLiveID, let found = liveSources.first(where: { $0.id == id }) {
+            return found
+        }
+        return liveSources.first
+    }
+
+    func selectCMS(_ source: MediaSource) {
+        guard !sourceLocked || selectedCMSID == source.id else { return }
+        selectedCMSID = source.id
+    }
+    func selectLive(_ source: MediaSource) { selectedLiveID = source.id }
 
     func add(name: String, url: String, type: SourceType) {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -52,11 +103,134 @@ final class SourceStore: ObservableObject {
 
     func delete(_ source: MediaSource) {
         sources.removeAll { $0.id == source.id }
+        if selectedCMSID == source.id && !sourceLocked { selectedCMSID = cmsSources.first?.id }
+        if selectedLiveID == source.id { selectedLiveID = liveSources.first?.id }
+    }
+
+    // MARK: - JSON 配置订阅（分组 + 自动更新）
+
+    func subscription(id: UUID?) -> SourceSubscription? {
+        guard let id = id else { return nil }
+        return subscriptions.first { $0.id == id }
+    }
+
+    /// 导入/更新一个 JSON 配置：按名称建分组（同 URL 复用），站点打上分组标记合并去重，
+    /// 配置里已消失的站点标记失效（stale），重新出现的恢复。
+    @discardableResult
+    func applySubscription(name: String, url: String, autoUpdate: Bool,
+                           result: TVBoxImportResult) -> (added: Int, total: Int, stale: Int) {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        var sub: SourceSubscription
+        if !url.isEmpty, let existing = subscriptions.first(where: { $0.url == url }) {
+            sub = existing
+            if !trimmedName.isEmpty { sub.name = trimmedName }
+            sub.autoUpdate = autoUpdate
+        } else {
+            sub = SourceSubscription(name: trimmedName.isEmpty ? defaultSubName(url: url) : trimmedName,
+                                     url: url, autoUpdate: autoUpdate)
+            subscriptions.append(sub)
+        }
+        sub.lastUpdated = Date()
+        sub.lastError = nil
+        sub.siteCount = result.totalSites
+        sub.skipped = result.skipped
+        if let i = subscriptions.firstIndex(where: { $0.id == sub.id }) { subscriptions[i] = sub }
+
+        let incoming = result.cmsSites + result.liveSources + result.danmakuSources
+        let incomingKeys = Set(incoming.map { $0.type.rawValue + "|" + $0.url })
+        var added = 0
+        var updated = sources
+        for var src in incoming {
+            src.subscriptionID = sub.id
+            src.stale = false
+            if let i = updated.firstIndex(where: { $0.url == src.url && $0.type == src.type }) {
+                // 已存在：保留用户启用状态与 id，更新名称/分组/失效标记
+                src.id = updated[i].id
+                src.enabled = updated[i].enabled
+                updated[i] = src
+            } else {
+                updated.append(src); added += 1
+            }
+        }
+        var staleCount = 0
+        for i in updated.indices where updated[i].subscriptionID == sub.id {
+            let key = updated[i].type.rawValue + "|" + updated[i].url
+            if !incomingKeys.contains(key) && !updated[i].stale {
+                updated[i].stale = true
+                staleCount += 1
+            }
+        }
+        sources = updated
+        return (added, incoming.count, staleCount)
+    }
+
+    private func defaultSubName(url: String) -> String {
+        if let host = URL(string: url)?.host, !host.isEmpty { return host }
+        return "JSON配置"
+    }
+
+    /// 刷新单个订阅（重新拉取 JSON 合并更新）
+    func refreshSubscription(_ sub: SourceSubscription) async -> String {
+        guard !sub.url.isEmpty else { return "粘贴文本导入的配置不能自动更新" }
+        guard !refreshingSubscriptions.contains(sub.id) else { return "正在更新…" }
+        refreshingSubscriptions.insert(sub.id)
+        defer { refreshingSubscriptions.remove(sub.id) }
+        do {
+            let result = try await TVBoxService.load(input: sub.url)
+            let outcome = applySubscription(name: sub.name, url: sub.url,
+                                            autoUpdate: sub.autoUpdate, result: result)
+            return "已更新「\(sub.name)」：共 \(outcome.total) 个源，新增 \(outcome.added)，失效 \(outcome.stale)"
+        } catch {
+            if let i = subscriptions.firstIndex(where: { $0.id == sub.id }) {
+                subscriptions[i].lastError = error.localizedDescription
+            }
+            return "更新失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// 启动/回前台自动更新到期的订阅（距上次更新超过 1 小时）
+    func autoRefreshSubscriptions() {
+        let due = subscriptions.filter {
+            $0.autoUpdate && !$0.url.isEmpty &&
+            ($0.lastUpdated == nil || Date().timeIntervalSince($0.lastUpdated!) > 3600)
+        }
+        for sub in due {
+            Task { _ = await refreshSubscription(sub) }
+        }
+    }
+
+    func setSubscriptionEnabled(_ sub: SourceSubscription, _ enabled: Bool) {
+        for i in sources.indices where sources[i].subscriptionID == sub.id {
+            sources[i].enabled = enabled
+        }
+    }
+
+    func deleteSubscription(_ sub: SourceSubscription, deleteSources: Bool) {
+        if deleteSources {
+            sources.removeAll { $0.subscriptionID == sub.id }
+        } else {
+            for i in sources.indices where sources[i].subscriptionID == sub.id {
+                sources[i].subscriptionID = nil
+                sources[i].stale = false
+            }
+        }
+        subscriptions.removeAll { $0.id == sub.id }
+    }
+
+    func renameSubscription(_ sub: SourceSubscription, name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let i = subscriptions.firstIndex(where: { $0.id == sub.id }) else { return }
+        subscriptions[i].name = trimmed
     }
 
     private func save() {
         if let data = try? JSONEncoder().encode(sources) {
             UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+    private func saveSubscriptions() {
+        if let data = try? JSONEncoder().encode(subscriptions) {
+            UserDefaults.standard.set(data, forKey: subKey)
         }
     }
 }
