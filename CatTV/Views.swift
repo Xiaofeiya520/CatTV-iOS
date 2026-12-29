@@ -81,23 +81,11 @@ struct ContentView: View {
     @State private var showSplash = UserDefaults.standard.string(forKey: "cattv.splash.style") != "off"
 
     var body: some View {
-        Group {
-            if sizeClass == .regular {
-                HStack(spacing: 0) {
-                    sidebar
-                    Divider().background(Color.white.opacity(0.08))
-                    tabContent
-                }
-            } else {
-                TabView(selection: $tab) {
-                    ForEach(AppTab.allCases) { t in
-                        view(for: t)
-                            .tabItem { Label(t.rawValue, systemImage: t.icon) }
-                            .tag(t)
-                    }
-                }
-                .accentColor(Theme.accent)
-            }
+        ZStack(alignment: .bottom) {
+            tabContent
+            capsuleNav
+                .padding(.bottom, 14)
+                .ignoresSafeArea(.keyboard, edges: .bottom)
         }
         .overlay {
             if showSplash {
@@ -163,6 +151,43 @@ struct ContentView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    // 伸缩标签胶囊导航：未选中只有灰图标，选中撑开黑色胶囊露出图标+文字
+    private var capsuleNav: some View {
+        HStack(spacing: 4) {
+            Button { withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { tab = .home } } label: {
+                CowLogo(size: 34)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("返回首页")
+            ForEach(AppTab.allCases) { t in
+                let selected = tab == t
+                Button {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { tab = t }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: t.icon).font(.system(size: 17, weight: .medium))
+                        if selected {
+                            Text(t.rawValue).font(.subheadline).bold().lineLimit(1).fixedSize()
+                        }
+                    }
+                    .foregroundColor(selected ? .white : Color.gray)
+                    .frame(width: selected ? 104 : 48, height: 50)
+                    .background(selected ? Color.black : Color.clear)
+                    .clipShape(Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(6)
+        .background(.ultraThinMaterial)
+        .background(Color.white.opacity(0.75))
+        .clipShape(Capsule())
+        .overlay(Capsule().stroke(Color.white.opacity(0.5), lineWidth: 1))
+        .shadow(color: .black.opacity(0.25), radius: 16, y: 6)
+        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: tab)
     }
 
     @ViewBuilder
@@ -386,22 +411,58 @@ struct HomeView: View {
                     }
                 }
             }
-            Text("热搜").font(.headline).foregroundColor(Theme.text)
-            let hot = hotSearch.isEmpty ? SearchMemory.hotWords : hotSearch
-            LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading),
-                                GridItem(.flexible(), alignment: .leading)], alignment: .leading, spacing: 12) {
-                ForEach(Array(hot.prefix(10).enumerated()), id: \.offset) { index, word in
-                    Button {
-                        keyword = word; showSearchPanel = false; startSearch()
-                    } label: {
-                        HStack(spacing: 10) {
-                            Text("\(index + 1)").font(.subheadline).bold()
-                                .foregroundColor(index < 3 ? Theme.score : Theme.secondary)
-                                .frame(width: 18, alignment: .leading)
-                            Text(word).foregroundColor(Theme.text).lineLimit(1)
+            Text("热播 · 当前源").font(.headline).foregroundColor(Theme.text)
+            if recommend.isEmpty {
+                let hot = SearchMemory.hotWords
+                LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading),
+                                    GridItem(.flexible(), alignment: .leading)], alignment: .leading, spacing: 12) {
+                    ForEach(Array(hot.prefix(10).enumerated()), id: \.offset) { index, word in
+                        Button {
+                            keyword = word; showSearchPanel = false; startSearch()
+                        } label: {
+                            HStack(spacing: 10) {
+                                Text("\(index + 1)").font(.subheadline).bold()
+                                    .foregroundColor(index < 3 ? Theme.score : Theme.secondary)
+                                    .frame(width: 18, alignment: .leading)
+                                Text(word).foregroundColor(Theme.text).lineLimit(1)
+                            }
+                            .contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                    }
+                }
+            } else {
+                // 当前源主页推荐/热播，点击直接播放
+                LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading),
+                                    GridItem(.flexible(), alignment: .leading)], alignment: .leading, spacing: 12) {
+                    ForEach(Array(recommend.prefix(10).enumerated()), id: \.element.id) { index, item in
+                        NavigationLink(destination: DetailView(item: item, source: source)) {
+                            HStack(spacing: 8) {
+                                Text("\(index + 1)").font(.subheadline).bold()
+                                    .foregroundColor(index < 3 ? Theme.score : Theme.secondary)
+                                    .frame(width: 18, alignment: .leading)
+                                PosterImage(urlString: item.pic)
+                                    .frame(width: 30, height: 42).clipped()
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.name).foregroundColor(Theme.text).lineLimit(1)
+                                    Text([item.score, item.year, item.typeName]
+                                        .filter { !$0.isEmpty && $0 != "0" && $0 != "0.0" }
+                                        .joined(separator: " · "))
+                                        .font(.caption2).foregroundColor(Theme.secondary).lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                                Image(systemName: "play.circle.fill")
+                                    .foregroundColor(Theme.accent)
+                            }
+                            .contentShape(Rectangle())
                         }
-                        .contentShape(Rectangle())
-                    }.buttonStyle(.plain)
+                        .buttonStyle(.plain)
+                        .simultaneousGesture(TapGesture().onEnded {
+                            showSearchPanel = false
+                            UIApplication.shared.sendAction(
+                                #selector(UIResponder.resignFirstResponder),
+                                to: nil, from: nil, for: nil)
+                        })
+                    }
                 }
             }
         }
@@ -490,7 +551,7 @@ struct HomeView: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, showSearchPanel ? 460 : 24) // 键盘弹出时可滚动避让
+            .padding(.bottom, showSearchPanel ? 460 : 110) // 键盘/胶囊导航避让
         }
     }
 
@@ -1722,7 +1783,7 @@ struct SettingsView: View {
                             Text("开发者：FeiXiaofei").font(.caption).foregroundColor(Theme.secondary)
                         }
                         Spacer()
-                        Text("1.6.1").foregroundColor(Theme.secondary)
+                        Text("1.7.0").foregroundColor(Theme.secondary)
                     }
                     Link(destination: URL(string: "https://github.com/Xiaofeiya520")!) {
                         HStack(spacing: 8) {

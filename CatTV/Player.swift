@@ -287,6 +287,23 @@ struct DanmakuOverlay: View {
 
 // MARK: - 播放画面 + 控件 + 手势
 
+struct NativePlayerView: UIViewControllerRepresentable {
+    var controller: PlayerController
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let vc = AVPlayerViewController()
+        vc.player = controller.player
+        vc.showsPlaybackControls = true // 系统原生控件：暂停/进度/全屏即时响应
+        vc.allowsPictureInPicturePlayback = true
+        vc.canStartPictureInPictureAutomaticallyFromInline = true
+        vc.videoGravity = .resizeAspect
+        vc.view.backgroundColor = .black
+        return vc
+    }
+    func updateUIViewController(_ vc: AVPlayerViewController, context: Context) {
+        if vc.player !== controller.player { vc.player = controller.player }
+    }
+}
+
 struct PlayerSurface: View {
     @ObservedObject var controller: PlayerController
     var title: String
@@ -298,160 +315,61 @@ struct PlayerSurface: View {
     var onFullscreen: (() -> Void)? = nil
     var isFullscreen: Bool = false
 
-    @State private var showControls = true
-    @State private var hideTask: DispatchWorkItem?
-    @State private var seekHint: String?
-    @State private var dragStart: CGPoint?
-    @State private var dragBaseTime: Double = 0
-    @State private var savedRate: Float = 1.0
-    @State private var longPressing = false
-
     var body: some View {
-        GeometryReader { geo in
-            ZStack {
-                Color.black
-                VideoLayerView(controller: controller)
-                DanmakuOverlay(controller: controller)
-                VStack {
-                    Spacer()
-                    if let sub = controller.currentSubtitle {
-                        Text(sub).font(.system(size: 17, weight: .medium)).foregroundColor(.white)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 12).padding(.vertical, 5)
-                            .background(Color.black.opacity(0.55)).cornerRadius(8)
-                            .padding(.bottom, 64).padding(.horizontal, 20)
-                    }
-                }
-                .allowsHitTesting(false)
-                if controller.isLoading {
-                    VStack(spacing: 10) {
-                        ProgressView().progressViewStyle(.circular).tint(.white)
-                        Text("加载中…").font(.caption).foregroundColor(.white)
-                    }
-                    .padding(18).background(Color.black.opacity(0.55)).cornerRadius(12)
-                }
-                if let error = controller.errorText, !controller.isLoading {
-                    VStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange)
-                        Text(error).font(.caption).foregroundColor(.white)
-                            .multilineTextAlignment(.center)
-                    }
-                    .padding(16).background(Color.black.opacity(0.65)).cornerRadius(12)
-                    .padding(.horizontal, 30)
-                }
-                gestureLayer(size: geo.size)
-                if let hint = seekHint {
-                    Text(hint)
-                        .font(.headline).foregroundColor(.white)
-                        .padding(.horizontal, 16).padding(.vertical, 8)
-                        .background(Color.black.opacity(0.6)).cornerRadius(10)
-                }
-                if showControls {
-                    controls
-                }
-            }
-        }
-        .onAppear { scheduleHide() }
-    }
-
-    private func gestureLayer(size: CGSize) -> some View {
-        GestureOverlay(
-            onSingleTap: {
-                controller.toggle()
-                showControls = true
-                flashHint(controller.isPlaying ? "▶ 播放" : "⏸ 暂停")
-                scheduleHide()
-            },
-            onDoubleTap: { location in
-                if location.x < size.width / 2 {
-                    controller.seek(by: -10); flashHint("-10秒")
-                } else {
-                    controller.seek(by: 10); flashHint("+10秒")
-                }
-            },
-            onLongPress: { pressing in
-                if pressing {
-                    savedRate = controller.rate
-                    controller.setRate(2.0)
-                    longPressing = true
-                    seekHint = "2.0x 倍速"
-                } else if longPressing {
-                    controller.setRate(savedRate)
-                    longPressing = false
-                    seekHint = nil
-                }
-            },
-            onPan: { translation, startLocation, ended in
-                if dragStart == nil {
-                    dragStart = startLocation
-                    dragBaseTime = controller.current
-                }
-                let dx = translation.width
-                let dy = translation.height
-                if abs(dx) > abs(dy) {
-                    let delta = Double(dx / max(size.width, 1)) * 120
-                    seekHint = "\(delta >= 0 ? "+" : "")\(Int(delta))秒  \(timeText(dragBaseTime + delta))"
-                    if ended { controller.seek(to: dragBaseTime + delta) }
-                } else if startLocation.x < size.width / 2 {
-                    UIScreen.main.brightness = min(1, max(0, UIScreen.main.brightness + CGFloat(-dy) * 0.0015))
-                    seekHint = "亮度 \(Int(UIScreen.main.brightness * 100))%"
-                } else {
-                    controller.player.volume = min(1, max(0, controller.player.volume + Float(-dy) * 0.0015))
-                    seekHint = "音量 \(Int(controller.player.volume * 100))%"
-                }
-                if ended {
-                    dragStart = nil
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { seekHint = nil }
-                }
-            })
-    }
-
-    private var controls: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                if let onBack = onBack {
-                    Button { onBack() } label: {
-                        Image(systemName: "chevron.left").font(.headline)
-                    }
-                }
-                Text(title).font(.subheadline).lineLimit(1)
+        ZStack {
+            Color.black
+            NativePlayerView(controller: controller)
+            DanmakuOverlay(controller: controller)
+            VStack {
                 Spacer()
-                RoutePicker().frame(width: 34, height: 30)
-                Text("投屏").font(.caption)
-                Button { controller.startPiP() } label: {
-                    Image(systemName: "pip.enter").font(.headline)
+                if let sub = controller.currentSubtitle {
+                    Text(sub).font(.system(size: 17, weight: .medium)).foregroundColor(.white)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 12).padding(.vertical, 5)
+                        .background(Color.black.opacity(0.55)).cornerRadius(8)
+                        .padding(.bottom, 84).padding(.horizontal, 20)
                 }
             }
-            .foregroundColor(.white)
-            .padding(.horizontal, 14).padding(.vertical, 10)
-            .background(LinearGradient(colors: [.black.opacity(0.65), .clear],
-                                       startPoint: .top, endPoint: .bottom))
-            Spacer()
-            VStack(spacing: 6) {
-                Slider(
-                    value: Binding(
-                        get: { controller.duration > 0 ? controller.current / controller.duration : 0 },
-                        set: { controller.seek(to: $0 * controller.duration) }),
-                    in: 0...1)
-                    .accentColor(Theme.accent)
-                HStack(spacing: 18) {
-                    Button { controller.toggle() } label: {
-                        Image(systemName: controller.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.title3)
+            .allowsHitTesting(false)
+            if controller.isLoading {
+                VStack(spacing: 10) {
+                    ProgressView().progressViewStyle(.circular).tint(.white)
+                    Text("加载中…").font(.caption).foregroundColor(.white)
+                }
+                .padding(18).background(Color.black.opacity(0.55)).cornerRadius(12)
+                .allowsHitTesting(false)
+            }
+            if let error = controller.errorText, !controller.isLoading {
+                VStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange)
+                    Text(error).font(.caption).foregroundColor(.white)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(16).background(Color.black.opacity(0.65)).cornerRadius(12)
+                .padding(.horizontal, 30)
+                .allowsHitTesting(false)
+            }
+            // 叠加入口：返回（左上）+ 线路/弹幕/倍速（右下，避开原生控件）
+            VStack {
+                HStack(spacing: 8) {
+                    if let onBack = onBack {
+                        Button { onBack() } label: {
+                            Image(systemName: "chevron.left").font(.headline).foregroundColor(.white)
+                                .frame(width: 38, height: 38)
+                                .background(Color.black.opacity(0.45)).clipShape(Circle())
+                        }
+                        .buttonStyle(.plain)
                     }
-                    Text("\(timeText(controller.current)) / \(timeText(controller.duration))")
-                        .font(.caption).monospacedDigit()
+                    Text(title).font(.subheadline).foregroundColor(.white).lineLimit(1)
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(Color.black.opacity(0.35)).cornerRadius(14)
+                    Spacer()
+                }
+                Spacer()
+                HStack {
                     Spacer()
                     Menu {
-                        ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0], id: \.self) { r in
-                            Button("\(r, specifier: "%.2g")x") { controller.setRate(Float(r)) }
-                        }
-                    } label: {
-                        Text(controller.rate == 1 ? "倍速" : "\(controller.rate, specifier: "%.2g")x")
-                            .font(.caption)
-                    }
-                    if !lineNames.isEmpty {
-                        Menu {
+                        if !lineNames.isEmpty {
                             ForEach(Array(lineNames.enumerated()), id: \.offset) { index, name in
                                 Button {
                                     onSelectLine?(index)
@@ -463,55 +381,25 @@ struct PlayerSurface: View {
                                     }
                                 }
                             }
-                        } label: {
-                            Text("线路").font(.caption)
+                            Divider()
                         }
-                    }
-                    Button {
-                        controller.danmakuOn.toggle()
-                        flashHint(controller.danmakuOn ? "弹幕开" : "弹幕关")
+                        Button(controller.danmakuOn ? "弹幕：开" : "弹幕：关") {
+                            controller.danmakuOn.toggle()
+                        }
+                        ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0], id: \.self) { r in
+                            Button("\(r, specifier: "%.2g")x 倍速") { controller.setRate(Float(r)) }
+                        }
                     } label: {
-                        Text("弹幕").font(.caption)
-                            .foregroundColor(controller.danmakuOn ? Theme.accent : .white)
-                    }
-                    Button {
-                        onFullscreen?()
-                    } label: {
-                        Image(systemName: isFullscreen
-                              ? "arrow.down.right.and.arrow.up.left"
-                              : "arrow.up.left.and.arrow.down.right")
-                            .font(.headline)
+                        Label("线路/弹幕", systemImage: "slider.horizontal.3")
+                            .font(.caption).foregroundColor(.white)
+                            .padding(.horizontal, 12).padding(.vertical, 8)
+                            .background(Color.black.opacity(0.5)).cornerRadius(16)
                     }
                 }
-                .foregroundColor(.white)
+                .padding(.bottom, 58)
             }
-            .padding(.horizontal, 14).padding(.bottom, 10).padding(.top, 16)
-            .background(LinearGradient(colors: [.clear, .black.opacity(0.7)],
-                                       startPoint: .top, endPoint: .bottom))
+            .padding(12)
         }
-    }
-
-    private func flashHint(_ text: String) {
-        seekHint = text
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-            if seekHint == text { seekHint = nil }
-        }
-    }
-
-    private func scheduleHide() {
-        hideTask?.cancel()
-        let task = DispatchWorkItem { showControls = false }
-        hideTask = task
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: task)
-    }
-
-    private func timeText(_ seconds: Double) -> String {
-        guard seconds.isFinite, seconds >= 0 else { return "00:00" }
-        let total = Int(seconds)
-        if total >= 3600 {
-            return String(format: "%d:%02d:%02d", total / 3600, (total % 3600) / 60, total % 60)
-        }
-        return String(format: "%02d:%02d", total / 60, total % 60)
     }
 }
 
