@@ -373,6 +373,13 @@ struct SourcePickerView: View {
                                 .buttonStyle(.plain)
                                 .disabled(store.sourceLocked)
                                 .opacity(store.sourceLocked ? 0.45 : 1)
+                                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                    Button(role: .destructive) {
+                                        store.delete(src)
+                                    } label: {
+                                        Label("删除", systemImage: "trash")
+                                    }
+                                }
                             }
                         }
                     }
@@ -905,28 +912,15 @@ struct HomeView: View {
         // 海报墙（图1圈起样式）：多源合并、海报比 v1.9 大一点、不显示源名
         // 手工分行代替 LazyVGrid：行高确定，滚动不跳动
         let columns = sizeClass == .regular ? 10 : 4
-        let shown = Array(items.prefix(columns * 3))
-        let rows = stride(from: 0, to: shown.count, by: columns).map {
-            Array(shown[$0..<min($0 + columns, shown.count)])
-        }
         return VStack(alignment: .leading, spacing: 12) {
             sectionHeader(title: title, moreCategory: moreCategory)
-            VStack(spacing: 18) {
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, rowItems in
-                    HStack(alignment: .top, spacing: 14) {
-                        ForEach(rowItems) { item in
-                            NavigationLink(destination: DetailView(item: item, source: sourceForItem(item, fallback: source))) {
-                                VodCell(item: item)
-                            }
-                            .buttonStyle(.plain)
-                            .frame(maxWidth: .infinity)
-                        }
-                        if rowItems.count < columns {
-                            ForEach(0..<(columns - rowItems.count), id: \.self) { _ in
-                                Color.clear.frame(maxWidth: .infinity)
-                            }
-                        }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: columns),
+                      alignment: .leading, spacing: 18) {
+                ForEach(Array(items.prefix(columns * 3))) { item in
+                    NavigationLink(destination: DetailView(item: item, source: sourceForItem(item, fallback: source))) {
+                        VodCell(item: item)
                     }
+                    .buttonStyle(.plain)
                 }
             }
         }

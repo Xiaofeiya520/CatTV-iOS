@@ -232,38 +232,25 @@ struct DoubanHotView: View {
     private func row(title: String, items: [DoubanItem]) -> some View {
         // 与主页电影行同款海报墙：大圆角卡片、标题居中、不显示源名
         let columns = sizeClass == .regular ? 10 : 4
-        let shown = Array(items.prefix(columns * 2))
-        let rows = stride(from: 0, to: shown.count, by: columns).map {
-            Array(shown[$0..<min($0 + columns, shown.count)])
-        }
         return VStack(alignment: .leading, spacing: 8) {
-            if !shown.isEmpty {
+            if !items.isEmpty {
                 Text(title).font(.subheadline).bold().foregroundColor(Theme.text)
-                VStack(spacing: 18) {
-                    ForEach(Array(rows.enumerated()), id: \.offset) { _, rowItems in
-                        HStack(alignment: .top, spacing: 14) {
-                            ForEach(rowItems) { item in
-                                NavigationLink(destination: ResolvedPlayView(
-                                    item: VodItem(id: "", name: item.title, pic: item.cover,
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: columns),
+                          alignment: .leading, spacing: 18) {
+                    ForEach(Array(items.prefix(columns * 2))) { item in
+                        NavigationLink(destination: ResolvedPlayView(
+                            item: VodItem(id: "", name: item.title, pic: item.cover,
+                                          remarks: "", year: "", area: "", actor: "",
+                                          director: "", content: "", typeName: "",
+                                          playFrom: "", playURL: ""),
+                            fallbackSource: nil)) {
+                            VodCell(item: VodItem(id: item.id, name: item.title, pic: item.cover,
                                                   remarks: "", year: "", area: "", actor: "",
                                                   director: "", content: "", typeName: "",
-                                                  playFrom: "", playURL: ""),
-                                    fallbackSource: nil)) {
-                                    VodCell(item: VodItem(id: item.id, name: item.title, pic: item.cover,
-                                                          remarks: "", year: "", area: "", actor: "",
-                                                          director: "", content: "", typeName: "",
-                                                          playFrom: "", playURL: "",
-                                                          score: item.rate))
-                                }
-                                .buttonStyle(.plain)
-                                .frame(maxWidth: .infinity)
-                            }
-                            if rowItems.count < columns {
-                                ForEach(0..<(columns - rowItems.count), id: \.self) { _ in
-                                    Color.clear.frame(maxWidth: .infinity)
-                                }
-                            }
+                                                  playFrom: "", playURL: "",
+                                                  score: item.rate))
                         }
+                        .buttonStyle(.plain)
                     }
                 }
             }

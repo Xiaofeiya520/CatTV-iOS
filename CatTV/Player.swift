@@ -48,6 +48,11 @@ final class PlayerController: NSObject, ObservableObject {
     }
 
     private func poll() {
+        // 全屏返回后画面尺寸自恢复：ksView 始终填满父容器，避免黑屏只剩声音
+        if let parent = ksView.superview, ksView.frame != parent.bounds, parent.bounds.width > 0 {
+            ksView.frame = parent.bounds
+            ksView.setNeedsLayout()
+        }
         guard let layer = ksView.playerLayer else { return }
         let player = layer.player
         current = player.currentPlaybackTime.isFinite ? player.currentPlaybackTime : 0
@@ -292,21 +297,43 @@ struct DanmakuOverlay: View {
 
 // MARK: - 播放画面 + 控件 + 手势
 
+/// 承载 KSPlayer 视图的容器：ksView 只被挂进当前容器，
+/// 全屏退出后内嵌容器重新挂载它，避免画面黑屏只剩声音
+final class KSContainerView: UIView {
+    weak var hosted: UIView?
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        hosted?.frame = bounds
+    }
+}
+
 struct KSPlayerSurfaceView: UIViewRepresentable {
     var controller: PlayerController
     var onBack: (() -> Void)? = nil
-    func makeUIView(context: Context) -> IOSVideoPlayerView {
-        controller.ksView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        controller.ksView.backBlock = onBack
-        return controller.ksView
+    func makeUIView(context: Context) -> KSContainerView {
+        let container = KSContainerView()
+        container.backgroundColor = .black
+        attach(to: container)
+        return container
     }
-    func updateUIView(_ uiView: IOSVideoPlayerView, context: Context) {
-        // 同一个 ksView 被全屏/内嵌两处复用时确保尺寸跟随容器，控件不跑出画面
-        uiView.backBlock = onBack
-        uiView.setNeedsLayout()
+    func updateUIView(_ container: KSContainerView, context: Context) {
+        attach(to: container)
+    }
+    private func attach(to container: KSContainerView) {
+        let ksView = controller.ksView
+        ksView.backBlock = onBack
+        ksView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        if ksView.superview !== container {
+            ksView.removeFromSuperview()
+            container.addSubview(ksView)
+        }
+        container.hosted = ksView
+        ksView.frame = container.bounds
+        ksView.setNeedsLayout()
+        ksView.layoutIfNeeded()
     }
     @available(iOS 16.0, *)
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: IOSVideoPlayerView, context: Context) -> CGSize? {
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: KSContainerView, context: Context) -> CGSize? {
         CGSize(width: proposal.width ?? 320, height: proposal.height ?? 180)
     }
 }
@@ -545,10 +572,17 @@ struct PlayPageView: View {
     }
 
     private var playerArea: some View {
-        surface(isFullscreen: false)
-            .aspectRatio(16.0 / 9.0, contentMode: .fit)
-            .cornerRadius(14)
-            .clipped()
+        Group {
+            if fullscreen {
+                // 全屏时内嵌处只留黑占位，同一 ksView 不被两处同时挂载
+                Color.black
+            } else {
+                surface(isFullscreen: false)
+            }
+        }
+        .aspectRatio(16.0 / 9.0, contentMode: .fit)
+        .cornerRadius(14)
+        .clipped()
     }
 
     private func surface(isFullscreen: Bool) -> some View {
@@ -990,11 +1024,13 @@ struct SimplePlayerView: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            PlayerSurface(
-                controller: controller, title: title,
-                onBack: { presentationMode.wrappedValue.dismiss() },
-                onFullscreen: { fullscreen.toggle() },
-                isFullscreen: fullscreen)
+            if !fullscreen {
+                PlayerSurface(
+                    controller: controller, title: title,
+                    onBack: { presentationMode.wrappedValue.dismiss() },
+                    onFullscreen: { fullscreen.toggle() },
+                    isFullscreen: fullscreen)
+            }
         }
         .navigationBarHidden(true)
         .fullScreenCover(isPresented: $fullscreen) {
