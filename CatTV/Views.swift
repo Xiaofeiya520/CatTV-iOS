@@ -161,7 +161,7 @@ struct ContentView: View {
                             Text("🐄").font(.system(size: 90))
                         }
                         Text(UserDefaults.standard.string(forKey: "cattv.splash.text") ?? "CatTV")
-                            .font(.title2).bold().foregroundColor(Theme.text)
+                            .font(.title2.bold()).foregroundColor(Theme.text)
                     }
                 }
                 .transition(.opacity)
@@ -226,7 +226,7 @@ struct ContentView: View {
                     HStack(spacing: 6) {
                         Image(systemName: t.icon).font(.system(size: 17, weight: .medium))
                         if selected {
-                            Text(t.rawValue).font(.subheadline).bold().lineLimit(1).fixedSize()
+                            Text(t.rawValue).font(.subheadline.bold()).lineLimit(1).fixedSize()
                         }
                     }
                     .foregroundColor(selected ? (Theme.isLight ? .white : .black) : (Theme.isLight ? Color.black.opacity(0.78) : Color.white.opacity(0.88)))
@@ -250,7 +250,7 @@ struct ContentView: View {
           } label: {
               HStack(spacing: 6) {
                   Image(systemName: "magnifyingglass").font(.system(size: 17, weight: .medium))
-                  if tab == .search { Text("搜索").font(.subheadline).bold() }
+                  if tab == .search { Text("搜索").font(.subheadline.bold()) }
               }
               .foregroundColor(tab == .search ? (Theme.isLight ? .white : .black) : (Theme.isLight ? Color.black.opacity(0.78) : Color.white.opacity(0.88)))
               .frame(width: tab == .search ? 104 : 62, height: 50)
@@ -333,7 +333,7 @@ struct SourcePickerView: View {
                         store.selectAllCMS()
                     } label: {
                         Label("全部选取", systemImage: "checkmark.circle.fill")
-                            .font(.subheadline).bold()
+                            .font(.subheadline.bold())
                             .foregroundColor(.black)
                             .padding(.horizontal, 16).padding(.vertical, 9)
                             .background(Theme.accent).clipShape(Capsule())
@@ -747,10 +747,10 @@ struct HomeView: View {
                                            startPoint: .bottom, endPoint: .center)
                             HStack(alignment: .bottom) {
                                 VStack(alignment: .leading, spacing: 6) {
-                                    Text(item.name).font(.title2).bold().foregroundColor(.white).lineLimit(1)
+                                    Text(item.name).font(.title2.bold()).foregroundColor(.white).lineLimit(1)
                                     HStack(spacing: 8) {
                                         if !item.score.isEmpty && item.score != "0" && item.score != "0.0" {
-                                            Text(item.score).foregroundColor(Theme.score).bold()
+                                            Text(item.score).foregroundColor(Theme.score).fontWeight(.bold)
                                         }
                                         Text([item.year, item.typeName, item.area]
                                             .filter { !$0.isEmpty }.joined(separator: " "))
@@ -897,7 +897,7 @@ struct HomeView: View {
 
     private func sectionHeader(title: String, moreCategory: CMSCategory?) -> some View {
         HStack {
-            Text(title).font(.title3).bold().foregroundColor(Theme.text)
+            Text(title).font(.title3.bold()).foregroundColor(Theme.text)
                 .lineLimit(1).fixedSize(horizontal: false, vertical: true)
             Spacer()
             if let category = moreCategory {
@@ -1127,7 +1127,7 @@ struct VodCell: View {
                     VStack {
                         HStack {
                             Spacer()
-                            Text(item.score).font(.caption2).bold().foregroundColor(.white)
+                            Text(item.score).font(.caption2.bold()).foregroundColor(.white)
                                 .padding(.horizontal, 6).padding(.vertical, 3)
                                 .background(Theme.score).cornerRadius(8)
                         }
@@ -1794,7 +1794,7 @@ struct LiveView: View {
                         VStack(alignment: .leading, spacing: 12) {
                             playerArea
                             if let ch = selectedChannel {
-                                Text(ch.name).font(.title3).bold().foregroundColor(Theme.text)
+                                Text(ch.name).font(.title3.bold()).foregroundColor(Theme.text)
                                 HStack(spacing: 10) {
                                     Text([ch.group, source?.name ?? ""].filter { !$0.isEmpty }
                                         .joined(separator: " · "))
@@ -2121,7 +2121,7 @@ struct SettingsView: View {
     private var sideNav: some View {
         ScrollView(showsIndicators: false) {
         VStack(alignment: .leading, spacing: 4) {
-            Text("设置").font(.largeTitle).bold().foregroundColor(Theme.text)
+            Text("设置").font(.largeTitle.bold()).foregroundColor(Theme.text)
                 .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 6)
             Text("本页导航").font(.caption).foregroundColor(Theme.secondary)
                 .padding(.horizontal, 14).padding(.vertical, 6)
@@ -2527,7 +2527,7 @@ struct SettingsView: View {
                     Image(systemName: isExpanded(group.key) ? "chevron.down" : "chevron.right")
                         .font(.caption).foregroundColor(Theme.secondary)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(sub?.name ?? "手动添加").font(.subheadline).bold()
+                        Text(sub?.name ?? "手动添加").font(.subheadline.bold())
                             .foregroundColor(Theme.text).lineLimit(1)
                         Text(groupSubtitle(group))
                             .font(.caption2).foregroundColor(Theme.secondary).lineLimit(1)
@@ -2600,14 +2600,14 @@ struct SettingsView: View {
                     Text(source.name).foregroundColor(Theme.text).lineLimit(1)
                     if source.id == store.selectedCMSID {
                         Text(store.sourceLocked ? "当前·已锁定" : "当前")
-                            .font(.caption2).bold().foregroundColor(Theme.accent)
+                            .font(.caption2.bold()).foregroundColor(Theme.accent)
                     }
                     if source.stale {
-                        Text("已失效").font(.caption2).bold().foregroundColor(.orange)
+                        Text("已失效").font(.caption2.bold()).foregroundColor(.orange)
                     }
                     if let ok = testResults[source.id] {
                         Text(ok ? "可用" : "不可用")
-                            .font(.caption2).bold()
+                            .font(.caption2.bold())
                             .foregroundColor(ok ? Theme.accent : .red)
                     }
                     if !source.enabled {

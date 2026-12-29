@@ -547,7 +547,7 @@ struct PlayerSurface: View {
                             .buttonStyle(.plain)
                         }
                         if !lineNames.isEmpty {
-                            Text("当前源线路").font(.subheadline).bold().foregroundColor(.white)
+                            Text("当前源线路").font(.subheadline.bold()).foregroundColor(.white)
                                 .padding(.top, 8)
                             ForEach(Array(lineNames.enumerated()), id: \.offset) { index, name in
                                 Button {
@@ -763,7 +763,7 @@ struct PlayPageView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .top) {
-                    Text(shown.name).font(.title3).bold().foregroundColor(.white)
+                    Text(shown.name).font(.title3.bold()).foregroundColor(.white)
                     Spacer()
                     Button {
                         favorites.toggle(FavoriteItem(
@@ -783,7 +783,7 @@ struct PlayPageView: View {
                 }
                 HStack(spacing: 8) {
                     if !shown.score.isEmpty && shown.score != "0" && shown.score != "0.0" {
-                        Text(shown.score).foregroundColor(Theme.score).bold()
+                        Text(shown.score).foregroundColor(Theme.score).fontWeight(.bold)
                     }
                     Text([shown.year, shown.area, shown.typeName, shown.lang, shown.duration, shown.remarks]
                         .filter { !$0.isEmpty }.joined(separator: "  "))
@@ -881,7 +881,7 @@ struct PlayPageView: View {
                 Text("选集").font(.headline).foregroundColor(.white)
                 Text("\(group.episodes.count)集").font(.caption).foregroundColor(Theme.secondary)
                 if let label = lineLabels[group.name] {
-                    Text(label).font(.caption2).bold().foregroundColor(Theme.accent)
+                    Text(label).font(.caption2.bold()).foregroundColor(Theme.accent)
                         .padding(.horizontal, 6).padding(.vertical, 2)
                         .background(Theme.accent.opacity(0.16)).cornerRadius(5)
                 }
@@ -909,7 +909,7 @@ struct PlayPageView: View {
                                 HStack(spacing: 4) {
                                     Text(g.name).font(.caption)
                                     if let label = lineLabels[g.name] {
-                                        Text(label).font(.caption2).bold()
+                                        Text(label).font(.caption2.bold())
                                     }
                                 }
                                 .foregroundColor(index == groupIndex ? .black : .white)

@@ -23,7 +23,7 @@ struct CloudBrowseView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(source.name).font(.headline).foregroundColor(Theme.text)
-                Text(cloudKindName(source.note)).font(.caption2).bold()
+                Text(cloudKindName(source.note)).font(.caption2.bold())
                     .foregroundColor(Theme.accent)
                     .padding(.horizontal, 6).padding(.vertical, 2)
                     .background(Theme.accent.opacity(0.16)).cornerRadius(5)
@@ -233,7 +233,7 @@ struct DoubanHotView: View {
         let columns = UIScreen.main.bounds.width > 700 ? 10 : 4
         return VStack(alignment: .leading, spacing: 8) {
             if !items.isEmpty {
-                Text(title).font(.subheadline).bold().foregroundColor(Theme.text)
+                Text(title).font(.subheadline.bold()).foregroundColor(Theme.text)
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: columns),
                           alignment: .leading, spacing: 18) {
                     ForEach(Array(items.prefix(columns * 2))) { item in
