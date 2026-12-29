@@ -172,11 +172,6 @@ struct ContentView: View {
     // 伸缩标签胶囊导航：未选中只有灰图标，选中撑开黑色胶囊露出图标+文字
     private var capsuleNav: some View {
         HStack(spacing: 4) {
-            Button { withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { tab = .home } } label: {
-                CowLogo(size: 34)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("返回首页")
             ForEach(AppTab.allCases) { t in
                 let selected = tab == t
                 Button {
@@ -188,9 +183,9 @@ struct ContentView: View {
                             Text(t.rawValue).font(.subheadline).bold().lineLimit(1).fixedSize()
                         }
                     }
-                    .foregroundColor(selected ? .white : Color.black.opacity(0.78))
+                    .foregroundColor(selected ? (Theme.isLight ? .white : .black) : (Theme.isLight ? Color.black.opacity(0.78) : Color.white.opacity(0.88)))
                     .frame(width: selected ? 104 : 48, height: 50)
-                    .background(selected ? Color.black : Color.clear)
+                    .background(selected ? (Theme.isLight ? Color.black : Color.white) : Color.clear)
                     .clipShape(Capsule())
                     .contentShape(Capsule())
                 }
@@ -199,9 +194,9 @@ struct ContentView: View {
         }
         .padding(6)
         .background(.ultraThinMaterial)
-        .background(Color.white.opacity(0.75))
+        .background(Theme.isLight ? Color.white.opacity(0.85) : Color.black.opacity(0.72))
         .clipShape(Capsule())
-        .overlay(Capsule().stroke(Color.white.opacity(0.5), lineWidth: 1))
+        .overlay(Capsule().stroke(Theme.isLight ? Color.black.opacity(0.08) : Color.white.opacity(0.28), lineWidth: 1))
         .shadow(color: .black.opacity(0.25), radius: 16, y: 6)
         .animation(.spring(response: 0.35, dampingFraction: 0.8), value: tab)
     }
