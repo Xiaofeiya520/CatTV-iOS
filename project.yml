@@ -13,6 +13,8 @@ targets:
       path: CatTV/Info.plist
       properties:
         CFBundleDisplayName: CatTV
+        CFBundleShortVersionString: "1.1"
+        CFBundleVersion: "2"
         UILaunchStoryboardName: ""
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
