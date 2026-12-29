@@ -202,6 +202,7 @@ struct LocalLibraryView: View {
 
 struct DoubanHotView: View {
     var onSearch: (String) -> Void
+    @Environment(\.horizontalSizeClass) var sizeClass
     @State private var movies: [DoubanItem] = []
     @State private var tvs: [DoubanItem] = []
     @State private var loading = false
@@ -217,6 +218,10 @@ struct DoubanHotView: View {
             if movies.isEmpty && tvs.isEmpty && !loading {
                 Text("豆瓣接口暂时没返回（可能被限流），稍后刷新").font(.caption).foregroundColor(Theme.secondary)
             }
+            // 固定高度占位：豆瓣数据回来前后不挤动下面内容
+            if movies.isEmpty && tvs.isEmpty {
+                Color.clear.frame(height: 8)
+            }
             row(title: "热门电影", items: movies)
             row(title: "热门剧集", items: tvs)
             Text("点海报在当前源匹配后直接播放").font(.caption2).foregroundColor(Theme.secondary)
@@ -225,31 +230,39 @@ struct DoubanHotView: View {
     }
 
     private func row(title: String, items: [DoubanItem]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if !items.isEmpty {
+        // 与主页电影行同款海报墙：大圆角卡片、标题居中、不显示源名
+        let columns = sizeClass == .regular ? 10 : 4
+        let shown = Array(items.prefix(columns * 2))
+        let rows = stride(from: 0, to: shown.count, by: columns).map {
+            Array(shown[$0..<min($0 + columns, shown.count)])
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            if !shown.isEmpty {
                 Text(title).font(.subheadline).bold().foregroundColor(Theme.text)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: 12) {
-                        ForEach(items) { item in
-                            NavigationLink(destination: ResolvedPlayView(
-                                item: VodItem(id: "", name: item.title, pic: item.cover,
-                                              remarks: "", year: "", area: "", actor: "",
-                                              director: "", content: "", typeName: "",
-                                              playFrom: "", playURL: ""),
-                                fallbackSource: nil)) {
-                                VStack(alignment: .leading, spacing: 5) {
-                                    PosterImage(urlString: item.cover)
-                                        .frame(width: 84, height: 120)
-                                        .cornerRadius(Theme.posterRadius).clipped()
-                                    Text(item.title).font(.caption).foregroundColor(Theme.text).lineLimit(1)
-                                    if !item.rate.isEmpty {
-                                        Text("豆瓣 \(item.rate)").font(.caption2).foregroundColor(Theme.score)
-                                    }
+                VStack(spacing: 18) {
+                    ForEach(Array(rows.enumerated()), id: \.offset) { _, rowItems in
+                        HStack(alignment: .top, spacing: 14) {
+                            ForEach(rowItems) { item in
+                                NavigationLink(destination: ResolvedPlayView(
+                                    item: VodItem(id: "", name: item.title, pic: item.cover,
+                                                  remarks: "", year: "", area: "", actor: "",
+                                                  director: "", content: "", typeName: "",
+                                                  playFrom: "", playURL: ""),
+                                    fallbackSource: nil)) {
+                                    VodCell(item: VodItem(id: item.id, name: item.title, pic: item.cover,
+                                                          remarks: "", year: "", area: "", actor: "",
+                                                          director: "", content: "", typeName: "",
+                                                          playFrom: "", playURL: "",
+                                                          score: item.rate))
                                 }
-                                .frame(width: 84)
-                                .contentShape(Rectangle())
+                                .buttonStyle(.plain)
+                                .frame(maxWidth: .infinity)
                             }
-                            .buttonStyle(.plain)
+                            if rowItems.count < columns {
+                                ForEach(0..<(columns - rowItems.count), id: \.self) { _ in
+                                    Color.clear.frame(maxWidth: .infinity)
+                                }
+                            }
                         }
                     }
                 }

@@ -100,6 +100,14 @@ final class SourceStore: ObservableObject {
             selectedCMSID = first.id
         }
     }
+    /// 全部选取：所有启用的点播源一起拉取
+    func selectAllCMS() {
+        guard !sourceLocked else { return }
+        let all = cmsSources
+        guard !all.isEmpty else { return }
+        selectedCMSIDs = Set(all.map { $0.id })
+        if let first = all.first { selectedCMSID = first.id }
+    }
     func selectCMS(_ source: MediaSource) {
         guard !sourceLocked || selectedCMSID == source.id else { return }
         selectedCMSID = source.id

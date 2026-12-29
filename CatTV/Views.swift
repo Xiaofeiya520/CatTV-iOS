@@ -30,8 +30,9 @@ enum Theme {
     static var secondary: Color { text.opacity(0.55) }
     static var posterRadius: CGFloat { 16 } // 大圆角海报卡，柔和不棱角突出
     static var gridMin: CGFloat {
-        let v = UserDefaults.standard.double(forKey: "cattv.appearance.gridMin")
-        return v > 0 ? min(CGFloat(v), 80) : 72
+        // v2.0 海报再大一点：换新 key，旧的 72 设置不再把海报压小
+        let v = UserDefaults.standard.double(forKey: "cattv.appearance.gridMin2")
+        return v > 0 ? min(max(CGFloat(v), 76), 112) : 88
     }
 }
 
@@ -139,6 +140,13 @@ struct ContentView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("cattv.playerPresented"))) { note in
             playerPresented = (note.object as? Bool) ?? false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("cattv.openChannel"))) { note in
+            // 主页点电影/电视剧等分类：跳到频道对应分类显示
+            if let name = note.object as? String, !name.isEmpty {
+                UserDefaults.standard.set(name, forKey: "cattv.pendingChannelTab")
+            }
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { tab = .channel }
         }
         .overlay {
             if showSplash {
@@ -319,7 +327,25 @@ struct SourcePickerView: View {
                 }
                 .padding(12)
                 .background(.ultraThinMaterial).cornerRadius(12)
-                .padding(16)
+                .padding(.horizontal, 16).padding(.top, 16)
+                HStack(spacing: 12) {
+                    Button {
+                        store.selectAllCMS()
+                    } label: {
+                        Label("全部选取", systemImage: "checkmark.circle.fill")
+                            .font(.subheadline).bold()
+                            .foregroundColor(.black)
+                            .padding(.horizontal, 16).padding(.vertical, 9)
+                            .background(Theme.accent).clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.sourceLocked)
+                    .opacity(store.sourceLocked ? 0.45 : 1)
+                    Text("已选 \(store.selectedCMSSources.count) / \(store.cmsSources.count) 个源")
+                        .font(.caption).foregroundColor(Theme.secondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 16).padding(.vertical, 10)
                 List {
                     ForEach(groups, id: \.name) { group in
                         Section(header: Text("\(group.name) · \(group.sources.count) 个源")) {
@@ -605,8 +631,12 @@ struct HomeView: View {
         let selected = !searching && selectedCategory == id
         return Button {
             searching = false; keyword = ""
-            selectedCategory = id
-            if id != nil { Task { await reloadList() } }
+            if let id = id {
+                // 点电影/电视剧/动漫/综艺/短剧：到频道对应分类显示
+                NotificationCenter.default.post(name: Notification.Name("cattv.openChannel"), object: id)
+            } else {
+                selectedCategory = nil
+            }
         } label: {
             VStack(spacing: 5) {
                 Text(name)
@@ -655,12 +685,14 @@ struct HomeView: View {
                     }
                     .padding(12).background(.ultraThinMaterial).cornerRadius(12)
                 }
-                if loading && !recommend.isEmpty {
-                    HStack(spacing: 8) {
+                // 固定高度占位：刷新提示出现/消失不挤动下面内容
+                HStack(spacing: 8) {
+                    if loading && !recommend.isEmpty {
                         ProgressView().scaleEffect(0.8)
                         Text("正在刷新…").font(.caption).foregroundColor(Theme.secondary)
                     }
                 }
+                .frame(height: 18, alignment: .leading)
                 if !bannerItems.isEmpty {
                     if sizeClass == .regular {
                         HStack(alignment: .top, spacing: 16) {
@@ -756,8 +788,7 @@ struct HomeView: View {
                 Text("热播榜").font(.headline).foregroundColor(Theme.text)
                 Spacer()
                 Button("更多 ›") {
-                    selectedCategory = "电影"
-                    Task { await reloadList() }
+                    NotificationCenter.default.post(name: Notification.Name("cattv.openChannel"), object: "电影")
                 }.font(.subheadline).foregroundColor(Theme.secondary)
             }
             ForEach(Array(rankItems.enumerated()), id: \.element.id) { index, item in
@@ -830,7 +861,7 @@ struct HomeView: View {
                                     Text(continueSubtitle(record))
                                         .font(.caption).foregroundColor(Theme.secondary).lineLimit(1)
                                 }
-                                .frame(width: 150, alignment: .leading)
+                                .frame(width: 150, height: 150, alignment: .topLeading)
                             }
                             .buttonStyle(.plain)
                             Button {
@@ -864,25 +895,38 @@ struct HomeView: View {
             Spacer()
             if let category = moreCategory {
                 Button("更多 ›") {
-                    selectedCategory = category.id
-                    Task { await reloadList() }
+                    NotificationCenter.default.post(name: Notification.Name("cattv.openChannel"), object: category.id)
                 }.font(.subheadline).foregroundColor(Theme.secondary)
             }
         }
     }
 
     private func posterRow(title: String, items: [VodItem], moreCategory: CMSCategory?) -> some View {
-        // 海报墙：平板 8 列正常海报尺寸、手机 3 列，标题在海报下方不重叠
-        let columns = sizeClass == .regular ? 12 : 5
+        // 海报墙（图1圈起样式）：多源合并、海报比 v1.9 大一点、不显示源名
+        // 手工分行代替 LazyVGrid：行高确定，滚动不跳动
+        let columns = sizeClass == .regular ? 10 : 4
+        let shown = Array(items.prefix(columns * 3))
+        let rows = stride(from: 0, to: shown.count, by: columns).map {
+            Array(shown[$0..<min($0 + columns, shown.count)])
+        }
         return VStack(alignment: .leading, spacing: 12) {
             sectionHeader(title: title, moreCategory: moreCategory)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: columns),
-                      alignment: .leading, spacing: 18) {
-                ForEach(items.prefix(columns * 3)) { item in
-                    NavigationLink(destination: DetailView(item: item, source: sourceForItem(item, fallback: source))) {
-                        VodCell(item: item)
+            VStack(spacing: 18) {
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, rowItems in
+                    HStack(alignment: .top, spacing: 14) {
+                        ForEach(rowItems) { item in
+                            NavigationLink(destination: DetailView(item: item, source: sourceForItem(item, fallback: source))) {
+                                VodCell(item: item)
+                            }
+                            .buttonStyle(.plain)
+                            .frame(maxWidth: .infinity)
+                        }
+                        if rowItems.count < columns {
+                            ForEach(0..<(columns - rowItems.count), id: \.self) { _ in
+                                Color.clear.frame(maxWidth: .infinity)
+                            }
+                        }
                     }
-                    .buttonStyle(.plain)
                 }
             }
         }
@@ -1025,14 +1069,16 @@ struct HomeView: View {
             errorText = "选取的源加载失败，检查源或换源重试"
         }
         // 固定分类行：电影/电视剧/动漫/综艺/短剧，多源合并
-        sections = []
+        // 先攒齐再一次赋值，逐个 append 会让主页滚动跳动
+        var newSections: [(title: String, items: [VodItem])] = []
         for tab in ["电影", "电视剧", "动漫", "综艺", "短剧"] {
             let result = await fetchMerged(page: 1, tab: tab)
             guard generation == homeGeneration else { return }
             if !result.items.isEmpty {
-                sections.append((title: tab, items: result.items))
+                newSections.append((title: tab, items: result.items))
             }
         }
+        if !newSections.isEmpty { sections = newSections }
         if generation == homeGeneration { loading = false }
     }
 
@@ -1098,15 +1144,12 @@ struct VodCell: View {
             Text(item.name).font(.subheadline).lineLimit(1).truncationMode(.tail)
                 .foregroundColor(Theme.isLight ? Color(red: 0.12, green: 0.14, blue: 0.18) : Theme.text)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity, alignment: .center)
+                .frame(maxWidth: .infinity, minHeight: 20, alignment: .center)
+            // 不显示源的名字；固定行高，卡片高度一致不跳动
             Text([item.year, item.typeName].filter { !$0.isEmpty }.joined(separator: " · "))
                 .font(.caption).foregroundColor(Theme.secondary).lineLimit(1)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity, alignment: .center)
-            if !item.sourceName.isEmpty {
-                Text(item.sourceName).font(.caption2).foregroundColor(Theme.accent).lineLimit(1)
-                    .multilineTextAlignment(.center)
-            }
+                .frame(maxWidth: .infinity, minHeight: 16, alignment: .center)
         }
         .padding(8)
         .background(Theme.isLight ? Color.white : Color.white.opacity(0.10))
@@ -1201,10 +1244,11 @@ struct SearchView: View {
 
 struct ChannelView: View {
     @EnvironmentObject var store: SourceStore
-    @State private var categories: [String] = []
     @State private var sourceCategories: [String: [CMSCategory]] = [:]
     @State private var items: [VodItem] = []
-    @State private var tab = "推荐"
+    @State private var tab = "电影"
+    @State private var channelGeneration = 0
+    @State private var loadedTab = ""
     @State private var showSourcePicker = false
     @State private var typeFilter = "全部"
     @State private var areaFilter = "全部"
@@ -1216,7 +1260,8 @@ struct ChannelView: View {
     @State private var showFilters = true
 
     private var source: MediaSource? { store.currentCMS }
-    private var tabs: [String] { ["推荐"] + categories }
+    // 频道只显示这 5 个分类，不再把各源细分分类全堆出来
+    private var tabs: [String] { ["电影", "电视剧", "动漫", "综艺", "短剧"] }
     private var shown: [VodItem] {
         var list = items.filter {
             (typeFilter == "全部" || $0.typeName.contains(typeFilter)) &&
@@ -1253,8 +1298,17 @@ struct ChannelView: View {
         .sheet(isPresented: $showSourcePicker) {
             SourcePickerView().environmentObject(store)
         }
-        .task { if items.isEmpty { await reload() } }
-        .onChange(of: store.selectedCMSIDs) { _ in categories = []; sourceCategories = [:]; tab = "推荐"; Task { await reload() } }
+        .task {
+            var needReload = items.isEmpty
+            if let pending = UserDefaults.standard.string(forKey: "cattv.pendingChannelTab"),
+               tabs.contains(pending) {
+                UserDefaults.standard.removeObject(forKey: "cattv.pendingChannelTab")
+                if pending != loadedTab { needReload = true }
+                tab = pending
+            }
+            if needReload { await reload() }
+        }
+        .onChange(of: store.selectedCMSIDs) { _ in sourceCategories = [:]; Task { await reload() } }
     }
 
     private var topTabs: some View {
@@ -1370,16 +1424,14 @@ struct ChannelView: View {
             for (index, src) in sources.enumerated() {
                 group.addTask {
                     do {
-                        if currentTab == "推荐" {
-                            let r = try await CMSService.fetch(base: src.url, page: page,
-                                                               categoryID: nil, keyword: nil)
-                            return (index, taggedItems(r.items, source: src), r.pageCount)
-                        }
-                        var catID = known[src.url]?.first { $0.name == currentTab }?.id
-                        if catID == nil, known[src.url] == nil {
+                        // 5 大分类映射到各源对应分类（源没有就跳过该源）
+                        var catID: String? = nil
+                        if let cats = known[src.url] {
+                            catID = categoryID(in: cats, forTab: currentTab)
+                        } else {
                             let first = try await CMSService.fetch(base: src.url, page: 1,
                                                                    categoryID: nil, keyword: nil)
-                            catID = first.categories.first { $0.name == currentTab }?.id
+                            catID = categoryID(in: first.categories, forTab: currentTab)
                         }
                         guard let cid = catID else { return (index, [], 1) }
                         let r = try await CMSService.fetch(base: src.url, page: page,
@@ -1399,10 +1451,13 @@ struct ChannelView: View {
     }
 
     private func reload() async {
-        guard !store.selectedCMSSources.isEmpty, !loading else { return }
+        guard !store.selectedCMSSources.isEmpty else { return }
+        channelGeneration += 1
+        let generation = channelGeneration
+        loadedTab = tab
         loading = true; page = 1
-        // 先拉各源分类并集
-        if categories.isEmpty {
+        // 拉各源分类只用于把 5 大分类映射到源内分类，不展示细分
+        if sourceCategories.isEmpty {
             let sources = store.selectedCMSSources
             await withTaskGroup(of: (String, [CMSCategory]).self) { group in
                 for src in sources {
@@ -1412,15 +1467,14 @@ struct ChannelView: View {
                         return (src.url, r?.categories ?? [])
                     }
                 }
-                var union: [String] = []
-                for await (url, cats) in group {
-                    if !cats.isEmpty { sourceCategories[url] = cats }
-                    for c in cats where !union.contains(c.name) { union.append(c.name) }
+                for await (url, cats) in group where !cats.isEmpty {
+                    sourceCategories[url] = cats
                 }
-                categories = union
             }
         }
+        guard generation == channelGeneration else { return }
         let result = await fetchChannel(page: 1)
+        guard generation == channelGeneration else { return }
         items = result.items; pageCount = result.pageCount
         loading = false
     }
@@ -1542,14 +1596,10 @@ struct MineView: View {
                                           director: "", content: "", typeName: fav.typeName,
                                           playFrom: "", playURL: ""),
                             fallbackSource: fav.sourceURL.isEmpty ? nil : MediaSource(name: fav.sourceName, url: fav.sourceURL, type: .cms))) {
-                            VStack(alignment: .leading, spacing: 5) {
-                                PosterImage(urlString: fav.pic)
-                                    .frame(height: 130).frame(maxWidth: .infinity)
-                                    .clipped().cornerRadius(Theme.posterRadius)
-                                Text(fav.name).font(.subheadline).lineLimit(1).foregroundColor(Theme.text)
-                                Text([fav.year, fav.sourceName].filter { !$0.isEmpty }.joined(separator: " · "))
-                                    .font(.caption).foregroundColor(Theme.secondary).lineLimit(1)
-                            }
+                            VodCell(item: VodItem(id: fav.vodID, name: fav.name, pic: fav.pic,
+                                                  remarks: fav.remarks, year: fav.year, area: "",
+                                                  actor: "", director: "", content: "",
+                                                  typeName: fav.typeName, playFrom: "", playURL: ""))
                         }
                         .buttonStyle(.plain)
                         .contextMenu {
@@ -1589,8 +1639,7 @@ struct MineView: View {
                                 .frame(width: 52, height: 72).clipped().cornerRadius(6)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(record.name).foregroundColor(Theme.text).lineLimit(1)
-                                Text([record.episodeName, record.sourceName]
-                                    .filter { !$0.isEmpty }.joined(separator: " · "))
+                                Text(record.episodeName)
                                     .font(.caption).foregroundColor(Theme.secondary).lineLimit(1)
                                 if record.duration > 0 {
                                     ProgressView(value: min(max(record.position / record.duration, 0), 1))
@@ -2006,7 +2055,7 @@ struct SettingsView: View {
     @EnvironmentObject var appearance: AppearanceStore
     @AppStorage("cattv.appearance.accent") private var accentName = "green"
     @AppStorage("cattv.appearance.mode") private var appearanceMode = "dark"
-    @AppStorage("cattv.appearance.gridMin") private var gridMin = 72.0
+    @AppStorage("cattv.appearance.gridMin2") private var gridMin = 88.0
     @AppStorage("cattv.danmaku.defaultOn") private var danmakuDefaultOn = true
     @AppStorage("cattv.playback.autoNext") private var autoNext = true
     @AppStorage("cattv.splash.text") private var splashText = "CatTV"
@@ -2220,9 +2269,9 @@ struct SettingsView: View {
                         Picker("", selection: Binding(
                             get: { gridMin },
                             set: { gridMin = $0; appearance.bump() })) {
-                            Text("紧凑").tag(64.0)
-                            Text("标准").tag(72.0)
-                            Text("大图").tag(80.0)
+                            Text("紧凑").tag(76.0)
+                            Text("标准").tag(88.0)
+                            Text("大图").tag(104.0)
                         }
                         .pickerStyle(.segmented)
                         .frame(maxWidth: 300)
@@ -2273,7 +2322,7 @@ struct SettingsView: View {
                             Text("开发者：FeiXiaofei").font(.caption).foregroundColor(Theme.secondary)
                         }
                         Spacer()
-                        Text("1.9.0").foregroundColor(Theme.secondary)
+                        Text("2.0.0").foregroundColor(Theme.secondary)
                     }
                     Link(destination: URL(string: "https://github.com/Xiaofeiya520")!) {
                         HStack(spacing: 8) {
