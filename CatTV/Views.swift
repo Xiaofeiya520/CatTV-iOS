@@ -1385,19 +1385,26 @@ struct ResolvedPlayView: View {
 
 struct LiveView: View {
     @EnvironmentObject var store: SourceStore
+    @Environment(\.horizontalSizeClass) var sizeClass
     @State private var channels: [LiveChannel] = []
     @State private var keyword = ""
     @State private var loading = false
     @State private var errorText: String?
+    @State private var selectedGroup: String? = nil
+    @State private var selectedChannel: LiveChannel?
+    @StateObject private var controller = PlayerController()
 
     private var source: MediaSource? { store.currentLive }
-    private var filtered: [LiveChannel] {
-        keyword.isEmpty ? channels : channels.filter { $0.name.localizedCaseInsensitiveContains(keyword) }
-    }
     private var groups: [String] {
         var seen: [String] = []
-        for c in filtered where !seen.contains(c.group) { seen.append(c.group) }
+        for c in channels where !c.group.isEmpty && !seen.contains(c.group) { seen.append(c.group) }
         return seen
+    }
+    private var filtered: [LiveChannel] {
+        channels.filter { c in
+            (selectedGroup == nil || c.group == selectedGroup) &&
+            (keyword.isEmpty || c.name.localizedCaseInsensitiveContains(keyword))
+        }
     }
 
     var body: some View {
@@ -1415,32 +1422,42 @@ struct LiveView: View {
                         Button("重试") { Task { await reload() } }.foregroundColor(Theme.accent)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    List {
-                        ForEach(groups, id: \.self) { group in
-                            Section(header: Text(group).foregroundColor(Theme.secondary)) {
-                                ForEach(filtered.filter { $0.group == group }) { channel in
-                                    NavigationLink(destination: PlayerView(title: channel.name, urlString: channel.url)) {
-                                        HStack(spacing: 10) {
-                                            AsyncImage(url: URL(string: channel.logo)) { image in
-                                                image.resizable().scaledToFit()
-                                            } placeholder: {
-                                                Text("📺")
-                                            }.frame(width: 36, height: 36)
-                                            Text(channel.name).foregroundColor(Theme.text)
-                                        }
-                                    }
-                                    .listRowBackground(Theme.card)
-                                }
+                } else if sizeClass == .regular {
+                    // iPad：左频道栏 + 右播放区（参考 Panda 布局独立实现）
+                    HStack(alignment: .top, spacing: 14) {
+                        channelPanel.frame(width: 360)
+                        VStack(alignment: .leading, spacing: 12) {
+                            playerArea
+                            if let ch = selectedChannel {
+                                Text(ch.name).font(.title3).bold().foregroundColor(Theme.text)
+                                Text([ch.group, source?.name ?? ""].filter { !$0.isEmpty }
+                                    .joined(separator: " · "))
+                                    .font(.caption).foregroundColor(Theme.secondary)
                             }
+                            Spacer()
                         }
+                        .frame(maxWidth: .infinity)
                     }
-                    .listStyle(.plain)
-                    .searchable(text: $keyword, prompt: "搜索频道")
+                    .padding(14)
+                    .padding(.bottom, 84)
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            playerArea
+                            if let ch = selectedChannel {
+                                Text(ch.name).font(.headline).foregroundColor(Theme.text)
+                            }
+                            groupChips
+                            channelGrid
+                        }
+                        .padding(14)
+                        .padding(.bottom, 96)
+                    }
                 }
             }
             .background(Theme.bg.ignoresSafeArea())
             .navigationTitle("直播")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     if store.liveSources.count > 1 {
@@ -1463,6 +1480,95 @@ struct LiveView: View {
         .task {
             if channels.isEmpty { await reload() }
         }
+        .onDisappear { controller.stop() }
+    }
+
+    private var playerArea: some View {
+        PlayerSurface(controller: controller, title: selectedChannel?.name ?? "直播")
+            .aspectRatio(16.0 / 9.0, contentMode: .fit)
+            .cornerRadius(14)
+            .clipped()
+    }
+
+    private var channelPanel: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundColor(Theme.secondary).font(.caption)
+                TextField("搜索频道", text: $keyword)
+                    .foregroundColor(Theme.text).autocapitalization(.none).disableAutocorrection(true)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .background(Theme.card).cornerRadius(10)
+            groupChips
+            ScrollView {
+                LazyVStack(spacing: 6) {
+                    ForEach(filtered) { channel in channelRow(channel) }
+                }
+            }
+        }
+    }
+
+    private var groupChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                groupChip(name: "全部", value: nil)
+                ForEach(groups, id: \.self) { group in
+                    groupChip(name: group, value: group)
+                }
+            }
+        }
+    }
+
+    private func groupChip(name: String, value: String?) -> some View {
+        let selected = selectedGroup == value
+        return Button { selectedGroup = value } label: {
+            Text(name).font(.subheadline).lineLimit(1)
+                .foregroundColor(selected ? .black : Theme.text)
+                .padding(.horizontal, 14).padding(.vertical, 7)
+                .background(selected ? Theme.accent : Theme.card)
+                .cornerRadius(16)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func channelRow(_ channel: LiveChannel) -> some View {
+        let selected = selectedChannel?.id == channel.id
+        return Button { play(channel) } label: {
+            HStack(spacing: 10) {
+                AsyncImage(url: URL(string: channel.logo)) { image in
+                    image.resizable().scaledToFit()
+                } placeholder: {
+                    Image(systemName: "tv").foregroundColor(Theme.secondary)
+                }
+                .frame(width: 40, height: 40)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(channel.name).foregroundColor(Theme.text).lineLimit(1)
+                    if !channel.group.isEmpty {
+                        Text(channel.group).font(.caption2).foregroundColor(Theme.secondary).lineLimit(1)
+                    }
+                }
+                Spacer()
+                if selected {
+                    Image(systemName: "play.circle.fill").foregroundColor(Theme.accent)
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(selected ? Theme.accent.opacity(0.16) : Theme.card)
+            .cornerRadius(12)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var channelGrid: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10)], spacing: 10) {
+            ForEach(filtered) { channel in channelRow(channel) }
+        }
+    }
+
+    private func play(_ channel: LiveChannel) {
+        selectedChannel = channel
+        controller.load(urlString: channel.url)
     }
 
     private func reload() async {
@@ -1470,7 +1576,11 @@ struct LiveView: View {
         loading = true; errorText = nil
         do {
             channels = try await LiveService.fetch(urlString: source.url)
-            if channels.isEmpty { errorText = "没有解析到频道，请检查直播源地址" }
+            if channels.isEmpty {
+                errorText = "没有解析到频道，请检查直播源地址"
+            } else if selectedChannel == nil, let first = channels.first {
+                play(first)
+            }
         } catch {
             errorText = "加载失败：\(error.localizedDescription)"
         }
