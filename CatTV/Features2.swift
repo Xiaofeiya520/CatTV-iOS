@@ -202,7 +202,6 @@ struct LocalLibraryView: View {
 
 struct DoubanHotView: View {
     var onSearch: (String) -> Void
-    @Environment(\.horizontalSizeClass) var sizeClass
     @State private var movies: [DoubanItem] = []
     @State private var tvs: [DoubanItem] = []
     @State private var loading = false
@@ -231,7 +230,7 @@ struct DoubanHotView: View {
 
     private func row(title: String, items: [DoubanItem]) -> some View {
         // 与主页电影行同款海报墙：大圆角卡片、标题居中、不显示源名
-        let columns = sizeClass == .regular ? 10 : 4
+        let columns = UIScreen.main.bounds.width > 700 ? 10 : 4
         return VStack(alignment: .leading, spacing: 8) {
             if !items.isEmpty {
                 Text(title).font(.subheadline).bold().foregroundColor(Theme.text)

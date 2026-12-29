@@ -338,6 +338,15 @@ struct KSPlayerSurfaceView: UIViewRepresentable {
     }
 }
 
+/// 播放器内可选取的播放源（同一部影片在不同源的条目）
+struct PlayerSourceOption: Identifiable {
+    var source: MediaSource
+    var item: VodItem
+    var lineCount: Int
+    var episodeCount: Int
+    var id: String { source.url + "|" + item.id }
+}
+
 struct PlayerSurface: View {
     @ObservedObject var controller: PlayerController
     var title: String
@@ -348,6 +357,13 @@ struct PlayerSurface: View {
     var onBack: (() -> Void)? = nil
     var onFullscreen: (() -> Void)? = nil
     var isFullscreen: Bool = false
+    var sourceOptions: [PlayerSourceOption] = []
+    var currentSourceURL: String = ""
+    var autoSource: Bool = true
+    var loadingSources: Bool = false
+    var onSelectSource: ((PlayerSourceOption) -> Void)? = nil
+    var onAutoSource: (() -> Void)? = nil
+    @State private var showSourceDrawer = false
 
     var body: some View {
         ZStack {
@@ -383,7 +399,8 @@ struct PlayerSurface: View {
                 .padding(.horizontal, 30)
                 .allowsHitTesting(false)
             }
-            // 叠加入口：返回（左上）+ 线路/弹幕/倍速（右下，避开原生控件）
+            // Panda 式布局（独立实现）：左上返回+片名集数、右上投屏、
+            // 底部原生进度/暂停/时间、右下倍速/线路/弹幕/全屏、右侧线路抽屉
             VStack {
                 HStack(alignment: .center, spacing: 10) {
                     // 只留 KSPlayer 自带的一个返回按钮，这里不再叠加第二个
@@ -394,41 +411,173 @@ struct PlayerSurface: View {
                         .layoutPriority(1)
                         .padding(.leading, onBack == nil ? 0 : 52)
                     Spacer(minLength: 8)
+                    RoutePicker()
+                        .frame(width: 38, height: 38)
+                        .background(Color.black.opacity(0.35)).cornerRadius(19)
+                    Button { controller.startPiP() } label: {
+                        Image(systemName: "pip.enter")
+                            .foregroundColor(.white)
+                            .frame(width: 38, height: 38)
+                            .background(Color.black.opacity(0.35)).cornerRadius(19)
+                    }
+                    .buttonStyle(.plain)
                 }
                 Spacer()
-                HStack {
+                HStack(spacing: 8) {
                     Spacer()
                     Menu {
-                        if !lineNames.isEmpty {
-                            ForEach(Array(lineNames.enumerated()), id: \.offset) { index, name in
-                                Button {
-                                    onSelectLine?(index)
-                                } label: {
-                                    HStack {
-                                        Text(name)
-                                        if let label = lineLabels[name] { Text(label) }
-                                        if index == selectedLine { Image(systemName: "checkmark") }
-                                    }
-                                }
-                            }
-                            Divider()
-                        }
-                        Button(controller.danmakuOn ? "弹幕：开" : "弹幕：关") {
-                            controller.danmakuOn.toggle()
-                        }
                         ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0], id: \.self) { r in
                             Button("\(r, specifier: "%.2g")x 倍速") { controller.setRate(Float(r)) }
                         }
                     } label: {
-                        Label("线路/弹幕", systemImage: "slider.horizontal.3")
+                        Text(String(format: "%.2gx", controller.rate))
                             .font(.caption).foregroundColor(.white)
                             .padding(.horizontal, 12).padding(.vertical, 8)
                             .background(Color.black.opacity(0.5)).cornerRadius(16)
+                    }
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.22)) { showSourceDrawer.toggle() }
+                    } label: {
+                        Label("线路", systemImage: "list.bullet.rectangle")
+                            .font(.caption).foregroundColor(.white)
+                            .padding(.horizontal, 12).padding(.vertical, 8)
+                            .background(Color.black.opacity(0.5)).cornerRadius(16)
+                    }
+                    .buttonStyle(.plain)
+                    Button { controller.danmakuOn.toggle() } label: {
+                        Text(controller.danmakuOn ? "弹幕开" : "弹幕关")
+                            .font(.caption).foregroundColor(.white)
+                            .padding(.horizontal, 12).padding(.vertical, 8)
+                            .background(Color.black.opacity(0.5)).cornerRadius(16)
+                    }
+                    .buttonStyle(.plain)
+                    if onFullscreen != nil {
+                        Button { onFullscreen?() } label: {
+                            Image(systemName: isFullscreen
+                                  ? "arrow.down.right.and.arrow.up.left"
+                                  : "arrow.up.left.and.arrow.down.right")
+                                .font(.caption).foregroundColor(.white)
+                                .padding(.horizontal, 12).padding(.vertical, 8)
+                                .background(Color.black.opacity(0.5)).cornerRadius(16)
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
                 .padding(.bottom, 58)
             }
             .padding(12)
+            if showSourceDrawer {
+                sourceDrawer
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+        }
+        .animation(.easeInOut(duration: 0.22), value: showSourceDrawer)
+    }
+
+    /// 右侧线路抽屉：自动选择 + 各源线路列表，点选切换源播同一集
+    private var sourceDrawer: some View {
+        HStack(spacing: 0) {
+            Color.black.opacity(0.25)
+                .onTapGesture {
+                    withAnimation(.easeInOut(duration: 0.22)) { showSourceDrawer = false }
+                }
+            VStack(alignment: .leading, spacing: 0) {
+                HStack {
+                    Text("播放线路").font(.headline).foregroundColor(.white)
+                    Spacer()
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.22)) { showSourceDrawer = false }
+                    } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundColor(.white.opacity(0.7))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(16)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Button {
+                            onAutoSource?()
+                            withAnimation(.easeInOut(duration: 0.22)) { showSourceDrawer = false }
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "wand.and.stars")
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("自动选择").font(.subheadline)
+                                    Text("测速后选最快的可播源").font(.caption2).opacity(0.7)
+                                }
+                                Spacer()
+                                if autoSource { Image(systemName: "checkmark") }
+                            }
+                            .foregroundColor(.white)
+                            .padding(12)
+                            .background(autoSource ? Theme.accent.opacity(0.35) : Color.white.opacity(0.10))
+                            .cornerRadius(12)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        if loadingSources {
+                            HStack(spacing: 8) {
+                                ProgressView().tint(.white)
+                                Text("正在查找可播源…").font(.caption).foregroundColor(.white.opacity(0.8))
+                            }
+                            .padding(.vertical, 6)
+                        }
+                        ForEach(sourceOptions) { option in
+                            let isCurrent = option.source.url == currentSourceURL
+                            Button {
+                                onSelectSource?(option)
+                                withAnimation(.easeInOut(duration: 0.22)) { showSourceDrawer = false }
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: isCurrent ? "play.circle.fill" : "server.rack")
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(option.source.name).font(.subheadline).lineLimit(1)
+                                        Text("\(option.lineCount) 条线路 · \(option.episodeCount) 集")
+                                            .font(.caption2).opacity(0.7)
+                                    }
+                                    Spacer()
+                                    if isCurrent && !autoSource { Image(systemName: "checkmark") }
+                                }
+                                .foregroundColor(.white)
+                                .padding(12)
+                                .background(isCurrent ? Theme.accent.opacity(0.35) : Color.white.opacity(0.10))
+                                .cornerRadius(12)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        if !lineNames.isEmpty {
+                            Text("当前源线路").font(.subheadline).bold().foregroundColor(.white)
+                                .padding(.top, 8)
+                            ForEach(Array(lineNames.enumerated()), id: \.offset) { index, name in
+                                Button {
+                                    onSelectLine?(index)
+                                    withAnimation(.easeInOut(duration: 0.22)) { showSourceDrawer = false }
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Text(name).font(.subheadline).lineLimit(1)
+                                        if let label = lineLabels[name] {
+                                            Text(label).font(.caption2).opacity(0.8)
+                                        }
+                                        Spacer()
+                                        if index == selectedLine { Image(systemName: "checkmark") }
+                                    }
+                                    .foregroundColor(.white)
+                                    .padding(12)
+                                    .background(index == selectedLine ? Theme.accent.opacity(0.35) : Color.white.opacity(0.10))
+                                    .cornerRadius(12)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 16).padding(.bottom, 20)
+                }
+            }
+            .frame(width: 320)
+            .background(.ultraThinMaterial)
+            .background(Color.black.opacity(0.72))
         }
     }
 }
@@ -517,9 +666,15 @@ struct PlayPageView: View {
     @State private var speedLabels: [String: String] = [:]
     @State private var toolMessage: String?
     @State private var subtitleURL = ""
+    @State private var sourceOptions: [PlayerSourceOption] = []
+    @State private var activeSource: MediaSource?
+    @State private var autoSource = true
+    @State private var loadingSourceOptions = false
+    @State private var triedSourceURLs: Set<String> = []
     @EnvironmentObject var localLibrary: LocalLibrary
 
     private var shown: VodItem { detail ?? item }
+    private var effectiveSource: MediaSource? { activeSource ?? source }
     private var groups: [PlayGroup] { CMSService.playGroups(from: shown) }
     private var currentGroup: PlayGroup? {
         groups.indices.contains(groupIndex) ? groups[groupIndex] : groups.first
@@ -595,7 +750,13 @@ struct PlayPageView: View {
             onSelectLine: { index in selectGroup(index) },
             onBack: { if isFullscreen { fullscreen = false } else { presentationMode.wrappedValue.dismiss() } },
             onFullscreen: { fullscreen.toggle() },
-            isFullscreen: isFullscreen)
+            isFullscreen: isFullscreen,
+            sourceOptions: sourceOptions,
+            currentSourceURL: effectiveSource?.url ?? shown.sourceURL,
+            autoSource: autoSource,
+            loadingSources: loadingSourceOptions,
+            onSelectSource: { option in switchSource(option) },
+            onAutoSource: { Task { await autoSelectSource() } })
     }
 
     private var detailPanel: some View {
@@ -825,7 +986,7 @@ struct PlayPageView: View {
     }
 
     private func setup() async {
-        if groups.isEmpty, let source = source {
+        if groups.isEmpty, let source = effectiveSource {
             detail = try? await CMSService.fetchDetail(base: source.url, id: item.id)
         }
         // 定位初始集（继续观看进来时）
@@ -889,12 +1050,141 @@ struct PlayPageView: View {
         }
         probeAllLines()
         loadRelated()
+        Task { await loadSourceOptions() }
     }
 
-    private func playCurrent(resume: Bool) {
+    /// 在已选取的源里找同一部影片，生成播放器内可切换的源列表
+    private func loadSourceOptions() async {
+        guard !loadingSourceOptions else { return }
+        loadingSourceOptions = true
+        let title = shown.name
+        var sources = store.selectedCMSSources
+        if let current = effectiveSource, !sources.contains(where: { $0.url == current.url }) {
+            sources.append(current)
+        }
+        let options: [PlayerSourceOption] = await withTaskGroup(of: PlayerSourceOption?.self) { group in
+            for src in sources {
+                group.addTask {
+                    guard let page = try? await CMSService.fetch(base: src.url, page: 1,
+                                                                 categoryID: nil, keyword: title),
+                          var hit = page.items.first(where: { $0.name == title })
+                              ?? page.items.first(where: { $0.name.contains(title) }) else { return nil }
+                    if hit.playURL.isEmpty,
+                       let full = try? await CMSService.fetchDetail(base: src.url, id: hit.id) {
+                        hit = full
+                    }
+                    let groups = CMSService.playGroups(from: hit)
+                    guard !groups.isEmpty else { return nil }
+                    hit.sourceName = src.name
+                    hit.sourceURL = src.url
+                    let episodes = groups.map { $0.episodes.count }.max() ?? 0
+                    return PlayerSourceOption(source: src, item: hit,
+                                              lineCount: groups.count, episodeCount: episodes)
+                }
+            }
+            var collected: [PlayerSourceOption] = []
+            for await option in group {
+                if let option = option { collected.append(option) }
+            }
+            return collected
+        }
+        let currentURL = effectiveSource?.url ?? ""
+        sourceOptions = options.sorted {
+            if ($0.source.url == currentURL) != ($1.source.url == currentURL) {
+                return $0.source.url == currentURL
+            }
+            return $0.episodeCount > $1.episodeCount
+        }
+        loadingSourceOptions = false
+    }
+
+    /// 切换播放源，定位同一集并从当前进度续播
+    private func switchSource(_ option: PlayerSourceOption) {
+        if option.source.url == (effectiveSource?.url ?? shown.sourceURL) {
+            autoSource = false
+            return
+        }
+        saveProgress()
+        let position = controller.current
+        let episodeName = currentEpisode?.name ?? ""
+        let episodeDigits = episodeName.filter { $0.isNumber }
+        let oldIndex = episodeIndex
+        detail = option.item
+        activeSource = option.source
+        autoSource = false
+        triedGroups = []
+        lineLabels = [:]
+        // 在新源里定位同一集：集名/集数优先，其次同序号
+        var locatedGroup = 0
+        var locatedEpisode = min(oldIndex, max(0, (groups.first?.episodes.count ?? 1) - 1))
+        outer: for (gi, group) in groups.enumerated() {
+            for (ei, ep) in group.episodes.enumerated()
+            where ep.name == episodeName ||
+                  (!episodeDigits.isEmpty && ep.name.filter { $0.isNumber } == episodeDigits) {
+                locatedGroup = gi; locatedEpisode = ei
+                break outer
+            }
+        }
+        groupIndex = locatedGroup
+        episodeIndex = locatedEpisode
+        episodePage = locatedEpisode / 20
+        toolMessage = "已切换到源：\(option.source.name)"
+        playCurrent(resume: true, resumeAtOverride: position > 5 ? position : nil)
+        probeAllLines()
+    }
+
+    /// 自动选择：测速各可播源同一集，选最快的切换
+    private func autoSelectSource() async {
+        autoSource = true
+        if sourceOptions.isEmpty { await loadSourceOptions() }
+        guard sourceOptions.count > 1 else {
+            toolMessage = "只有一个可播源"
+            return
+        }
+        let episodeName = currentEpisode?.name ?? ""
+        let episodeDigits = episodeName.filter { $0.isNumber }
+        let candidates = sourceOptions
+        let fastest: PlayerSourceOption? = await withTaskGroup(of: (PlayerSourceOption, Int)?.self) { group in
+            for option in candidates {
+                group.addTask {
+                    let groups = CMSService.playGroups(from: option.item)
+                    var url: String?
+                    for g in groups {
+                        if let ep = g.episodes.first(where: {
+                            $0.name == episodeName ||
+                            (!episodeDigits.isEmpty && $0.name.filter { $0.isNumber } == episodeDigits)
+                        }) { url = ep.url; break }
+                    }
+                    if url == nil { url = groups.first?.episodes.first?.url }
+                    guard let target = url, let ms = await Net.speedMs(urlString: target) else { return nil }
+                    return (option, ms)
+                }
+            }
+            var best: (PlayerSourceOption, Int)?
+            for await result in group {
+                if let result = result, best == nil || result.1 < best!.1 {
+                    best = result
+                }
+            }
+            return best?.0
+        }
+        if let fastest = fastest {
+            if fastest.source.url == (effectiveSource?.url ?? shown.sourceURL) {
+                toolMessage = "自动选择：当前源最快"
+            } else {
+                switchSource(fastest)
+                autoSource = true
+                toolMessage = "自动选择：\(fastest.source.name)"
+            }
+        } else {
+            toolMessage = "自动选择测速无响应，保持当前源"
+        }
+    }
+
+    private func playCurrent(resume: Bool, resumeAtOverride: Double? = nil) {
         guard let ep = currentEpisode else { return }
-        var resumeAt: Double = 0
-        let recordID = (source?.url ?? shown.sourceURL) + "|" + shown.id + "|" + ep.url
+        var resumeAt: Double = resumeAtOverride ?? 0
+        let recordID = (effectiveSource?.url ?? shown.sourceURL) + "|" + shown.id + "|" + ep.url
         if resume {
             // 同源记录优先；换源后按片名+集数找回上次进度续播
             let epDigits = ep.name.filter { $0.isNumber }
@@ -912,8 +1202,8 @@ struct PlayPageView: View {
         history.upsert(WatchRecord(
             id: recordID, vodID: shown.id, name: shown.name, pic: shown.pic,
             remarks: shown.remarks, episodeName: ep.name, episodeURL: ep.url,
-            sourceName: source?.name ?? shown.sourceName,
-            sourceURL: source?.url ?? shown.sourceURL,
+            sourceName: effectiveSource?.name ?? shown.sourceName,
+            sourceURL: effectiveSource?.url ?? shown.sourceURL,
             position: resumeAt, duration: 0, updatedAt: Date()))
         controller.onProgress = { [weak history] position, duration in
             history?.updateProgress(id: recordID, position: position, duration: duration)
@@ -925,6 +1215,15 @@ struct PlayPageView: View {
                 triedGroups.insert(groupIndex)
                 toolMessage = "\(message)，已自动切换线路"
                 selectGroup(next)
+            } else if autoSource,
+                      let nextOption = sourceOptions.first(where: {
+                          $0.source.url != (effectiveSource?.url ?? shown.sourceURL) &&
+                          !triedSourceURLs.contains($0.source.url)
+                      }) {
+                triedSourceURLs.insert(effectiveSource?.url ?? shown.sourceURL)
+                toolMessage = "\(message)，自动切换源：\(nextOption.source.name)"
+                switchSource(nextOption)
+                autoSource = true
             } else {
                 toolMessage = message + "（所有线路都试过了）"
             }
@@ -956,7 +1255,7 @@ struct PlayPageView: View {
 
     private func saveProgress() {
         guard let ep = currentEpisode else { return }
-        let recordID = (source?.url ?? shown.sourceURL) + "|" + shown.id + "|" + ep.url
+        let recordID = (effectiveSource?.url ?? shown.sourceURL) + "|" + shown.id + "|" + ep.url
         if controller.current > 0 {
             history.updateProgress(id: recordID, position: controller.current, duration: controller.duration)
         }
