@@ -762,10 +762,6 @@ struct PlayPageView: View {
             if !controller.subtitles.isEmpty {
                 Text("字幕 \(controller.subtitles.count) 条").font(.caption2).foregroundColor(Theme.secondary)
             }
-                    .padding(.vertical, 6).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
         }
     }
 
