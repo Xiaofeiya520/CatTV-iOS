@@ -570,7 +570,7 @@ struct HomeView: View {
                         Text(errorText).font(.caption).foregroundColor(Theme.text).lineLimit(2)
                         Spacer()
                         Button("重试") { Task { await reloadHome() } }
-                            .font(.caption).bold().foregroundColor(Theme.accent)
+                            .font(.caption.bold()).foregroundColor(Theme.accent)
                     }
                     .padding(12).background(Theme.card).cornerRadius(12)
                 }
