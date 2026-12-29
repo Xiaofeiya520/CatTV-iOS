@@ -1746,14 +1746,15 @@ struct SettingsView: View {
     var body: some View {
         NavigationView {
             Group {
-                if sizeClass == .regular {
-                    HStack(alignment: .top, spacing: 0) {
-                        sideNav.frame(width: 210)
-                        Divider().background(Color.white.opacity(0.08))
-                        sectionContent
-                    }
-                } else {
-                    VStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    settingsSearchBar
+                    if sizeClass == .regular {
+                        HStack(alignment: .top, spacing: 0) {
+                            sideNav.frame(width: 210)
+                            Divider().background(Color.white.opacity(0.08))
+                            sectionContent
+                        }
+                    } else {
                         topNav
                         sectionContent
                     }
@@ -1772,6 +1773,31 @@ struct SettingsView: View {
         .navigationViewStyle(.stack)
     }
 
+    // 顶部整行搜索设置项（参考 meow 设置布局思路，独立实现）
+    private var settingsSearchBar: some View {
+        HStack(spacing: 10) {
+            Label("指南", systemImage: "questionmark.circle")
+                .font(.caption).foregroundColor(Theme.text)
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .background(Theme.cardLight).cornerRadius(16)
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundColor(Theme.secondary)
+                TextField("搜索设置项（如 源 / 主题 / 弹幕）", text: $settingsKeyword)
+                    .foregroundColor(Theme.text)
+                    .autocapitalization(.none).disableAutocorrection(true)
+                if !settingsKeyword.isEmpty {
+                    Button { settingsKeyword = "" } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundColor(Theme.secondary)
+                    }.buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 9)
+            .background(Theme.card).cornerRadius(12)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .background(.ultraThinMaterial)
+    }
+
     private var visibleSections: [SettingsSection] {
         settingsKeyword.isEmpty ? SettingsSection.allCases
             : SettingsSection.allCases.filter { $0.rawValue.contains(settingsKeyword) }
@@ -1782,15 +1808,6 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 4) {
             Text("设置").font(.largeTitle).bold().foregroundColor(Theme.text)
                 .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 6)
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").foregroundColor(Theme.secondary).font(.caption)
-                TextField("搜索设置项（如 源 / 主题 / 弹幕）", text: $settingsKeyword)
-                    .font(.caption).foregroundColor(Theme.text)
-                    .autocapitalization(.none).disableAutocorrection(true)
-            }
-            .padding(.horizontal, 10).padding(.vertical, 8)
-            .background(Theme.card).cornerRadius(10)
-            .padding(.horizontal, 10).padding(.vertical, 8)
             Text("本页导航").font(.caption).foregroundColor(Theme.secondary)
                 .padding(.horizontal, 14).padding(.vertical, 6)
             ForEach(Array(visibleSections.enumerated()), id: \.element.id) { index, item in
