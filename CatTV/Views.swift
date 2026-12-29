@@ -595,12 +595,13 @@ struct HomeView: View {
                 HStack(spacing: 14) {
                     ForEach(history.records.prefix(12)) { record in
                         ZStack(alignment: .topTrailing) {
-                            NavigationLink(destination: PlayPageView(
+                            NavigationLink(destination: ResolvedPlayView(
                                 item: VodItem(id: record.vodID, name: record.name, pic: record.pic,
                                               remarks: record.remarks, year: "", area: "", actor: "",
                                               director: "", content: "", typeName: "", playFrom: "", playURL: ""),
-                                source: record.sourceURL.isEmpty ? nil : MediaSource(name: record.sourceName, url: record.sourceURL, type: .cms),
-                                initialEpisodeURL: record.episodeURL)) {
+                                fallbackSource: record.sourceURL.isEmpty ? nil : MediaSource(name: record.sourceName, url: record.sourceURL, type: .cms),
+                                initialEpisodeURL: record.episodeURL,
+                                initialEpisodeName: record.episodeName)) {
                                 VStack(alignment: .leading, spacing: 6) {
                                     ZStack {
                                         PosterImage(urlString: record.pic)
@@ -1150,12 +1151,12 @@ struct MineView: View {
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: Theme.gridMin), spacing: 14)], spacing: 18) {
                     ForEach(favorites.items) { fav in
-                        NavigationLink(destination: PlayPageView(
+                        NavigationLink(destination: ResolvedPlayView(
                             item: VodItem(id: fav.vodID, name: fav.name, pic: fav.pic,
                                           remarks: fav.remarks, year: fav.year, area: "", actor: "",
                                           director: "", content: "", typeName: fav.typeName,
                                           playFrom: "", playURL: ""),
-                            source: fav.sourceURL.isEmpty ? nil : MediaSource(name: fav.sourceName, url: fav.sourceURL, type: .cms))) {
+                            fallbackSource: fav.sourceURL.isEmpty ? nil : MediaSource(name: fav.sourceName, url: fav.sourceURL, type: .cms))) {
                             VStack(alignment: .leading, spacing: 5) {
                                 PosterImage(urlString: fav.pic)
                                     .frame(height: 175).frame(maxWidth: .infinity)
@@ -1191,12 +1192,13 @@ struct MineView: View {
         } else {
             List {
                 ForEach(history.records) { record in
-                    NavigationLink(destination: PlayPageView(
+                    NavigationLink(destination: ResolvedPlayView(
                         item: VodItem(id: record.vodID, name: record.name, pic: record.pic,
                                       remarks: record.remarks, year: "", area: "", actor: "",
                                       director: "", content: "", typeName: "", playFrom: "", playURL: ""),
-                        source: record.sourceURL.isEmpty ? nil : MediaSource(name: record.sourceName, url: record.sourceURL, type: .cms),
-                        initialEpisodeURL: record.episodeURL)) {
+                        fallbackSource: record.sourceURL.isEmpty ? nil : MediaSource(name: record.sourceName, url: record.sourceURL, type: .cms),
+                        initialEpisodeURL: record.episodeURL,
+                        initialEpisodeName: record.episodeName)) {
                         HStack(spacing: 12) {
                             PosterImage(urlString: record.pic)
                                 .frame(width: 52, height: 72).clipped().cornerRadius(6)
@@ -1245,6 +1247,73 @@ struct DetailView: View {
             copy.id = String(last)
         }
         return copy
+    }
+}
+
+// MARK: - 最近播放/收藏换源解析（按片名在当前源重搜，找不到去其他启用源）
+
+struct ResolvedPlayView: View {
+    var item: VodItem
+    var fallbackSource: MediaSource?
+    var initialEpisodeURL: String? = nil
+    var initialEpisodeName: String = ""
+    @EnvironmentObject var store: SourceStore
+    @State private var resolved: (item: VodItem, source: MediaSource?)?
+    @State private var status = "正在当前源查找…"
+
+    var body: some View {
+        Group {
+            if let resolved = resolved {
+                PlayPageView(item: resolved.item, source: resolved.source,
+                             initialEpisodeURL: initialEpisodeURL,
+                             initialEpisodeName: initialEpisodeName)
+            } else {
+                VStack(spacing: 14) {
+                    CowLogo(size: 64)
+                    ProgressView()
+                    Text(status).foregroundColor(Theme.secondary)
+                    Text(item.name).font(.headline).foregroundColor(Theme.text)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Theme.bg.ignoresSafeArea())
+            }
+        }
+        .task { await resolve() }
+    }
+
+    private func resolve() async {
+        // 1) 当前源按片名搜索，精确同名优先
+        if let current = store.currentCMS,
+           let hit = await search(name: item.name, in: current) {
+            resolved = hit; return
+        }
+        // 2) 其他已启用源并行找
+        status = "当前源没找到，正在其他源查找…"
+        let others = store.cmsSources.filter { $0.id != store.currentCMS?.id }
+        let results = await AggregateSearch.search(keyword: item.name, sources: others)
+        if let hit = bestMatch(results) {
+            var copy = hit
+            let src = MediaSource(name: hit.sourceName, url: hit.sourceURL, type: .cms)
+            if copy.id.contains("|"), let last = copy.id.split(separator: "|").last {
+                copy.id = String(last)
+            }
+            resolved = (copy, src); return
+        }
+        // 3) 都找不到才回退旧源记录
+        status = "其他源也没找到，使用原记录"
+        resolved = (item, fallbackSource)
+    }
+
+    private func search(name: String, in source: MediaSource) async -> (VodItem, MediaSource?)? {
+        guard let page = try? await CMSService.fetch(base: source.url, page: 1,
+                                                      categoryID: nil, keyword: name),
+              let hit = bestMatch(page.items) else { return nil }
+        return (hit, source)
+    }
+
+    private func bestMatch(_ items: [VodItem]) -> VodItem? {
+        items.first { $0.name == item.name }
+            ?? items.first { $0.name.contains(item.name) || item.name.contains($0.name) }
     }
 }
 

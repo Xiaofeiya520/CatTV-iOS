@@ -577,6 +577,7 @@ struct PlayPageView: View {
     var item: VodItem
     var source: MediaSource?
     var initialEpisodeURL: String? = nil
+    var initialEpisodeName: String = ""
 
     @EnvironmentObject var store: SourceStore
     @EnvironmentObject var history: HistoryStore
@@ -903,11 +904,25 @@ struct PlayPageView: View {
             detail = try? await CMSService.fetchDetail(base: source.url, id: item.id)
         }
         // 定位初始集（继续观看进来时）
+        var located = false
         if let initial = initialEpisodeURL {
             outer: for (gi, group) in groups.enumerated() {
                 for (ei, ep) in group.episodes.enumerated() where ep.url == initial {
                     groupIndex = gi; episodeIndex = ei; episodePage = ei / 20
+                    located = true
                     break outer
+                }
+            }
+        }
+        // 换源后地址不同：按集名/集数定位同一集
+        if !located, !initialEpisodeName.isEmpty {
+            let digits = initialEpisodeName.filter { $0.isNumber }
+            outer2: for (gi, group) in groups.enumerated() {
+                for (ei, ep) in group.episodes.enumerated()
+                where ep.name == initialEpisodeName ||
+                      (!digits.isEmpty && ep.name.filter { $0.isNumber } == digits) {
+                    groupIndex = gi; episodeIndex = ei; episodePage = ei / 20
+                    break outer2
                 }
             }
         }
