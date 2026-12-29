@@ -997,7 +997,6 @@ struct PlayPageView: View {
         activity.title = "继续看 \(shown.name)"
         activity.isEligibleForSearch = true
         activity.isEligibleForPrediction = true
-        activity.suggestedInvocationPhrase = "在 CatTV 继续看"
         activity.becomeCurrent()
         controller.updateNowPlaying(title: "\(shown.name) \(ep.name)")
         controller.loadDanmaku(sources: store.danmakuSources, title: shown.name, episode: ep.name)
