@@ -50,34 +50,29 @@ targets:
               UIPrerenderedIcon: true
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
-    preBuildScripts:
-      - name: Generate alternate icons from cow icon
+    postBuildScripts:
+      - name: Generate alternate icons into app bundle
         script: |
-          if [ -f icon.b64 ]; then
-            base64 -D -i icon.b64 -o /tmp/cattv-icon-1024.png || base64 -d icon.b64 > /tmp/cattv-icon-1024.png
+          if [ -f "$SRCROOT/icon.b64" ]; then
+            base64 -D -i "$SRCROOT/icon.b64" -o "$DERIVED_FILE_DIR/cattv-icon-1024.png" || true
             for spec in "AppIconCow 0" "AppIconGreen 1" "AppIconPink 2"; do
               set -- $spec
               name=$1; mode=$2
               for px in 120 180; do
                 suffix="@2x"; if [ "$px" = "180" ]; then suffix="@3x"; fi
-                if [ "$mode" = "0" ]; then
-                  sips -z $px $px /tmp/cattv-icon-1024.png --out "$SRCROOT/CatTV/$name$suffix.png" >/dev/null
-                elif [ "$mode" = "1" ]; then
-                  sips --cropToHeightWidth 760 760 /tmp/cattv-icon-1024.png --out /tmp/cattv-crop.png >/dev/null
-                  sips -z $px $px /tmp/cattv-crop.png --out "$SRCROOT/CatTV/$name$suffix.png" >/dev/null
-                else
-                  sips --padToHeightWidth 1200 1200 --padColor FFE4EC /tmp/cattv-icon-1024.png --out /tmp/cattv-pad.png >/dev/null
-                  sips -z $px $px /tmp/cattv-pad.png --out "$SRCROOT/CatTV/$name$suffix.png" >/dev/null
+                src="$DERIVED_FILE_DIR/cattv-icon-1024.png"
+                if [ "$mode" = "1" ]; then
+                  sips --cropToHeightWidth 760 760 "$src" --out "$DERIVED_FILE_DIR/cattv-crop.png" >/dev/null || true
+                  src="$DERIVED_FILE_DIR/cattv-crop.png"
+                elif [ "$mode" = "2" ]; then
+                  sips --padToHeightWidth 1200 1200 --padColor FFE4EC "$src" --out "$DERIVED_FILE_DIR/cattv-pad.png" >/dev/null || true
+                  src="$DERIVED_FILE_DIR/cattv-pad.png"
                 fi
+                sips -z $px $px "$src" --out "$TARGET_BUILD_DIR/$WRAPPER_NAME/$name$suffix.png" >/dev/null || true
               done
             done
           fi
-    postBuildScripts:
-      - name: Copy alternate icons into app bundle
-        script: |
-          cp "$SRCROOT"/CatTV/AppIconCow@*.png "$TARGET_BUILD_DIR/$WRAPPER_NAME/" 2>/dev/null || true
-          cp "$SRCROOT"/CatTV/AppIconGreen@*.png "$TARGET_BUILD_DIR/$WRAPPER_NAME/" 2>/dev/null || true
-          cp "$SRCROOT"/CatTV/AppIconPink@*.png "$TARGET_BUILD_DIR/$WRAPPER_NAME/" 2>/dev/null || true
+          exit 0
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.cattv.ios
