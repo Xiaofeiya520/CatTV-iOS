@@ -50,12 +50,12 @@ struct SourceSubscription: Identifiable, Codable, Equatable {
     var skipped: Int = 0
 }
 
-struct CMSCategory: Identifiable, Equatable {
+struct CMSCategory: Identifiable, Equatable, Codable {
     var id: String
     var name: String
 }
 
-struct VodItem: Identifiable, Equatable {
+struct VodItem: Identifiable, Equatable, Codable {
     var id: String
     var name: String
     var pic: String

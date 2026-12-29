@@ -60,7 +60,7 @@ final class PlayerController: NSObject, ObservableObject {
         if let host = url.host { headers["Referer"] = "https://\(host)/" }
         let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
         let item = AVPlayerItem(asset: asset)
-        item.preferredForwardBufferDuration = 10
+        item.preferredForwardBufferDuration = 4
         statusObserver?.invalidate()
         statusObserver = item.observe(\.status, options: [.new]) { [weak self] observed, _ in
             DispatchQueue.main.async {
@@ -87,7 +87,7 @@ final class PlayerController: NSObject, ObservableObject {
             self?.onEnded?()
         }
         player.replaceCurrentItem(with: item)
-        player.automaticallyWaitsToMinimizeStalling = true
+        player.automaticallyWaitsToMinimizeStalling = false // 快速起播
         if resumeAt > 5 {
             player.seek(to: CMTime(seconds: resumeAt, preferredTimescale: 600))
         }
@@ -819,6 +819,38 @@ struct PlayPageView: View {
         }
         if !started {
             started = true
+            // 多线路时并行测速（最多等约1.2秒），自动选最快线路起播
+            if groups.count > 1, initialEpisodeURL == nil {
+                let candidates = groups
+                let fastest: Int? = await withTaskGroup(of: (Int, Int)?.self) { group in
+                    for (index, g) in candidates.enumerated() {
+                        if let first = g.episodes.first {
+                            group.addTask {
+                                guard let ms = await Net.speedMs(urlString: first.url) else { return nil }
+                                return (index, ms)
+                            }
+                        }
+                    }
+                    group.addTask {
+                        try? await Task.sleep(nanoseconds: 1_200_000_000)
+                        return (-1, Int.max)
+                    }
+                    var best: (Int, Int)?
+                    for await result in group {
+                        if let result = result {
+                            if result.0 == -1 { break }
+                            if best == nil || result.1 < best!.1 { best = result }
+                            if result.1 < 400 { break } // 已经很快，不再等
+                        }
+                    }
+                    group.cancelAll()
+                    return best?.0
+                }
+                if let fastest = fastest, fastest != groupIndex {
+                    groupIndex = fastest
+                    episodeIndex = min(episodeIndex, max(0, groups[fastest].episodes.count - 1))
+                }
+            }
             playCurrent(resume: true)
         }
         probeAllLines()

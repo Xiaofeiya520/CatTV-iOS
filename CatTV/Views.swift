@@ -1,6 +1,7 @@
 import SwiftUI
 import AVKit
 import UIKit
+import ImageIO
 
 // MARK: - 主题 / 外观
 
@@ -218,13 +219,51 @@ struct EmptySourceView: View {
     }
 }
 
+final class PosterCache {
+    static let shared = NSCache<NSString, UIImage>()
+    static func load(_ urlString: String) async -> UIImage? {
+        let key = urlString as NSString
+        if let cached = shared.object(forKey: key) { return cached }
+        guard let url = URL(string: urlString) else { return nil }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 12
+        req.cachePolicy = .returnCacheDataElseLoad
+        guard let (data, _) = try? await FastNet.session.data(for: req) else { return nil }
+        // 降采样到 480px，海报墙滚动不卡
+        var image: UIImage?
+        if let source = CGImageSourceCreateWithData(data as CFData, nil) {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: 480,
+                kCGImageSourceCreateThumbnailWithTransform: true
+            ]
+            if let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                image = UIImage(cgImage: cg)
+            }
+        }
+        if image == nil { image = UIImage(data: data) }
+        if let image = image { shared.setObject(image, forKey: key) }
+        return image
+    }
+}
+
 struct PosterImage: View {
     var urlString: String
+    @State private var image: UIImage?
     var body: some View {
-        AsyncImage(url: URL(string: urlString)) { image in
-            image.resizable().scaledToFill()
-        } placeholder: {
-            Theme.cardLight.overlay(CowLogo(size: 34))
+        Group {
+            if let image = image {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else {
+                Theme.cardLight.overlay(CowLogo(size: 34))
+            }
+        }
+        .task(id: urlString) {
+            if let cached = PosterCache.shared.object(forKey: urlString as NSString) {
+                image = cached
+            } else {
+                image = await PosterCache.load(urlString)
+            }
         }
     }
 }
@@ -525,6 +564,22 @@ struct HomeView: View {
     private var homeContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 26) {
+                if let errorText = errorText, !recommend.isEmpty {
+                    HStack(spacing: 10) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange)
+                        Text(errorText).font(.caption).foregroundColor(Theme.text).lineLimit(2)
+                        Spacer()
+                        Button("重试") { Task { await reloadHome() } }
+                            .font(.caption).bold().foregroundColor(Theme.accent)
+                    }
+                    .padding(12).background(Theme.card).cornerRadius(12)
+                }
+                if loading && !recommend.isEmpty {
+                    HStack(spacing: 8) {
+                        ProgressView().scaleEffect(0.8)
+                        Text("正在刷新…").font(.caption).foregroundColor(Theme.secondary)
+                    }
+                }
                 if !bannerItems.isEmpty {
                     if sizeClass == .regular {
                         HStack(alignment: .top, spacing: 16) {
@@ -795,30 +850,66 @@ struct HomeView: View {
         Task { await reloadList() }
     }
 
+    private struct HomeCache: Codable {
+        var categories: [CMSCategory]
+        var recommend: [VodItem]
+    }
+
+    private func loadHomeCache(for source: MediaSource) {
+        let key = "cattv.homeCache." + source.url
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let cache = try? JSONDecoder().decode(HomeCache.self, from: data),
+              !cache.recommend.isEmpty else { return }
+        categories = cache.categories
+        recommend = cache.recommend
+    }
+
+    private func saveHomeCache(for source: MediaSource) {
+        let cache = HomeCache(categories: categories, recommend: recommend)
+        if let data = try? JSONEncoder().encode(cache) {
+            UserDefaults.standard.set(data, forKey: "cattv.homeCache." + source.url)
+        }
+    }
+
     private func reloadHome() async {
         guard let source = source, !loading else { return }
-        loading = true; errorText = nil; bannerIndex = 0
-        // 失败自动重试一次；仍失败保留已加载内容，不清空、不自动换源
+        // 先显示上次成功内容，再后台刷新，不整页空白
+        if recommend.isEmpty { loadHomeCache(for: source) }
+        loading = true; bannerIndex = 0
         for attempt in 0...1 {
             do {
                 let result = try await CMSService.fetch(base: source.url, page: 1,
                                                         categoryID: nil, keyword: nil)
                 categories = result.categories
                 recommend = result.items
-                var loaded: [(category: CMSCategory, items: [VodItem])] = []
-                for category in categories.prefix(5) {
-                    if let page = try? await CMSService.fetch(base: source.url, page: 1,
-                                                              categoryID: category.id, keyword: nil),
-                       !page.items.isEmpty {
-                        loaded.append((category: category, items: page.items))
+                errorText = nil
+                saveHomeCache(for: source)
+                // 分类行并行加载，先到先显示
+                let cats = Array(categories.prefix(5))
+                let base = source.url
+                sections = []
+                await withTaskGroup(of: (Int, CMSCategory, [VodItem])?.self) { group in
+                    for (index, category) in cats.enumerated() {
+                        group.addTask {
+                            guard let page = try? await CMSService.fetch(
+                                base: base, page: 1, categoryID: category.id, keyword: nil),
+                                  !page.items.isEmpty else { return nil }
+                            return (index, category, page.items)
+                        }
+                    }
+                    var loaded: [(Int, CMSCategory, [VodItem])] = []
+                    for await item in group {
+                        if let item = item {
+                            loaded.append(item)
+                            sections = loaded.sorted { $0.0 < $1.0 }
+                                .map { (category: $0.1, items: $0.2) }
+                        }
                     }
                 }
-                sections = loaded
-                errorText = nil
                 break
             } catch {
                 if attempt == 0 {
-                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    try? await Task.sleep(nanoseconds: 600_000_000)
                     continue
                 }
                 errorText = "源「\(source.name)」加载失败：\(error.localizedDescription)"

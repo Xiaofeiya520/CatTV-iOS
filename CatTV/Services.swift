@@ -23,6 +23,19 @@ struct CMSPage {
     var pageCount: Int
 }
 
+enum FastNet {
+    static let session: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 10
+        config.timeoutIntervalForResource = 20
+        config.httpMaximumConnectionsPerHost = 8
+        config.requestCachePolicy = .returnCacheDataElseLoad
+        config.urlCache = URLCache(memoryCapacity: 32 * 1024 * 1024,
+                                   diskCapacity: 128 * 1024 * 1024)
+        return URLSession(configuration: config)
+    }()
+}
+
 enum CMSService {
     static func fetch(base: String, page: Int, categoryID: String?, keyword: String?) async throws -> CMSPage {
         var query: [String: String] = ["ac": "detail", "pg": String(page)]
@@ -54,8 +67,8 @@ enum CMSService {
         guard let url = components.url else { throw ServiceError.badURL }
         var req = URLRequest(url: url)
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
-        req.timeoutInterval = 20
-        let (data, _) = try await URLSession.shared.data(for: req)
+        req.timeoutInterval = 10
+        let (data, _) = try await FastNet.session.data(for: req)
         guard let obj = try? JSONSerialization.jsonObject(with: data),
               let dict = obj as? [String: Any] else { throw ServiceError.badData }
         return dict
@@ -165,8 +178,8 @@ enum LiveService {
         guard let url = URL(string: trimmed) else { throw ServiceError.badURL }
         var req = URLRequest(url: url)
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
-        req.timeoutInterval = 20
-        let (data, _) = try await URLSession.shared.data(for: req)
+        req.timeoutInterval = 12
+        let (data, _) = try await FastNet.session.data(for: req)
         guard let text = String(data: data, encoding: .utf8) else { throw ServiceError.badData }
         return parse(text)
     }
