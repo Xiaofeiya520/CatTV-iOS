@@ -42,7 +42,7 @@ final class PlayerController: NSObject, ObservableObject {
         super.init()
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             self?.poll()
         }
     }
@@ -84,6 +84,11 @@ final class PlayerController: NSObject, ObservableObject {
             return
         }
         let options = KSOptions()
+        // 流畅优化：秒开起播、起播缓冲小、预缓冲大、拖动不精确 seek 更跟手
+        options.isSecondOpen = true
+        options.isAccurateSeek = false
+        options.preferredForwardBufferDuration = 3
+        options.maxBufferDuration = 60
         options.userAgent = Net.ua
         if useReferer, let host = url.host {
             options.appendHeader(["Referer": "https://\(host)/", "User-Agent": Net.ua])
@@ -95,8 +100,9 @@ final class PlayerController: NSObject, ObservableObject {
         // 进度条跟播放同步：KSPlayer 时间回调直接驱动 current/duration，不靠轮询猜
         ksView.playTimeDidChange = { [weak self] currentTime, totalTime in
             guard let self = self else { return }
-            if currentTime.isFinite { self.current = currentTime }
-            if totalTime.isFinite, totalTime > 0 { self.duration = totalTime }
+            // 节流 UI 刷新，避免进度回调太密拖卡画面；进度条仍跟得上
+            if currentTime.isFinite, abs(currentTime - self.current) >= 0.25 { self.current = currentTime }
+            if totalTime.isFinite, totalTime > 0, abs(totalTime - self.duration) >= 0.5 { self.duration = totalTime }
         }
         ksView.set(url: url, options: options)
         ksView.play() // 明确起播，不只依赖 isAutoPlay 默认值
