@@ -140,7 +140,23 @@ struct LocalLibraryView: View {
             }
             Text("导入的视频和下载缓存都在这里，点开直接播放。m3u8 下载的是清单缓存，分片仍需网络；mp4 是完整离线文件。")
                 .font(.caption).foregroundColor(Theme.secondary)
-            if library.items.isEmpty {
+            ForEach(Array(library.downloading.sorted(by: { $0.key < $1.key })), id: \.key) { url, fraction in
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.down.circle").foregroundColor(Theme.accent)
+                        Text("下载中…").foregroundColor(Theme.text).font(.subheadline)
+                        Spacer()
+                        Text("\(Int(fraction * 100))%").font(.caption).monospacedDigit()
+                            .foregroundColor(Theme.accent)
+                    }
+                    ProgressView(value: min(max(fraction, 0), 1))
+                        .progressViewStyle(.linear).tint(Theme.accent)
+                    Text(url).font(.caption2).foregroundColor(Theme.secondary).lineLimit(1)
+                }
+                .padding(.vertical, 8)
+                Divider().background(Theme.text.opacity(0.07))
+            }
+            if library.items.isEmpty && library.downloading.isEmpty {
                 Text("还没有本地文件").foregroundColor(Theme.secondary).font(.subheadline)
             }
             ForEach(library.items) { item in

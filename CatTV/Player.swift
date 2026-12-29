@@ -357,8 +357,10 @@ struct PlayerSurface: View {
     private func gestureLayer(size: CGSize) -> some View {
         GestureOverlay(
             onSingleTap: {
-                showControls.toggle()
-                if showControls { scheduleHide() }
+                controller.toggle()
+                showControls = true
+                flashHint(controller.isPlaying ? "▶ 播放" : "⏸ 暂停")
+                scheduleHide()
             },
             onDoubleTap: { location in
                 if location.x < size.width / 2 {
@@ -595,11 +597,7 @@ struct PlayPageView: View {
     @State private var triedGroups: Set<Int> = []
     @State private var speedLabels: [String: String] = [:]
     @State private var toolMessage: String?
-    @State private var quoteKeyword = ""
-    @State private var quoteHits: [QuoteHit] = []
     @State private var subtitleURL = ""
-    @State private var shareItems: [Any] = []
-    @State private var showingShare = false
     @EnvironmentObject var localLibrary: LocalLibrary
 
     private var shown: VodItem { detail ?? item }
@@ -740,28 +738,10 @@ struct PlayPageView: View {
                 Text(msg).font(.caption).foregroundColor(.orange)
             }
             HStack(spacing: 8) {
-                toolButton("截图", "camera") {
-                    Task {
-                        if let image = await CaptureService.snapshot(player: controller.player, at: controller.current) {
-                            UIImageWriteToSavedPhotosAlbum(image, nil, nil, nil)
-                            shareItems = [image]; showingShare = true
-                            toolMessage = "截图已保存到相册"
-                        } else { toolMessage = "截图失败" }
-                    }
-                }
-                toolButton("GIF", "photo.on.rectangle") {
-                    Task {
-                        toolMessage = "GIF 生成中…"
-                        if let url = await CaptureService.makeGIF(player: controller.player, from: controller.current) {
-                            shareItems = [url]; showingShare = true
-                            toolMessage = "GIF 已生成"
-                        } else { toolMessage = "GIF 生成失败" }
-                    }
-                }
                 toolButton("下载", "arrow.down.circle") {
                     if let ep = currentEpisode {
                         localLibrary.download(name: "\(shown.name) \(ep.name)", urlString: ep.url)
-                        toolMessage = "已开始下载，到设置→本地/下载查看"
+                        toolMessage = "已开始下载，到「我的→本地下载」看进度"
                     }
                 }
                 toolButton(controller.subtitleOn ? "字幕开" : "字幕关", "captions.bubble") {
@@ -781,35 +761,10 @@ struct PlayPageView: View {
             if !controller.subtitles.isEmpty {
                 Text("字幕 \(controller.subtitles.count) 条").font(.caption2).foregroundColor(Theme.secondary)
             }
-            HStack(spacing: 8) {
-                TextField("台词搜索：输入一句台词", text: $quoteKeyword)
-                    .font(.caption).foregroundColor(.white)
-                    .padding(8).background(Theme.cardLight).cornerRadius(8)
-                Button("搜台词") {
-                    quoteHits = QuoteSearch.search(keyword: quoteKeyword,
-                                                   subtitles: controller.subtitles,
-                                                   danmaku: controller.danmakuItems)
-                    toolMessage = quoteHits.isEmpty ? "没找到（需先加载字幕或弹幕）" : "找到 \(quoteHits.count) 处"
-                }.font(.caption).foregroundColor(Theme.accent)
-            }
-            ForEach(quoteHits.prefix(10)) { hit in
-                Button {
-                    controller.seek(to: hit.time)
-                } label: {
-                    HStack(spacing: 8) {
-                        Text(timeLabel(hit.time)).font(.caption).monospacedDigit()
-                            .foregroundColor(Theme.accent)
-                        Text(hit.text).font(.caption).foregroundColor(.white).lineLimit(1)
-                        Spacer()
-                        Text(hit.origin).font(.caption2).foregroundColor(Theme.secondary)
-                    }
                     .padding(.vertical, 6).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
-        }
-        .sheet(isPresented: $showingShare) {
-            ShareSheet(items: shareItems)
         }
     }
 

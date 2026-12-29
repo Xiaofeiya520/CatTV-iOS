@@ -114,33 +114,6 @@ enum SearchMemory {
     static let hotWords = ["热播剧", "电影", "动漫", "综艺", "纪录片", "国产剧", "美剧", "韩剧", "日剧", "短剧"]
 }
 
-// MARK: - 儿童 / 青少年模式
-
-enum KidsMode {
-    static var mode: String { // off / kids / teen
-        get { UserDefaults.standard.string(forKey: "cattv.kids.mode") ?? "off" }
-        set { UserDefaults.standard.set(newValue, forKey: "cattv.kids.mode") }
-    }
-    static var pin: String {
-        get { UserDefaults.standard.string(forKey: "cattv.kids.pin") ?? "" }
-        set { UserDefaults.standard.set(newValue, forKey: "cattv.kids.pin") }
-    }
-    private static let blocked = ["恐怖", "惊悚", "伦理", "成人", "情色", "血腥", "午夜", "限制"]
-    private static let kidsAllowed = ["动漫", "动画", "少儿", "儿童", "亲子", "教育", "纪录"]
-    static func allows(category: String, title: String = "") -> Bool {
-        let text = category + title
-        switch mode {
-        case "kids": return kidsAllowed.contains { text.contains($0) } || category.isEmpty
-        case "teen": return !blocked.contains { text.contains($0) }
-        default: return true
-        }
-    }
-    static func filter(_ items: [VodItem]) -> [VodItem] {
-        guard mode != "off" else { return items }
-        return items.filter { allows(category: $0.typeName, title: $0.name) }
-    }
-}
-
 // MARK: - 豆瓣榜单（公开接口，失败降级为空，不编造）
 
 struct DoubanItem: Identifiable {
@@ -313,7 +286,9 @@ final class LocalLibrary: ObservableObject {
         downloading[urlString] = 0
         Task {
             do {
-                let (data, _) = try await URLSession.shared.data(for: Net.request(url, timeout: 120))
+                let data = try await DownloadProgress.fetch(url: url) { [weak self] fraction in
+                    DispatchQueue.main.async { self?.downloading[urlString] = fraction }
+                }
                 let isM3U8 = urlString.lowercased().contains(".m3u8")
                 var payload = data
                 if isM3U8, let text = String(data: data, encoding: .utf8) {
@@ -401,66 +376,34 @@ final class VoiceSearcher: NSObject, ObservableObject {
     }
 }
 
-// MARK: - 截图 / GIF
 
-enum CaptureService {
-    static func snapshot(player: AVPlayer, at seconds: Double) async -> UIImage? {
-        guard let item = player.currentItem else { return nil }
-        let generator = AVAssetImageGenerator(asset: item.asset)
-        generator.appliesPreferredTrackTransform = true
-        generator.requestedTimeToleranceBefore = .zero
-        generator.requestedTimeToleranceAfter = .zero
-        return await withCheckedContinuation { cont in
-            generator.generateCGImagesAsynchronously(
-                forTimes: [NSValue(time: CMTime(seconds: seconds, preferredTimescale: 600))]) { _, image, _, _, _ in
-                cont.resume(returning: image.map { UIImage(cgImage: $0) })
-            }
+// MARK: - 下载进度
+final class DownloadProgress: NSObject, URLSessionDownloadDelegate {
+    private var continuation: CheckedContinuation<Data, Error>?
+    private var onProgress: ((Double) -> Void)?
+    static func fetch(url: URL, onProgress: @escaping (Double) -> Void) async throws -> Data {
+        let helper = DownloadProgress()
+        helper.onProgress = onProgress
+        return try await withCheckedThrowingContinuation { cont in
+            helper.continuation = cont
+            let session = URLSession(configuration: .default, delegate: helper, delegateQueue: nil)
+            session.downloadTask(with: Net.request(url, timeout: 600)).resume()
         }
     }
-
-    /// 从当前时间起截取多帧生成 GIF（约 3 秒，8fps）
-    static func makeGIF(player: AVPlayer, from start: Double) async -> URL? {
-        guard let item = player.currentItem else { return nil }
-        let generator = AVAssetImageGenerator(asset: item.asset)
-        generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: 480, height: 480)
-        var frames: [CGImage] = []
-        for i in 0..<24 {
-            let t = CMTime(seconds: start + Double(i) * 0.125, preferredTimescale: 600)
-            if let image = try? generator.copyCGImage(at: t, actualTime: nil) { frames.append(image) }
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
+                    totalBytesExpectedToWrite: Int64) {
+        if totalBytesExpectedToWrite > 0 {
+            onProgress?(Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))
         }
-        guard frames.count > 2 else { return nil }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("cattv-\(Int(Date().timeIntervalSince1970)).gif")
-        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.gif.identifier as CFString, frames.count, nil) else { return nil }
-        let props = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary
-        CGImageDestinationSetProperties(dest, props)
-        let frameProps = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 0.125]] as CFDictionary
-        for frame in frames { CGImageDestinationAddImage(dest, frame, frameProps) }
-        guard CGImageDestinationFinalize(dest) else { return nil }
-        return url
     }
-}
-
-// MARK: - 台词搜索（基于字幕/弹幕文本定位）
-
-struct QuoteHit: Identifiable {
-    var id = UUID()
-    var time: Double
-    var text: String
-    var origin: String
-}
-
-enum QuoteSearch {
-    static func search(keyword: String, subtitles: [SubtitleCue], danmaku: [DanmakuItem]) -> [QuoteHit] {
-        let k = keyword.trimmingCharacters(in: .whitespaces)
-        guard !k.isEmpty else { return [] }
-        var hits: [QuoteHit] = []
-        for cue in subtitles where cue.text.localizedCaseInsensitiveContains(k) {
-            hits.append(QuoteHit(time: cue.start, text: cue.text, origin: "字幕"))
-        }
-        for item in danmaku where item.text.localizedCaseInsensitiveContains(k) {
-            hits.append(QuoteHit(time: item.time, text: item.text, origin: "弹幕"))
-        }
-        return hits.sorted { $0.time < $1.time }
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didFinishDownloadingTo location: URL) {
+        let data = (try? Data(contentsOf: location)) ?? Data()
+        continuation?.resume(returning: data); continuation = nil
+        session.finishTasksAndInvalidate()
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error = error { continuation?.resume(throwing: error); continuation = nil }
     }
 }
