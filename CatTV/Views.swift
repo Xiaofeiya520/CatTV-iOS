@@ -1254,7 +1254,7 @@ struct ChannelView: View {
             SourcePickerView().environmentObject(store)
         }
         .task { if items.isEmpty { await reload() } }
-        .onChange(of: store.selectedCMSIDs) { _ in categories = []; sourceCategories = []; tab = "推荐"; Task { await reload() } }
+        .onChange(of: store.selectedCMSIDs) { _ in categories = []; sourceCategories = [:]; tab = "推荐"; Task { await reload() } }
     }
 
     private var topTabs: some View {
