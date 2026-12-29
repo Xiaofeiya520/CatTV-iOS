@@ -79,14 +79,29 @@ struct ContentView: View {
     @EnvironmentObject var store: SourceStore
     @StateObject private var appearance = AppearanceStore()
     @State private var tab: AppTab = .home
+    @State private var keyboardVisible = false
+    @State private var playerPresented = false
     @State private var showSplash = UserDefaults.standard.string(forKey: "cattv.splash.style") != "off"
 
     var body: some View {
         ZStack(alignment: .bottom) {
             tabContent
-            capsuleNav
-                .padding(.bottom, 14)
-                .ignoresSafeArea(.keyboard, edges: .bottom)
+            if !keyboardVisible && !playerPresented {
+                capsuleNav
+                    .padding(.bottom, 14)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.easeInOut(duration: 0.22), value: keyboardVisible)
+        .animation(.easeInOut(duration: 0.22), value: playerPresented)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            keyboardVisible = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            keyboardVisible = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("cattv.playerPresented"))) { note in
+            playerPresented = (note.object as? Bool) ?? false
         }
         .overlay {
             if showSplash {
@@ -173,7 +188,7 @@ struct ContentView: View {
                             Text(t.rawValue).font(.subheadline).bold().lineLimit(1).fixedSize()
                         }
                     }
-                    .foregroundColor(selected ? .white : Color.gray)
+                    .foregroundColor(selected ? .white : Color.black.opacity(0.78))
                     .frame(width: selected ? 104 : 48, height: 50)
                     .background(selected ? Color.black : Color.clear)
                     .clipShape(Capsule())
@@ -224,11 +239,21 @@ final class PosterCache {
     static func load(_ urlString: String) async -> UIImage? {
         let key = urlString as NSString
         if let cached = shared.object(forKey: key) { return cached }
-        guard let url = URL(string: urlString) else { return nil }
+        let normalized = urlString.hasPrefix("//") ? "https:" + urlString : urlString
+        guard let url = URL(string: normalized) else { return nil }
         var req = URLRequest(url: url)
         req.timeoutInterval = 12
         req.cachePolicy = .returnCacheDataElseLoad
-        guard let (data, _) = try? await FastNet.session.data(for: req) else { return nil }
+        req.setValue(Net.ua, forHTTPHeaderField: "User-Agent")
+        // 豆瓣海报图床校验 Referer，不带会被 403，只剩占位图
+        if let host = url.host, host.contains("doubanio") || host.contains("douban") {
+            req.setValue("https://movie.douban.com/", forHTTPHeaderField: "Referer")
+        } else if let host = url.host {
+            req.setValue("https://\(host)/", forHTTPHeaderField: "Referer")
+        }
+        guard let (data, response) = try? await FastNet.session.data(for: req),
+              (response as? HTTPURLResponse).map({ $0.statusCode < 400 }) ?? true,
+              !data.isEmpty else { return nil }
         // 降采样到 480px，海报墙滚动不卡
         var image: UIImage?
         if let source = CGImageSourceCreateWithData(data as CFData, nil) {
@@ -309,6 +334,13 @@ struct HomeView: View {
                     VStack(spacing: 0) {
                         topBar
                         content
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        if showSearchPanel {
+                            searchPanel
+                                .padding(.top, 64).padding(.trailing, 16)
+                                .zIndex(20)
+                        }
                     }
                 }
             }
@@ -420,13 +452,11 @@ struct HomeView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .background(.ultraThinMaterial)
-        .overlay(alignment: .topTrailing) {
-            if showSearchPanel { searchPanel.padding(.top, 58).padding(.trailing, 16).zIndex(10) }
-        }
     }
 
     // 搜索面板（图6）：最近搜索 + 热搜两列排名
     private var searchPanel: some View {
+        ScrollView(.vertical, showsIndicators: false) {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("最近搜索").font(.headline).foregroundColor(Theme.text)
@@ -506,7 +536,9 @@ struct HomeView: View {
             }
         }
         .padding(18)
+        }
         .frame(width: sizeClass == .regular ? 430 : 320)
+        .frame(maxHeight: 520)
         .background(Theme.card) // 不透明，避免与下方热播榜文字叠在一起
         .cornerRadius(16)
         .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.12), lineWidth: 1))
@@ -778,6 +810,7 @@ struct HomeView: View {
     private func sectionHeader(title: String, moreCategory: CMSCategory?) -> some View {
         HStack {
             Text(title).font(.title3).bold().foregroundColor(Theme.text)
+                .lineLimit(1).fixedSize(horizontal: false, vertical: true)
             Spacer()
             if let category = moreCategory {
                 Button("更多 ›") {
@@ -972,7 +1005,8 @@ struct VodCell: View {
                     .clipped()
                     .cornerRadius(Theme.posterRadius)
                 if !item.remarks.isEmpty {
-                    Text(item.remarks).font(.caption2).foregroundColor(.white)
+                    Text(item.remarks).font(.caption2).foregroundColor(.white).lineLimit(1)
+                        .truncationMode(.tail)
                         .padding(.horizontal, 5).padding(.vertical, 2)
                         .background(Color.black.opacity(0.65)).cornerRadius(4)
                         .padding(5)
@@ -989,7 +1023,9 @@ struct VodCell: View {
                     }.padding(5)
                 }
             }
-            Text(item.name).font(.subheadline).lineLimit(1).foregroundColor(Theme.text)
+            Text(item.name).font(.subheadline).lineLimit(1).truncationMode(.tail)
+                .foregroundColor(Theme.text)
+                .frame(maxWidth: .infinity, alignment: .leading)
             Text([item.year, item.typeName].filter { !$0.isEmpty }.joined(separator: " · "))
                 .font(.caption).foregroundColor(Theme.secondary).lineLimit(1)
             if !item.sourceName.isEmpty {
@@ -1483,6 +1519,7 @@ struct LiveView: View {
     @State private var errorText: String?
     @State private var selectedGroup: String? = nil
     @State private var selectedChannel: LiveChannel?
+    @State private var liveLineIndex = 0
     @StateObject private var controller = PlayerController()
 
     private var source: MediaSource? { store.currentLive }
@@ -1521,9 +1558,17 @@ struct LiveView: View {
                             playerArea
                             if let ch = selectedChannel {
                                 Text(ch.name).font(.title3).bold().foregroundColor(Theme.text)
-                                Text([ch.group, source?.name ?? ""].filter { !$0.isEmpty }
-                                    .joined(separator: " · "))
-                                    .font(.caption).foregroundColor(Theme.secondary)
+                                HStack(spacing: 10) {
+                                    Text([ch.group, source?.name ?? ""].filter { !$0.isEmpty }
+                                        .joined(separator: " · "))
+                                        .font(.caption).foregroundColor(Theme.secondary)
+                                    if ch.allURLs.count > 1 {
+                                        Text("线路 \(liveLineIndex + 1)/\(ch.allURLs.count)")
+                                            .font(.caption).foregroundColor(Theme.accent)
+                                        Button("换线路") { nextLiveLine() }
+                                            .font(.caption).foregroundColor(Theme.accent)
+                                    }
+                                }
                             }
                             Spacer()
                         }
@@ -1635,7 +1680,8 @@ struct LiveView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(channel.name).foregroundColor(Theme.text).lineLimit(1)
                     if !channel.group.isEmpty {
-                        Text(channel.group).font(.caption2).foregroundColor(Theme.secondary).lineLimit(1)
+                        Text(channel.allURLs.count > 1 ? "\(channel.group) · \(channel.allURLs.count)条线路" : channel.group)
+                            .font(.caption2).foregroundColor(Theme.secondary).lineLimit(1)
                     }
                 }
                 Spacer()
@@ -1659,7 +1705,26 @@ struct LiveView: View {
 
     private func play(_ channel: LiveChannel) {
         selectedChannel = channel
-        controller.load(urlString: channel.url)
+        liveLineIndex = 0
+        loadLiveLine()
+    }
+
+    private func loadLiveLine() {
+        guard let ch = selectedChannel, ch.allURLs.indices.contains(liveLineIndex) else { return }
+        controller.onFailure = { [self] _ in
+            // 当前线路播不出来，自动换下一条
+            if liveLineIndex + 1 < ch.allURLs.count {
+                liveLineIndex += 1
+                loadLiveLine()
+            }
+        }
+        controller.load(urlString: ch.allURLs[liveLineIndex])
+    }
+
+    private func nextLiveLine() {
+        guard let ch = selectedChannel, !ch.allURLs.isEmpty else { return }
+        liveLineIndex = (liveLineIndex + 1) % ch.allURLs.count
+        loadLiveLine()
     }
 
     private func reload() async {

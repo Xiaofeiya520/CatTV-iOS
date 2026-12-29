@@ -21,6 +21,9 @@ final class PlayerController: NSObject, ObservableObject {
     var onFailure: ((String) -> Void)?
     var onEnded: (() -> Void)? // 播放完回调（自动下一集）
     private var failureFired = false
+    private var triedWithoutReferer = false
+    private var lastURLString = ""
+    private var lastResumeAt: Double = 0
     private var loadStartedAt = Date()
     private var watchdog: DispatchWorkItem?
 
@@ -42,12 +45,23 @@ final class PlayerController: NSObject, ObservableObject {
             let d = self.player.currentItem?.duration.seconds ?? 0
             self.duration = d.isFinite ? d : 0
             self.isPlaying = self.player.rate > 0
+            if self.player.rate > 0 && self.isLoading {
+                self.isLoading = false
+                self.errorText = nil
+            }
         }
     }
 
     func load(urlString: String, resumeAt: Double = 0) {
+        load(urlString: urlString, resumeAt: resumeAt, useReferer: true)
+    }
+
+    private func load(urlString: String, resumeAt: Double, useReferer: Bool) {
         errorText = nil
         failureFired = false
+        lastURLString = urlString
+        lastResumeAt = resumeAt
+        if useReferer { triedWithoutReferer = false }
         isLoading = true
         loadStartedAt = Date()
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -57,7 +71,7 @@ final class PlayerController: NSObject, ObservableObject {
         }
         // 带浏览器请求头，很多 CDN 不带 Referer/UA 会 403
         var headers = ["User-Agent": Net.ua]
-        if let host = url.host { headers["Referer"] = "https://\(host)/" }
+        if useReferer, let host = url.host { headers["Referer"] = "https://\(host)/" }
         let asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
         let item = AVPlayerItem(asset: asset)
         item.preferredForwardBufferDuration = 4
@@ -108,6 +122,12 @@ final class PlayerController: NSObject, ObservableObject {
     }
 
     private func fail(_ message: String) {
+        // 部分直播 CDN 带 Referer 反而 403/无响应，去掉 Referer 重试一次再报失败换线路
+        if !triedWithoutReferer, !lastURLString.isEmpty {
+            triedWithoutReferer = true
+            load(urlString: lastURLString, resumeAt: lastResumeAt, useReferer: false)
+            return
+        }
         isLoading = false
         errorText = message
         guard !failureFired else { return }
@@ -358,7 +378,7 @@ struct PlayerSurface: View {
             }
             // 叠加入口：返回（左上）+ 线路/弹幕/倍速（右下，避开原生控件）
             VStack {
-                HStack(spacing: 8) {
+                HStack(alignment: .center, spacing: 10) {
                     if let onBack = onBack {
                         Button { onBack() } label: {
                             Image(systemName: "chevron.left").font(.headline).foregroundColor(.white)
@@ -367,10 +387,12 @@ struct PlayerSurface: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    Text(title).font(.subheadline).foregroundColor(.white).lineLimit(1)
+                    Text(title).font(.subheadline).foregroundColor(.white)
+                        .lineLimit(1).truncationMode(.tail)
                         .padding(.horizontal, 10).padding(.vertical, 6)
                         .background(Color.black.opacity(0.35)).cornerRadius(14)
-                    Spacer()
+                        .layoutPriority(1)
+                    Spacer(minLength: 8)
                 }
                 Spacer()
                 HStack {
@@ -537,7 +559,11 @@ struct PlayPageView: View {
             .preferredColorScheme(.dark)
         }
         .task { await setup() }
+        .onAppear {
+            NotificationCenter.default.post(name: Notification.Name("cattv.playerPresented"), object: true)
+        }
         .onDisappear {
+            NotificationCenter.default.post(name: Notification.Name("cattv.playerPresented"), object: false)
             controller.onProgress = nil
             controller.stop()
             saveProgress()
@@ -781,7 +807,7 @@ struct PlayPageView: View {
                 HStack(alignment: .top, spacing: 12) {
                     ForEach(related.prefix(10)) { rel in
                         NavigationLink(destination: PlayPageView(item: rel, source: source)) {
-                            VodCell(item: rel).frame(width: 104)
+                            VodCell(item: rel).frame(width: 110, alignment: .leading).clipped()
                         }
                         .buttonStyle(.plain)
                     }
@@ -1009,6 +1035,7 @@ struct SimplePlayerView: View {
             .preferredColorScheme(.dark)
         }
         .onAppear {
+            NotificationCenter.default.post(name: Notification.Name("cattv.playerPresented"), object: true)
             var resumeAt: Double = 0
             if let record = record {
                 history.upsert(record)
@@ -1023,6 +1050,7 @@ struct SimplePlayerView: View {
             controller.load(urlString: urlString, resumeAt: resumeAt)
         }
         .onDisappear {
+            NotificationCenter.default.post(name: Notification.Name("cattv.playerPresented"), object: false)
             controller.onProgress = nil
             controller.stop()
             if let record = record, controller.current > 0 {

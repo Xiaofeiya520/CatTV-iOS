@@ -88,11 +88,13 @@ struct PlayGroup: Identifiable, Equatable {
 }
 
 struct LiveChannel: Identifiable, Equatable {
-    var id: String { name + url }
+    var id: String { group + "|" + name }
     var name: String
     var group: String
     var url: String
     var logo: String
+    var urls: [String] = []
+    var allURLs: [String] { urls.isEmpty ? [url] : urls }
 }
 
 struct WatchRecord: Identifiable, Codable, Equatable {

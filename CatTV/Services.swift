@@ -200,21 +200,59 @@ enum LiveService {
                     pendingName = ""
                 }
             } else if line.contains(",http") && !line.hasPrefix("#") {
-                // TXT 直播格式：频道名,http://...
+                // TXT 直播格式：频道名,http://...（可能多线路 # 分隔）
                 if let comma = line.firstIndex(of: ",") {
                     let name = String(line[line.startIndex..<comma]).trimmingCharacters(in: .whitespaces)
-                    let url = String(line[line.index(after: comma)...]).trimmingCharacters(in: .whitespaces)
-                    if url.hasPrefix("http") && !name.isEmpty {
-                        channels.append(LiveChannel(name: name, group: pendingGroup, url: url, logo: pendingLogo))
+                    let rest = String(line[line.index(after: comma)...]).trimmingCharacters(in: .whitespaces)
+                    let urls = cleanURLs(rest)
+                    if let first = urls.first, !name.isEmpty {
+                        channels.append(LiveChannel(name: name, group: pendingGroup, url: first, logo: pendingLogo, urls: urls))
                     }
                 }
             } else if line.hasPrefix("http") {
                 let name = pendingName.isEmpty ? "频道\(channels.count + 1)" : pendingName
-                channels.append(LiveChannel(name: name, group: pendingGroup, url: line, logo: pendingLogo))
+                let urls = cleanURLs(line)
+                if let first = urls.first {
+                    channels.append(LiveChannel(name: name, group: pendingGroup, url: first, logo: pendingLogo, urls: urls))
+                }
                 pendingName = ""; pendingGroup = "未分组"; pendingLogo = ""
             }
         }
-        return channels
+        return dedupe(channels)
+    }
+
+    /// 清理直播地址：多线路 # 分隔、去掉 $ 后附加参数、去空格
+    private static func cleanURLs(_ raw: String) -> [String] {
+        raw.components(separatedBy: "#").compactMap { part in
+            var u = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let dollar = u.firstIndex(of: "$") { u = String(u[u.startIndex..<dollar]) }
+            u = u.trimmingCharacters(in: .whitespaces)
+            guard u.hasPrefix("http") else { return nil }
+            if URL(string: u) == nil {
+                u = u.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? u
+            }
+            return u
+        }
+    }
+
+    /// 同名同组频道合并为一条，多条线路保留，播放失败自动换下一条
+    private static func dedupe(_ channels: [LiveChannel]) -> [LiveChannel] {
+        var order: [String] = []
+        var map: [String: LiveChannel] = [:]
+        for ch in channels {
+            let key = ch.group + "|" + ch.name.replacingOccurrences(of: " ", with: "").lowercased()
+            if var existing = map[key] {
+                for u in ch.allURLs where !existing.urls.contains(u) { existing.urls.append(u) }
+                if existing.logo.isEmpty { existing.logo = ch.logo }
+                map[key] = existing
+            } else {
+                var copy = ch
+                if copy.urls.isEmpty { copy.urls = [copy.url] }
+                map[key] = copy
+                order.append(key)
+            }
+        }
+        return order.compactMap { map[$0] }
     }
 
     private static func attribute(_ key: String, in line: String) -> String? {
