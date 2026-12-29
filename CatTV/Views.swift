@@ -253,6 +253,106 @@ struct ContentView: View {
     }
 }
 
+
+// MARK: - 拉取源选择面板（参考 CatTV 源切换界面思路，独立实现：分组/搜索/锁定/点选重拉）
+
+struct SourcePickerView: View {
+    @EnvironmentObject var store: SourceStore
+    @Environment(\.presentationMode) var presentationMode
+    @State private var keyword = ""
+
+    private var groups: [(name: String, sources: [MediaSource])] {
+        var result: [(String, [MediaSource])] = []
+        let filtered = store.cmsSources.filter {
+            keyword.isEmpty || $0.name.localizedCaseInsensitiveContains(keyword)
+        }
+        for sub in store.subscriptions {
+            let items = filtered.filter { $0.subscriptionID == sub.id }
+            if !items.isEmpty { result.append((sub.name, items)) }
+        }
+        let manual = filtered.filter { $0.subscriptionID == nil }
+        if !manual.isEmpty { result.append(("手动添加", manual)) }
+        let others = filtered.filter { src in
+            src.subscriptionID != nil && !store.subscriptions.contains { $0.id == src.subscriptionID }
+        }
+        if !others.isEmpty { result.append(("其他配置", others)) }
+        return result
+    }
+
+    var body: some View {
+        NavigationView {
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").foregroundColor(Theme.secondary)
+                    TextField("搜索源", text: $keyword)
+                        .autocapitalization(.none).disableAutocorrection(true)
+                        .foregroundColor(Theme.text)
+                    if store.sourceLocked {
+                        Label("已锁定", systemImage: "lock.fill")
+                            .font(.caption).foregroundColor(Theme.accent)
+                    }
+                }
+                .padding(12)
+                .background(.ultraThinMaterial).cornerRadius(12)
+                .padding(16)
+                List {
+                    ForEach(groups, id: \.name) { group in
+                        Section(header: Text("\(group.name) · \(group.sources.count) 个源")) {
+                            ForEach(group.sources) { src in
+                                Button {
+                                    store.selectCMS(src)
+                                    presentationMode.wrappedValue.dismiss()
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: src.id == store.currentCMS?.id
+                                              ? "checkmark.circle.fill" : "circle")
+                                            .foregroundColor(src.id == store.currentCMS?.id
+                                                             ? Theme.accent : Theme.secondary)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(src.name).foregroundColor(Theme.text).lineLimit(1)
+                                            Text(src.url).font(.caption2)
+                                                .foregroundColor(Theme.secondary).lineLimit(1)
+                                        }
+                                        Spacer()
+                                        if src.stale {
+                                            Text("已失效").font(.caption2).foregroundColor(.orange)
+                                        }
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(store.sourceLocked && src.id != store.currentCMS?.id)
+                                .opacity(store.sourceLocked && src.id != store.currentCMS?.id ? 0.45 : 1)
+                            }
+                        }
+                    }
+                }
+                .listStyle(.insetGrouped)
+                Button {
+                    store.sourceLocked.toggle()
+                    if store.sourceLocked, let current = store.currentCMS {
+                        store.selectedCMSID = current.id
+                    }
+                } label: {
+                    Label(store.sourceLocked ? "解锁当前源" : "锁定当前源",
+                          systemImage: store.sourceLocked ? "lock.open" : "lock.fill")
+                        .frame(maxWidth: .infinity).padding(.vertical, 12)
+                }
+                .padding(.horizontal, 16).padding(.bottom, 16)
+            }
+            .background(GlassBackground())
+            .navigationTitle("选择源")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("完成") { presentationMode.wrappedValue.dismiss() }
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
+}
+
 struct EmptySourceView: View {
     var text: String
     var body: some View {
@@ -352,6 +452,7 @@ struct HomeView: View {
     @State private var showSearchPanel = false
     @State private var hotSearch: [String] = []
     @State private var homeGeneration = 0
+    @State private var showSourcePicker = false
 
     private var source: MediaSource? { store.currentCMS }
     private var isListMode: Bool { searching || selectedCategory != nil }
@@ -384,6 +485,10 @@ struct HomeView: View {
             .navigationBarHidden(true)
         }
         .navigationViewStyle(.stack)
+        .sheet(isPresented: $showSourcePicker) {
+            SourcePickerView()
+                .environmentObject(store)
+        }
         .task {
             if let pending = UserDefaults.standard.string(forKey: "cattv.pendingSearch"), !pending.isEmpty {
                 UserDefaults.standard.removeObject(forKey: "cattv.pendingSearch")
@@ -446,33 +551,7 @@ struct HomeView: View {
             .background(.ultraThinMaterial)
             .clipShape(Capsule())
             .frame(width: sizeClass == .regular ? 300 : 170)
-            Menu {
-                if let current = source {
-                    Text("当前源：\(current.name)\(store.sourceLocked ? "（已锁定）" : "")")
-                }
-                ForEach(store.cmsSources) { s in
-                    Button {
-                        store.selectCMS(s)
-                    } label: {
-                        if s.id == source?.id {
-                            Label(s.name, systemImage: "checkmark")
-                        } else {
-                            Text(s.name)
-                        }
-                    }
-                    .disabled(store.sourceLocked && s.id != source?.id)
-                }
-                Divider()
-                Button {
-                    store.sourceLocked.toggle()
-                    if store.sourceLocked, let current = source {
-                        store.selectedCMSID = current.id
-                    }
-                } label: {
-                    Label(store.sourceLocked ? "解锁当前源" : "锁定当前源",
-                          systemImage: store.sourceLocked ? "lock.open" : "lock.fill")
-                }
-            } label: {
+            Button { showSourcePicker = true } label: {
                 HStack(spacing: 5) {
                     if loading { ProgressView().scaleEffect(0.8) }
                     Image(systemName: store.sourceLocked ? "lock.fill" : "server.rack")
@@ -490,6 +569,7 @@ struct HomeView: View {
                 .overlay(Capsule().stroke(Theme.secondary.opacity(0.25), lineWidth: 1))
                 .contentShape(Capsule())
             }
+            .buttonStyle(.plain)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
