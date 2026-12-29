@@ -195,7 +195,7 @@ struct HomeView: View {
             }
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundColor(Theme.secondary).font(.subheadline)
-                TextField("片名、演员或拼音", text: $keyword)
+                TextField("聚合搜索：片名、演员或拼音", text: $keyword)
                     .autocapitalization(.none)
                     .disableAutocorrection(true)
                     .foregroundColor(.white)
@@ -399,10 +399,12 @@ struct HomeView: View {
                 HStack(spacing: 14) {
                     ForEach(history.records.prefix(12)) { record in
                         ZStack(alignment: .topTrailing) {
-                            NavigationLink(destination: PlayerView(
-                                title: "\(record.name) \(record.episodeName)",
-                                urlString: record.episodeURL,
-                                record: record)) {
+                            NavigationLink(destination: PlayPageView(
+                                item: VodItem(id: record.vodID, name: record.name, pic: record.pic,
+                                              remarks: record.remarks, year: "", area: "", actor: "",
+                                              director: "", content: "", typeName: "", playFrom: "", playURL: ""),
+                                source: record.sourceURL.isEmpty ? nil : MediaSource(name: record.sourceName, url: record.sourceURL, type: .cms),
+                                initialEpisodeURL: record.episodeURL)) {
                                 VStack(alignment: .leading, spacing: 6) {
                                     ZStack {
                                         PosterImage(urlString: record.pic)
@@ -544,11 +546,18 @@ struct HomeView: View {
     private func reloadList() async {
         guard let source = source else { return }
         loading = true; page = 1
+        if searching {
+            // 聚合搜索：所有启用点播源并行搜索
+            listItems = await AggregateSearch.search(keyword: keyword, sources: store.cmsSources)
+            pageCount = 1
+            loading = false
+            return
+        }
         do {
             let result = try await CMSService.fetch(
                 base: source.url, page: 1,
-                categoryID: searching ? nil : selectedCategory,
-                keyword: searching ? keyword : nil)
+                categoryID: selectedCategory,
+                keyword: nil)
             if categories.isEmpty { categories = result.categories }
             listItems = result.items
             pageCount = result.pageCount
@@ -608,6 +617,9 @@ struct VodCell: View {
             Text(item.name).font(.subheadline).lineLimit(1).foregroundColor(.white)
             Text([item.year, item.typeName].filter { !$0.isEmpty }.joined(separator: " · "))
                 .font(.caption).foregroundColor(Theme.secondary).lineLimit(1)
+            if !item.sourceName.isEmpty {
+                Text(item.sourceName).font(.caption2).foregroundColor(Theme.accent).lineLimit(1)
+            }
         }
     }
 }
@@ -738,165 +750,150 @@ struct CategoryListView: View {
     }
 }
 
-// MARK: - 我的（观看历史）
+// MARK: - 我的（收藏 + 观看历史）
 
 struct MineView: View {
     @EnvironmentObject var history: HistoryStore
+    @EnvironmentObject var favorites: FavoriteStore
+    @State private var segment = 0
 
     var body: some View {
         NavigationView {
-            Group {
-                if history.records.isEmpty {
-                    VStack(spacing: 12) {
-                        Text("🐱").font(.system(size: 56))
-                        Text("还没有观看记录").foregroundColor(Theme.secondary)
-                        Text("播放过的影片会出现在这里，首页也能继续观看")
-                            .font(.footnote).foregroundColor(Theme.secondary)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            VStack(spacing: 0) {
+                Picker("", selection: $segment) {
+                    Text("收藏").tag(0)
+                    Text("观看历史").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .padding(14)
+                if segment == 0 {
+                    favoritesList
                 } else {
-                    List {
-                        ForEach(history.records) { record in
-                            NavigationLink(destination: PlayerView(
-                                title: "\(record.name) \(record.episodeName)",
-                                urlString: record.episodeURL,
-                                record: record)) {
-                                HStack(spacing: 12) {
-                                    PosterImage(urlString: record.pic)
-                                        .frame(width: 52, height: 72).clipped().cornerRadius(6)
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(record.name).foregroundColor(.white).lineLimit(1)
-                                        Text([record.episodeName, record.sourceName]
-                                            .filter { !$0.isEmpty }.joined(separator: " · "))
-                                            .font(.caption).foregroundColor(Theme.secondary).lineLimit(1)
-                                        if record.duration > 0 {
-                                            ProgressView(value: min(max(record.position / record.duration, 0), 1))
-                                                .accentColor(Theme.accent)
-                                        }
-                                    }
-                                }
-                                .padding(.vertical, 4)
-                            }
-                            .listRowBackground(Theme.card)
-                        }
-                        .onDelete { offsets in
-                            for index in offsets { history.remove(history.records[index]) }
-                        }
-                    }
-                    .listStyle(.plain)
+                    historyList
                 }
             }
             .background(Theme.bg.ignoresSafeArea())
             .navigationTitle("我的")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    if !history.records.isEmpty {
-                        Button("清空") { history.clear() }
-                            .foregroundColor(Theme.secondary)
+                    if segment == 1 && !history.records.isEmpty {
+                        Button("清空") { history.clear() }.foregroundColor(Theme.secondary)
                     }
                 }
             }
         }
         .navigationViewStyle(.stack)
     }
-}
 
-// MARK: - 详情
-
-struct DetailView: View {
-    var item: VodItem
-    var source: MediaSource?
-    @State private var detail: VodItem?
-    @State private var loading = false
-
-    private var shown: VodItem { detail ?? item }
-    private var groups: [PlayGroup] { CMSService.playGroups(from: shown) }
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .top, spacing: 14) {
-                    PosterImage(urlString: shown.pic)
-                        .frame(width: 118, height: 166).clipped().cornerRadius(10)
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(shown.name).font(.title3).bold().foregroundColor(.white)
-                        HStack(spacing: 8) {
-                            if !shown.score.isEmpty && shown.score != "0" && shown.score != "0.0" {
-                                Text(shown.score).foregroundColor(Theme.score).bold()
+    @ViewBuilder
+    private var favoritesList: some View {
+        if favorites.items.isEmpty {
+            VStack(spacing: 12) {
+                Text("🐱").font(.system(size: 56))
+                Text("还没有收藏").foregroundColor(Theme.secondary)
+                Text("在播放页点「收藏」，影片会出现在这里")
+                    .font(.footnote).foregroundColor(Theme.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 118), spacing: 14)], spacing: 18) {
+                    ForEach(favorites.items) { fav in
+                        NavigationLink(destination: PlayPageView(
+                            item: VodItem(id: fav.vodID, name: fav.name, pic: fav.pic,
+                                          remarks: fav.remarks, year: fav.year, area: "", actor: "",
+                                          director: "", content: "", typeName: fav.typeName,
+                                          playFrom: "", playURL: ""),
+                            source: fav.sourceURL.isEmpty ? nil : MediaSource(name: fav.sourceName, url: fav.sourceURL, type: .cms))) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                PosterImage(urlString: fav.pic)
+                                    .frame(height: 175).frame(maxWidth: .infinity)
+                                    .clipped().cornerRadius(10)
+                                Text(fav.name).font(.subheadline).lineLimit(1).foregroundColor(.white)
+                                Text([fav.year, fav.sourceName].filter { !$0.isEmpty }.joined(separator: " · "))
+                                    .font(.caption).foregroundColor(Theme.secondary).lineLimit(1)
                             }
-                            if !shown.remarks.isEmpty {
-                                Text(shown.remarks).foregroundColor(Theme.accent)
-                            }
-                        }.font(.subheadline)
-                        infoLine("年份", shown.year)
-                        infoLine("地区", shown.area)
-                        infoLine("类型", shown.typeName)
-                        infoLine("导演", shown.director)
-                        infoLine("演员", shown.actor)
-                    }
-                }
-                if !shown.content.isEmpty {
-                    Text("简介").font(.headline).foregroundColor(.white)
-                    Text(shown.content).font(.subheadline).foregroundColor(Theme.secondary)
-                }
-                if loading {
-                    ProgressView("加载播放地址…")
-                } else if groups.isEmpty {
-                    Text("这个源没有返回可播放地址").foregroundColor(Theme.secondary)
-                } else {
-                    ForEach(groups) { group in
-                        Text(group.name).font(.headline).foregroundColor(.white)
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 80), spacing: 10)], spacing: 10) {
-                            ForEach(group.episodes) { ep in
-                                NavigationLink(destination: PlayerView(
-                                    title: "\(shown.name) \(ep.name)",
-                                    urlString: ep.url,
-                                    record: makeRecord(episode: ep))) {
-                                    Text(ep.name).font(.subheadline).lineLimit(1)
-                                        .foregroundColor(.white)
-                                        .frame(maxWidth: .infinity).padding(.vertical, 10)
-                                        .background(Theme.cardLight).cornerRadius(9)
-                                }.buttonStyle(.plain)
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button(role: .destructive) { favorites.remove(fav) } label: {
+                                Label("取消收藏", systemImage: "trash")
                             }
                         }
                     }
                 }
-            }.padding(16)
-        }
-        .background(Theme.bg.ignoresSafeArea())
-        .navigationTitle(shown.name)
-        .navigationBarTitleDisplayMode(.inline)
-        .task {
-            if groups.isEmpty, let source = source {
-                loading = true
-                detail = try? await CMSService.fetchDetail(base: source.url, id: item.id)
-                loading = false
+                .padding(16)
             }
         }
     }
 
-    private func makeRecord(episode: Episode) -> WatchRecord {
-        WatchRecord(
-            id: (source?.url ?? "") + "|" + shown.id + "|" + episode.url,
-            vodID: shown.id,
-            name: shown.name,
-            pic: shown.pic,
-            remarks: shown.remarks,
-            episodeName: episode.name,
-            episodeURL: episode.url,
-            sourceName: source?.name ?? "",
-            sourceURL: source?.url ?? "",
-            position: 0,
-            duration: 0,
-            updatedAt: Date())
-    }
-
-    private func infoLine(_ label: String, _ value: String) -> some View {
-        Group {
-            if !value.isEmpty {
-                Text("\(label)：\(value)").font(.caption).foregroundColor(Theme.secondary).lineLimit(2)
+    @ViewBuilder
+    private var historyList: some View {
+        if history.records.isEmpty {
+            VStack(spacing: 12) {
+                Text("🐱").font(.system(size: 56))
+                Text("还没有观看记录").foregroundColor(Theme.secondary)
+                Text("播放过的影片会出现在这里，首页也能继续观看")
+                    .font(.footnote).foregroundColor(Theme.secondary)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            List {
+                ForEach(history.records) { record in
+                    NavigationLink(destination: PlayPageView(
+                        item: VodItem(id: record.vodID, name: record.name, pic: record.pic,
+                                      remarks: record.remarks, year: "", area: "", actor: "",
+                                      director: "", content: "", typeName: "", playFrom: "", playURL: ""),
+                        source: record.sourceURL.isEmpty ? nil : MediaSource(name: record.sourceName, url: record.sourceURL, type: .cms),
+                        initialEpisodeURL: record.episodeURL)) {
+                        HStack(spacing: 12) {
+                            PosterImage(urlString: record.pic)
+                                .frame(width: 52, height: 72).clipped().cornerRadius(6)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(record.name).foregroundColor(.white).lineLimit(1)
+                                Text([record.episodeName, record.sourceName]
+                                    .filter { !$0.isEmpty }.joined(separator: " · "))
+                                    .font(.caption).foregroundColor(Theme.secondary).lineLimit(1)
+                                if record.duration > 0 {
+                                    ProgressView(value: min(max(record.position / record.duration, 0), 1))
+                                        .accentColor(Theme.accent)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .listRowBackground(Theme.card)
+                }
+                .onDelete { offsets in
+                    for index in offsets { history.remove(history.records[index]) }
+                }
+            }
+            .listStyle(.plain)
         }
+    }
+}
+
+// MARK: - 详情（新播放页）
+
+struct DetailView: View {
+    var item: VodItem
+    var source: MediaSource?
+    var body: some View {
+        PlayPageView(item: normalizedItem, source: resolvedSource)
+    }
+    private var resolvedSource: MediaSource? {
+        if !item.sourceURL.isEmpty {
+            return MediaSource(name: item.sourceName, url: item.sourceURL, type: .cms)
+        }
+        return source
+    }
+    private var normalizedItem: VodItem {
+        var copy = item
+        // 聚合搜索 id 形如 sourceURL|vodID，还原真实 vodID
+        if copy.id.contains("|"), let last = copy.id.split(separator: "|").last {
+            copy.id = String(last)
+        }
+        return copy
     }
 }
 
@@ -1001,136 +998,321 @@ struct LiveView: View {
     }
 }
 
-// MARK: - 播放器（记录观看历史与进度）
+// MARK: - 播放器（简单页包装）
 
 struct PlayerView: View {
     var title: String
     var urlString: String
     var record: WatchRecord? = nil
-    @EnvironmentObject var history: HistoryStore
-    @State private var player: AVPlayer?
-    @State private var timeObserver: Any?
-
     var body: some View {
-        VStack {
-            if let player = player {
-                VideoPlayer(player: player)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                Text("播放地址无效").foregroundColor(Theme.secondary)
-            }
-        }
-        .background(Color.black.ignoresSafeArea())
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
-        .onAppear { start() }
-        .onDisappear { stop() }
+        SimplePlayerView(title: title, urlString: urlString, record: record)
     }
+}
 
-    private func start() {
-        guard player == nil, let url = URL(string: urlString) else { return }
-        let p = AVPlayer(url: url)
-        player = p
-        if let record = record {
-            history.upsert(record)
-            // 续播：跳到上次位置（接近结尾则从头）
-            if record.position > 5,
-               record.duration == 0 || record.position < record.duration - 10 {
-                p.seek(to: CMTime(seconds: record.position, preferredTimescale: 600))
-            }
-            let recordID = record.id
-            timeObserver = p.addPeriodicTimeObserver(
-                forInterval: CMTime(seconds: 5, preferredTimescale: 600),
-                queue: .main) { [weak history] time in
-                guard let history = history else { return }
-                let duration = p.currentItem?.duration.seconds ?? 0
-                history.updateProgress(id: recordID,
-                                       position: time.seconds,
-                                       duration: duration.isFinite ? duration : 0)
-            }
-        }
-        p.play()
-    }
+// MARK: - 设置（分类导航 + 分区卡片，参考截图4独立实现）
 
-    private func stop() {
-        if let player = player {
-            if let record = record {
-                let duration = player.currentItem?.duration.seconds ?? 0
-                history.updateProgress(id: record.id,
-                                       position: player.currentTime().seconds,
-                                       duration: duration.isFinite ? duration : 0)
-            }
-            if let observer = timeObserver {
-                player.removeTimeObserver(observer)
-                timeObserver = nil
-            }
-            player.pause()
+enum SettingsSection: String, CaseIterable, Identifiable {
+    case vod = "点播源"
+    case live = "直播源"
+    case danmaku = "弹幕源"
+    case playback = "播放"
+    case appearance = "外观"
+    case about = "关于"
+    var id: String { rawValue }
+    var icon: String {
+        switch self {
+        case .vod: return "film.fill"
+        case .live: return "tv.fill"
+        case .danmaku: return "text.bubble.fill"
+        case .playback: return "play.circle.fill"
+        case .appearance: return "paintbrush.fill"
+        case .about: return "info.circle.fill"
         }
     }
 }
 
-// MARK: - 设置（源管理）
-
 struct SettingsView: View {
     @EnvironmentObject var store: SourceStore
+    @Environment(\.horizontalSizeClass) var sizeClass
+    @State private var section: SettingsSection = .vod
+    @State private var keyword = ""
     @State private var showingAdd = false
+    @State private var addType: SourceType = .tvbox
+    @State private var editing: MediaSource?
+    @State private var testResults: [UUID: Bool] = [:]
+    @State private var testing: Set<UUID> = []
+    @AppStorage("cattv.danmaku.defaultOn") private var danmakuDefaultOn = true
+    @AppStorage("cattv.playback.autoNext") private var autoNext = true
 
     var body: some View {
         NavigationView {
-            List {
-                Section(header: Text("我的源").foregroundColor(Theme.secondary)) {
-                    if store.sources.isEmpty {
-                        Text("还没有添加源").foregroundColor(Theme.secondary)
-                            .listRowBackground(Theme.card)
+            Group {
+                if sizeClass == .regular {
+                    HStack(alignment: .top, spacing: 0) {
+                        sideNav.frame(width: 210)
+                        Divider().background(Color.white.opacity(0.08))
+                        sectionContent
                     }
-                    ForEach(store.sources) { source in
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack {
-                                Text(source.name).foregroundColor(.white)
-                                Spacer()
-                                Text(source.type.rawValue).font(.caption)
-                                    .foregroundColor(Theme.accent)
-                                    .padding(.horizontal, 7).padding(.vertical, 2)
-                                    .background(Theme.accent.opacity(0.16)).cornerRadius(6)
-                            }
-                            Text(source.url).font(.caption).foregroundColor(Theme.secondary).lineLimit(1)
-                        }
-                        .listRowBackground(Theme.card)
+                } else {
+                    VStack(spacing: 0) {
+                        topNav
+                        sectionContent
                     }
-                    .onDelete { offsets in store.delete(at: offsets) }
-                }
-                Section {
-                    Button {
-                        showingAdd = true
-                    } label: {
-                        Label("添加源", systemImage: "plus.circle.fill")
-                            .foregroundColor(Theme.accent)
-                    }
-                    .listRowBackground(Theme.card)
-                }
-                Section(header: Text("关于").foregroundColor(Theme.secondary),
-                        footer: Text("CatTV iOS 版不内置任何片源，所有内容来自你自己添加的源。请只添加你有权使用的源。")
-                            .foregroundColor(Theme.secondary)) {
-                    HStack {
-                        Text("版本").foregroundColor(.white)
-                        Spacer()
-                        Text("1.2.0").foregroundColor(Theme.secondary)
-                    }
-                    .listRowBackground(Theme.card)
                 }
             }
-            .listStyle(.insetGrouped)
             .background(Theme.bg.ignoresSafeArea())
             .navigationTitle("设置")
             .sheet(isPresented: $showingAdd) {
-                AddSourceView()
+                AddSourceView(initialType: addType)
+            }
+            .sheet(item: $editing) { source in
+                EditSourceView(source: source)
             }
         }
         .navigationViewStyle(.stack)
     }
+
+    private var sideNav: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("本页导航").font(.caption).foregroundColor(Theme.secondary)
+                .padding(.horizontal, 14).padding(.vertical, 10)
+            ForEach(Array(SettingsSection.allCases.enumerated()), id: \.element.id) { index, item in
+                Button {
+                    section = item
+                } label: {
+                    HStack(spacing: 10) {
+                        Text(String(format: "%02d", index + 1))
+                            .font(.caption2).foregroundColor(Theme.secondary)
+                        Image(systemName: item.icon).frame(width: 20)
+                        Text(item.rawValue)
+                        Spacer()
+                        Text("\(count(for: item))").font(.caption).foregroundColor(Theme.secondary)
+                    }
+                    .foregroundColor(section == item ? Theme.accent : .white.opacity(0.85))
+                    .padding(.horizontal, 14).padding(.vertical, 11)
+                    .background(section == item ? Theme.accent.opacity(0.14) : Color.clear)
+                    .cornerRadius(10)
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 8)
+            }
+            Spacer()
+        }
+        .padding(.vertical, 8)
+    }
+
+    private var topNav: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(SettingsSection.allCases) { item in
+                    Button {
+                        section = item
+                    } label: {
+                        Label(item.rawValue, systemImage: item.icon)
+                            .font(.subheadline)
+                            .foregroundColor(section == item ? .black : .white)
+                            .padding(.horizontal, 13).padding(.vertical, 8)
+                            .background(section == item ? Theme.accent : Theme.card)
+                            .cornerRadius(16)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+        }
+    }
+
+    private func count(for section: SettingsSection) -> Int {
+        switch section {
+        case .vod: return store.allCMSSources.count
+        case .live: return store.allLiveSources.count
+        case .danmaku: return store.allDanmakuSources.count
+        default: return 0
+        }
+    }
+
+    @ViewBuilder
+    private var sectionContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                switch section {
+                case .vod:
+                    sourceCard(title: "点播源（苹果CMS）",
+                               note: "首页分类、推荐与聚合搜索来自启用的点播源。导入 TVBox 配置会自动添加 CMS 站点。",
+                               sources: filtered(store.allCMSSources), addType: .tvbox)
+                case .live:
+                    sourceCard(title: "直播源（M3U）",
+                               note: "直播页频道来自启用的直播源，TVBox 配置的 lives 也会导入到这里。",
+                               sources: filtered(store.allLiveSources), addType: .live)
+                case .danmaku:
+                    sourceCard(title: "弹幕源",
+                               note: "填弹弹play兼容 API 地址（可带 token 路径，如 https://host/87654321），或 TVBox 弹幕模板地址。TVBox 配置里的 danmaku 字段导入时会自动加到这里；本地代理模板（127.0.0.1）在 iOS 上不可用，请换成你自己的弹幕 API。",
+                               sources: filtered(store.allDanmakuSources), addType: .danmaku)
+                case .playback:
+                    card(title: "播放", note: nil) {
+                        Toggle("弹幕默认开启", isOn: $danmakuDefaultOn).foregroundColor(.white)
+                        Toggle("自动连播下一集（预留）", isOn: $autoNext).foregroundColor(.white)
+                        Text("手势：双击左右快退/快进 10 秒，长按 2 倍速，横滑调进度，左半屏竖滑调亮度，右半屏竖滑调音量。播放器支持画中画小窗口与全屏。")
+                            .font(.caption).foregroundColor(Theme.secondary)
+                    }
+                case .appearance:
+                    card(title: "外观", note: nil) {
+                        Text("当前为深色主题，绿色强调色。").foregroundColor(Theme.secondary)
+                    }
+                case .about:
+                    card(title: "关于", note: nil) {
+                        HStack {
+                            Text("版本").foregroundColor(.white)
+                            Spacer()
+                            Text("1.3.0").foregroundColor(Theme.secondary)
+                        }
+                        Text("CatTV iOS 版不内置任何片源，所有内容来自你自己添加的源。请只添加你有权使用的源。")
+                            .font(.caption).foregroundColor(Theme.secondary)
+                    }
+                }
+            }
+            .padding(16)
+        }
+    }
+
+    private func filtered(_ sources: [MediaSource]) -> [MediaSource] {
+        keyword.isEmpty ? sources : sources.filter {
+            $0.name.localizedCaseInsensitiveContains(keyword) ||
+            $0.url.localizedCaseInsensitiveContains(keyword)
+        }
+    }
+
+    private func card<Content: View>(title: String, note: String?,
+                                     @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title).font(.headline).foregroundColor(.white)
+            if let note = note {
+                Text(note).font(.caption).foregroundColor(Theme.secondary)
+            }
+            content()
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.card)
+        .cornerRadius(14)
+    }
+
+    private func sourceCard(title: String, note: String, sources: [MediaSource],
+                            addType: SourceType) -> some View {
+        card(title: title, note: note) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundColor(Theme.secondary)
+                TextField("搜索源（名称或地址）", text: $keyword)
+                    .autocapitalization(.none).disableAutocorrection(true)
+                    .foregroundColor(.white)
+                Button {
+                    self.addType = addType
+                    showingAdd = true
+                } label: {
+                    Label("添加", systemImage: "plus.circle.fill").foregroundColor(Theme.accent)
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 9)
+            .background(Theme.bg).cornerRadius(10)
+            if sources.isEmpty {
+                Text(keyword.isEmpty ? "还没有源，点右上角「添加」" : "没有匹配的源")
+                    .foregroundColor(Theme.secondary).font(.subheadline)
+            }
+            ForEach(sources) { source in
+                sourceRow(source)
+                Divider().background(Color.white.opacity(0.07))
+            }
+        }
+    }
+
+    private func sourceRow(_ source: MediaSource) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 7) {
+                    Text(source.name).foregroundColor(.white).lineLimit(1)
+                    if let ok = testResults[source.id] {
+                        Text(ok ? "可用" : "不可用")
+                            .font(.caption2).bold()
+                            .foregroundColor(ok ? Theme.accent : .red)
+                    }
+                    if !source.enabled {
+                        Text("已禁用").font(.caption2).foregroundColor(Theme.secondary)
+                    }
+                }
+                Text(source.url).font(.caption).foregroundColor(Theme.secondary).lineLimit(1)
+            }
+            Spacer()
+            Toggle("", isOn: Binding(
+                get: { source.enabled },
+                set: { store.setEnabled(source, $0) }))
+                .labelsHidden()
+            Button(testing.contains(source.id) ? "测试中" : "测试") {
+                testing.insert(source.id)
+                Task {
+                    let ok = await SourceTester.test(source)
+                    await MainActor.run {
+                        testResults[source.id] = ok
+                        testing.remove(source.id)
+                    }
+                }
+            }
+            .font(.caption).foregroundColor(Theme.accent)
+            Button("编辑") { editing = source }
+                .font(.caption).foregroundColor(.white.opacity(0.85))
+            Button(role: .destructive) { store.delete(source) } label: {
+                Image(systemName: "trash").font(.caption)
+            }
+        }
+        .padding(.vertical, 5)
+    }
+}
+
+struct EditSourceView: View {
+    var source: MediaSource
+    @EnvironmentObject var store: SourceStore
+    @Environment(\.presentationMode) var presentationMode
+    @State private var name: String
+    @State private var url: String
+
+    init(source: MediaSource) {
+        self.source = source
+        _name = State(initialValue: source.name)
+        _url = State(initialValue: source.url)
+    }
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section(header: Text(source.type.rawValue)) {
+                    TextField("名称", text: $name)
+                    TextField("地址", text: $url)
+                        .autocapitalization(.none).disableAutocorrection(true)
+                }
+            }
+            .navigationTitle("编辑源")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("取消") { presentationMode.wrappedValue.dismiss() }
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("保存") {
+                        var updated = source
+                        updated.name = name
+                        updated.url = url.trimmingCharacters(in: .whitespacesAndNewlines)
+                        store.update(updated)
+                        presentationMode.wrappedValue.dismiss()
+                    }
+                    .disabled(url.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
 }
 
 struct AddSourceView: View {
+    var initialType: SourceType = .tvbox
     @EnvironmentObject var store: SourceStore
     @Environment(\.presentationMode) var presentationMode
     @State private var name = ""
@@ -1149,7 +1331,7 @@ struct AddSourceView: View {
                 }
                 if type == .tvbox {
                     Section(header: Text("TVBox / FongMi JSON 接口"),
-                            footer: Text("粘贴配置 URL 或 JSON 文本。导入后自动拉起站点：type=1 苹果CMS 站点可选，首页显示分类和主页推荐；lives 直播导入直播页；JS/JAR 站点 iOS 不支持，会跳过并计数。")) {
+                            footer: Text("粘贴配置 URL 或 JSON 文本。导入后自动拉起站点：type=1 苹果CMS 站点可选，首页显示分类和主页推荐；lives 直播导入直播源；danmaku 弹幕字段导入弹幕源；JS/JAR 站点 iOS 不支持，会跳过并计数。")) {
                         TextEditor(text: $url).frame(minHeight: 110)
                             .autocapitalization(.none).disableAutocorrection(true)
                         Button(importing ? "导入中…" : "导入配置") {
@@ -1160,10 +1342,7 @@ struct AddSourceView: View {
                         }
                     }
                 } else {
-                    Section(header: Text("源信息"),
-                            footer: Text(type == .cms
-                                ? "填苹果CMS JSON API 地址，例如 https://example.com/api.php/provide/vod/"
-                                : "填 M3U 直播列表地址，例如 https://example.com/live.m3u")) {
+                    Section(header: Text("源信息"), footer: Text(footerText)) {
                         TextField("名称（例如：我的源）", text: $name)
                         TextField("地址 https://…", text: $url)
                             .autocapitalization(.none)
@@ -1174,6 +1353,7 @@ struct AddSourceView: View {
             }
             .navigationTitle("添加源")
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear { type = initialType }
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button("取消") { presentationMode.wrappedValue.dismiss() }
@@ -1191,13 +1371,23 @@ struct AddSourceView: View {
         .preferredColorScheme(.dark)
     }
 
+    private var footerText: String {
+        switch type {
+        case .cms: return "填苹果CMS JSON API 地址，例如 https://example.com/api.php/provide/vod/"
+        case .live: return "填 M3U 直播列表地址，例如 https://example.com/live.m3u"
+        case .danmaku: return "填弹弹play兼容 API 地址，可带 token 路径，例如 https://example.com/87654321；也支持含 {name}/{episode} 的弹幕模板地址。"
+        case .tvbox: return ""
+        }
+    }
+
     private func importTVBox() async {
         importing = true; message = nil
         do {
             let result = try await TVBoxService.load(input: url)
             let addedCMS = store.addImported(result.cmsSites)
             let addedLive = store.addImported(result.liveSources)
-            message = "导入完成：新增 \(addedCMS) 个 CMS 站点、\(addedLive) 个直播源；共 \(result.totalSites) 个站点，跳过 \(result.skipped) 个 JS/JAR/XML 站点。到首页右上角切换站点，分类和主页推荐会自动加载。"
+            let addedDanmaku = store.addImported(result.danmakuSources)
+            message = "导入完成：新增 \(addedCMS) 个 CMS 站点、\(addedLive) 个直播源、\(addedDanmaku) 个弹幕源；共 \(result.totalSites) 个站点，跳过 \(result.skipped) 个 JS/JAR/XML 站点。到首页右上角切换站点，分类和主页推荐会自动加载。"
         } catch {
             message = "导入失败：\(error.localizedDescription)，请检查配置地址或 JSON 文本。"
         }

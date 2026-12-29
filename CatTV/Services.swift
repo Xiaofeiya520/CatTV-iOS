@@ -88,7 +88,9 @@ enum CMSService {
                     typeName: stringValue(v["type_name"]),
                     playFrom: stringValue(v["vod_play_from"]),
                     playURL: stringValue(v["vod_play_url"]),
-                    score: stringValue(v["vod_score"])
+                    score: stringValue(v["vod_score"]),
+                    lang: stringValue(v["vod_lang"]),
+                    duration: stringValue(v["vod_duration"])
                 ))
             }
         }
@@ -193,6 +195,7 @@ enum LiveService {
 struct TVBoxImportResult {
     var cmsSites: [MediaSource] = []
     var liveSources: [MediaSource] = []
+    var danmakuSources: [MediaSource] = []
     var skipped: Int = 0
     var totalSites: Int = 0
 }
@@ -252,7 +255,236 @@ enum TVBoxService {
                 result.liveSources.append(MediaSource(name: name, url: url, type: .live))
             }
         }
+        if let danmaku = dict["danmaku"] as? String, !danmaku.isEmpty {
+            result.danmakuSources.append(MediaSource(name: "配置弹幕", url: danmaku, type: .danmaku))
+        }
         if result.totalSites == 0 && result.liveSources.isEmpty { throw ServiceError.badData }
         return result
+    }
+}
+
+// MARK: - 聚合搜索 / 源测试 / 分辨率探测
+
+enum AggregateSearch {
+    static func search(keyword: String, sources: [MediaSource]) async -> [VodItem] {
+        await withTaskGroup(of: [VodItem].self) { group in
+            for source in sources {
+                group.addTask {
+                    guard let page = try? await CMSService.fetch(base: source.url, page: 1, categoryID: nil, keyword: keyword) else { return [] }
+                    return page.items.map { item in
+                        var copy = item
+                        copy.sourceName = source.name
+                        copy.sourceURL = source.url
+                        copy.id = source.url + "|" + item.id
+                        return copy
+                    }
+                }
+            }
+            var all: [VodItem] = []
+            for await items in group { all.append(contentsOf: items) }
+            return all
+        }
+    }
+}
+
+enum SourceTester {
+    static func test(_ source: MediaSource) async -> Bool {
+        switch source.type {
+        case .cms:
+            return (try? await CMSService.fetch(base: source.url, page: 1, categoryID: nil, keyword: nil)) != nil
+        case .live:
+            if let channels = try? await LiveService.fetch(urlString: source.url) { return !channels.isEmpty }
+            return false
+        case .danmaku:
+            return await DanmakuService.test(base: source.url)
+        case .tvbox:
+            return (try? await TVBoxService.load(input: source.url)) != nil
+        }
+    }
+}
+
+enum ResolutionProbe {
+    /// 请求 m3u8 清单，解析 RESOLUTION 取最高，返回如 1080P；探测不到返回 nil，不编造
+    static func probe(urlString: String) async -> String? {
+        guard let url = URL(string: urlString) else { return nil }
+        var req = URLRequest(url: url)
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+        req.timeoutInterval = 12
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let text = String(data: data, encoding: .utf8) else { return nil }
+        var bestHeight = 0
+        var variants: [String] = []
+        let lines = text.components(separatedBy: .newlines)
+        for (index, line) in lines.enumerated() {
+            if line.contains("#EXT-X-STREAM-INF"), let range = line.range(of: "RESOLUTION=") {
+                let rest = line[range.upperBound...]
+                let size = rest.prefix { $0.isNumber || $0 == "x" }
+                let parts = size.split(separator: "x")
+                if parts.count == 2, let h = Int(parts[1]) { bestHeight = max(bestHeight, h) }
+                // 记住子清单地址，必要时深入一层
+                if index + 1 < lines.count {
+                    let next = lines[index + 1].trimmingCharacters(in: .whitespaces)
+                    if !next.isEmpty && !next.hasPrefix("#") {
+                        if next.hasPrefix("http") { variants.append(next) }
+                        else if let resolved = URL(string: next, relativeTo: url)?.absoluteString { variants.append(resolved) }
+                    }
+                }
+            }
+        }
+        if bestHeight > 0 { return label(height: bestHeight) }
+        // 主清单没写 RESOLUTION 时，深入第一个子清单再看（部分源子清单含分辨率信息）
+        if let first = variants.first, first != urlString {
+            return await probe(urlString: first)
+        }
+        return nil
+    }
+
+    static func label(height: Int) -> String {
+        switch height {
+        case 2000...: return "4K"
+        case 1300...: return "2K"
+        case 1000...: return "1080P"
+        case 700...: return "720P"
+        case 460...: return "480P"
+        default: return "\(height)P"
+        }
+    }
+}
+
+// MARK: - 弹幕（弹弹play兼容 API + TVBox 模板地址）
+
+enum DanmakuService {
+    static func test(base: String) async -> Bool {
+        if base.contains("{name}") { return true }
+        let root = apiRoot(base)
+        guard let url = URL(string: root + "/api/v2/search/anime?keyword=test") else { return false }
+        var req = URLRequest(url: url); req.timeoutInterval = 12
+        guard let (_, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse else { return false }
+        return http.statusCode < 500
+    }
+
+    /// 去掉尾部 /api/v2/... 等，得到 API 根（可含 token 路径段，如 https://host/87654321）
+    static func apiRoot(_ base: String) -> String {
+        var root = base.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !root.contains("://") { root = "https://" + root }
+        while root.hasSuffix("/") { root.removeLast() }
+        if let range = root.range(of: "/api/v2") { root = String(root[root.startIndex..<range.lowerBound]) }
+        return root
+    }
+
+    static func fetch(base: String, title: String, episode: String) async -> [DanmakuItem] {
+        if base.contains("{name}") {
+            return await fetchTemplate(base: base, title: title, episode: episode)
+        }
+        return await fetchDandan(base: base, title: title, episode: episode)
+    }
+
+    private static func fetchTemplate(base: String, title: String, episode: String) async -> [DanmakuItem] {
+        let epNumber = episode.filter { $0.isNumber }
+        var urlString = base
+            .replacingOccurrences(of: "{name}", with: title.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? title)
+            .replacingOccurrences(of: "{episode}", with: epNumber.isEmpty ? "1" : epNumber)
+        if urlString.contains("127.0.0.1") || urlString.contains("localhost") {
+            // TVBox 本地代理模板在 iOS 上不可用，需用户在设置里换成自己的弹幕 API
+            return []
+        }
+        if !urlString.contains("://") { urlString = "https://" + urlString }
+        guard let url = URL(string: urlString) else { return [] }
+        var req = URLRequest(url: url); req.timeoutInterval = 15
+        guard let (data, _) = try? await URLSession.shared.data(for: req) else { return [] }
+        return parseDanmakuData(data)
+    }
+
+    private static func fetchDandan(base: String, title: String, episode: String) async -> [DanmakuItem] {
+        let root = apiRoot(base)
+        let epNumber = Int(episode.filter { $0.isNumber }) ?? 1
+        // 1) match 匹配剧集
+        var commentID: String?
+        if let matchURL = URL(string: root + "/api/v2/match") {
+            var req = URLRequest(url: matchURL)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.timeoutInterval = 15
+            let body: [String: Any] = ["fileName": "\(title) 第\(epNumber)集", "fileHash": "", "fileSize": 0, "videoDuration": 0, "matchMode": "hashAndFileName"]
+            req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+            if let (data, _) = try? await URLSession.shared.data(for: req),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let matches = obj["matches"] as? [[String: Any]], let first = matches.first {
+                commentID = stringValue(first["episodeId"])
+                if commentID?.isEmpty == true { commentID = nil }
+            }
+        }
+        // 2) 没匹配到则 search + 取剧集列表
+        if commentID == nil {
+            let keyword = title.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? title
+            if let searchURL = URL(string: root + "/api/v2/search/anime?keyword=" + keyword),
+               let (data, _) = try? await URLSession.shared.data(from: searchURL),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let animes = obj["animes"] as? [[String: Any]], let anime = animes.first {
+                let animeID = stringValue(anime["animeId"])
+                if !animeID.isEmpty, let bangumiURL = URL(string: root + "/api/v2/bangumi/" + animeID),
+                   let (bData, _) = try? await URLSession.shared.data(from: bangumiURL),
+                   let bObj = try? JSONSerialization.jsonObject(with: bData) as? [String: Any],
+                   let bangumi = bObj["bangumi"] as? [String: Any],
+                   let episodes = bangumi["episodes"] as? [[String: Any]] {
+                    let target = episodes.first { Int(stringValue($0["episodeNumber"])) == epNumber }
+                        ?? (epNumber >= 1 && epNumber <= episodes.count ? episodes[epNumber - 1] : episodes.first)
+                    if let target = target { commentID = stringValue(target["episodeId"]) }
+                }
+            }
+        }
+        guard let cid = commentID, !cid.isEmpty,
+              let commentURL = URL(string: root + "/api/v2/comment/" + cid + "?withRelated=true") else { return [] }
+        var req = URLRequest(url: commentURL); req.timeoutInterval = 20
+        guard let (data, _) = try? await URLSession.shared.data(for: req) else { return [] }
+        return parseDanmakuData(data)
+    }
+
+    /// 解析弹弹play comment JSON（comments[].p="时间,模式,颜色,...", m=文本）或通用数组/XML
+    static func parseDanmakuData(_ data: Data) -> [DanmakuItem] {
+        if let obj = try? JSONSerialization.jsonObject(with: data) {
+            var list: [[String: Any]] = []
+            if let dict = obj as? [String: Any] {
+                if let comments = dict["comments"] as? [[String: Any]] { list = comments }
+                else if let arr = dict["data"] as? [[String: Any]] { list = arr }
+            } else if let arr = obj as? [[String: Any]] { list = arr }
+            var items: [DanmakuItem] = []
+            for c in list {
+                let text = stringValue(c["m"]).isEmpty ? stringValue(c["text"]) : stringValue(c["m"])
+                if text.isEmpty { continue }
+                var time = Double(stringValue(c["time"])) ?? 0
+                var mode = 1
+                var color: UInt32 = 0xFFFFFF
+                let p = stringValue(c["p"])
+                if !p.isEmpty {
+                    let parts = p.split(separator: ",")
+                    if parts.count >= 1 { time = Double(parts[0]) ?? time }
+                    if parts.count >= 2 { mode = Int(parts[1]) ?? 1 }
+                    if parts.count >= 3 { color = UInt32(parts[2]) ?? 0xFFFFFF }
+                }
+                items.append(DanmakuItem(time: time, text: text, color: color, mode: mode))
+            }
+            if !items.isEmpty { return items.sorted { $0.time < $1.time } }
+        }
+        // B站式 XML: <d p="时间,模式,字号,颜色,...">文本</d>
+        if let text = String(data: data, encoding: .utf8), text.contains("<d ") {
+            var items: [DanmakuItem] = []
+            let pattern = "<d p=\"([^\"]*)\"[^>]*>([^<]*)</d>"
+            if let regex = try? NSRegularExpression(pattern: pattern) {
+                let ns = text as NSString
+                for match in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+                    let p = ns.substring(with: match.range(at: 1))
+                    let body = ns.substring(with: match.range(at: 2))
+                    let parts = p.split(separator: ",")
+                    let time = parts.count >= 1 ? (Double(parts[0]) ?? 0) : 0
+                    let mode = parts.count >= 2 ? (Int(parts[1]) ?? 1) : 1
+                    let color = parts.count >= 4 ? (UInt32(parts[3]) ?? 0xFFFFFF) : 0xFFFFFF
+                    if !body.isEmpty { items.append(DanmakuItem(time: time, text: body, color: color, mode: mode)) }
+                }
+            }
+            return items.sorted { $0.time < $1.time }
+        }
+        return []
     }
 }
