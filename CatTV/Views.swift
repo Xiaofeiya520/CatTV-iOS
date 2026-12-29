@@ -28,7 +28,7 @@ enum Theme {
     }
     static let score = Color(red: 1.0, green: 0.72, blue: 0.25)
     static var secondary: Color { text.opacity(0.55) }
-    static var posterRadius: CGFloat { 12 } // 海报圆角柔和，不棱角突出
+    static var posterRadius: CGFloat { 16 } // 大圆角海报卡，柔和不棱角突出
     static var gridMin: CGFloat {
         let v = UserDefaults.standard.double(forKey: "cattv.appearance.gridMin")
         return v > 0 ? min(CGFloat(v), 80) : 72
@@ -1068,7 +1068,8 @@ struct HomeView: View {
 struct VodCell: View {
     var item: VodItem
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        // 参考样式：浅色卡片底 + 内留白 + 大圆角海报 + 标题居中 + 评分角标
+        VStack(alignment: .center, spacing: 6) {
             ZStack(alignment: .bottomLeading) {
                 PosterImage(urlString: item.pic)
                     .aspectRatio(2.0 / 3.0, contentMode: .fit)
@@ -1079,35 +1080,44 @@ struct VodCell: View {
                     Text(item.remarks).font(.caption2).foregroundColor(.white).lineLimit(1)
                         .truncationMode(.tail)
                         .padding(.horizontal, 5).padding(.vertical, 2)
-                        .background(Color.black.opacity(0.65)).cornerRadius(4)
+                        .background(Color.black.opacity(0.65)).cornerRadius(6)
                         .padding(5)
                 }
                 if !item.score.isEmpty && item.score != "0" && item.score != "0.0" {
                     VStack {
                         HStack {
                             Spacer()
-                            Text(item.score).font(.caption2).bold().foregroundColor(Theme.score)
-                                .padding(.horizontal, 5).padding(.vertical, 2)
-                                .background(Color.black.opacity(0.65)).cornerRadius(4)
+                            Text(item.score).font(.caption2).bold().foregroundColor(.white)
+                                .padding(.horizontal, 6).padding(.vertical, 3)
+                                .background(Theme.score).cornerRadius(8)
                         }
                         Spacer()
                     }.padding(5)
                 }
             }
             Text(item.name).font(.subheadline).lineLimit(1).truncationMode(.tail)
-                .foregroundColor(Theme.text)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .foregroundColor(Theme.isLight ? Color(red: 0.12, green: 0.14, blue: 0.18) : Theme.text)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity, alignment: .center)
             Text([item.year, item.typeName].filter { !$0.isEmpty }.joined(separator: " · "))
                 .font(.caption).foregroundColor(Theme.secondary).lineLimit(1)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity, alignment: .center)
             if !item.sourceName.isEmpty {
                 Text(item.sourceName).font(.caption2).foregroundColor(Theme.accent).lineLimit(1)
+                    .multilineTextAlignment(.center)
             }
         }
+        .padding(8)
+        .background(Theme.isLight ? Color.white : Color.white.opacity(0.10))
+        .background(.ultraThinMaterial)
+        .cornerRadius(20)
+        .overlay(RoundedRectangle(cornerRadius: 20)
+            .stroke(Color.white.opacity(Theme.isLight ? 0.5 : 0.16), lineWidth: 1))
+        .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
         .contentShape(Rectangle())
     }
 }
-
-
 // MARK: - 搜索（单独导航页，无最近搜索）
 
 struct SearchView: View {
