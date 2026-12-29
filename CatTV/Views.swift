@@ -55,7 +55,7 @@ struct HomeView: View {
             .navigationTitle("CatTV")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    if store.cmsSources.count > 1 {
+                    if !store.cmsSources.isEmpty {
                         Menu {
                             ForEach(store.cmsSources) { s in
                                 Button(s.name) {
@@ -73,6 +73,10 @@ struct HomeView: View {
         .navigationViewStyle(.stack)
         .task {
             if items.isEmpty { await reload() }
+        }
+        .onChange(of: store.sources.count) { _ in
+            selectedCategory = nil; keyword = ""
+            Task { await reload() }
         }
     }
 
@@ -105,6 +109,14 @@ struct HomeView: View {
                 Spacer()
             } else {
                 ScrollView {
+                    HStack {
+                        Text(keyword.isEmpty ? (selectedCategory == nil ? "主页推荐" : "分类列表") : "搜索结果")
+                            .font(.headline)
+                        Spacer()
+                        if let source = source {
+                            Text(source.name).font(.caption).foregroundColor(.secondary).lineLimit(1)
+                        }
+                    }.padding(.horizontal).padding(.top, 10)
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 105), spacing: 12)], spacing: 14) {
                         ForEach(items) { item in
                             NavigationLink(destination: DetailView(item: item, source: source)) {
@@ -428,7 +440,7 @@ struct SettingsView: View {
                     }
                 }
                 Section(header: Text("关于"), footer: Text("CatTV iOS 版不内置任何片源，所有内容来自你自己添加的源。请只添加你有权使用的源。")) {
-                    HStack { Text("版本"); Spacer(); Text("1.0.0").foregroundColor(.secondary) }
+                    HStack { Text("版本"); Spacer(); Text("1.1.0").foregroundColor(.secondary) }
                 }
             }
             .navigationTitle("设置")
@@ -445,7 +457,9 @@ struct AddSourceView: View {
     @Environment(\.presentationMode) var presentationMode
     @State private var name = ""
     @State private var url = ""
-    @State private var type: SourceType = .cms
+    @State private var type: SourceType = .tvbox
+    @State private var importing = false
+    @State private var message: String?
 
     var body: some View {
         NavigationView {
@@ -455,15 +469,29 @@ struct AddSourceView: View {
                         ForEach(SourceType.allCases) { t in Text(t.rawValue).tag(t) }
                     }.pickerStyle(.segmented)
                 }
-                Section(header: Text("源信息"),
-                        footer: Text(type == .cms
-                            ? "填苹果CMS JSON API 地址，例如 https://example.com/api.php/provide/vod/"
-                            : "填 M3U 直播列表地址，例如 https://example.com/live.m3u")) {
-                    TextField("名称（例如：我的源）", text: $name)
-                    TextField("地址 https://…", text: $url)
-                        .autocapitalization(.none)
-                        .keyboardType(.URL)
-                        .disableAutocorrection(true)
+                if type == .tvbox {
+                    Section(header: Text("TVBox / FongMi JSON 接口"),
+                            footer: Text("粘贴配置 URL 或 JSON 文本。导入后自动拉起站点：type=1 苹果CMS 站点可选，首页显示分类和主页推荐；lives 直播导入直播页；JS/JAR 站点 iOS 不支持，会跳过并计数。")) {
+                        TextEditor(text: $url).frame(minHeight: 110)
+                            .autocapitalization(.none).disableAutocorrection(true)
+                        Button(importing ? "导入中…" : "导入配置") {
+                            Task { await importTVBox() }
+                        }.disabled(importing || url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        if let message = message {
+                            Text(message).font(.footnote).foregroundColor(.secondary)
+                        }
+                    }
+                } else {
+                    Section(header: Text("源信息"),
+                            footer: Text(type == .cms
+                                ? "填苹果CMS JSON API 地址，例如 https://example.com/api.php/provide/vod/"
+                                : "填 M3U 直播列表地址，例如 https://example.com/live.m3u")) {
+                        TextField("名称（例如：我的源）", text: $name)
+                        TextField("地址 https://…", text: $url)
+                            .autocapitalization(.none)
+                            .keyboardType(.URL)
+                            .disableAutocorrection(true)
+                    }
                 }
             }
             .navigationTitle("添加源")
@@ -473,12 +501,27 @@ struct AddSourceView: View {
                     Button("取消") { presentationMode.wrappedValue.dismiss() }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("保存") {
-                        store.add(name: name, url: url, type: type)
-                        presentationMode.wrappedValue.dismiss()
-                    }.disabled(url.trimmingCharacters(in: .whitespaces).isEmpty)
+                    if type != .tvbox {
+                        Button("保存") {
+                            store.add(name: name, url: url, type: type)
+                            presentationMode.wrappedValue.dismiss()
+                        }.disabled(url.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
                 }
             }
         }
+    }
+
+    private func importTVBox() async {
+        importing = true; message = nil
+        do {
+            let result = try await TVBoxService.load(input: url)
+            let addedCMS = store.addImported(result.cmsSites)
+            let addedLive = store.addImported(result.liveSources)
+            message = "导入完成：新增 \(addedCMS) 个 CMS 站点、\(addedLive) 个直播源；共 \(result.totalSites) 个站点，跳过 \(result.skipped) 个 JS/JAR/XML 站点。到首页右上角切换站点，分类和主页推荐会自动加载。"
+        } catch {
+            message = "导入失败：\(error.localizedDescription)，请检查配置地址或 JSON 文本。"
+        }
+        importing = false
     }
 }

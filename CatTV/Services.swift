@@ -29,7 +29,14 @@ enum CMSService {
         if let categoryID = categoryID, !categoryID.isEmpty { query["t"] = categoryID }
         if let keyword = keyword, !keyword.isEmpty { query["wd"] = keyword }
         let json = try await request(base: base, query: query)
-        return parse(json)
+        var page = parse(json)
+        if page.categories.isEmpty {
+            // 部分 CMS 的 detail 接口不返回分类，改用 list 接口拉分类
+            if let listJSON = try? await request(base: base, query: ["ac": "list"]) {
+                page.categories = parse(listJSON).categories
+            }
+        }
+        return page
     }
 
     static func fetchDetail(base: String, id: String) async throws -> VodItem? {
@@ -153,6 +160,15 @@ enum LiveService {
                 } else {
                     pendingName = ""
                 }
+            } else if line.contains(",http") && !line.hasPrefix("#") {
+                // TXT 直播格式：频道名,http://...
+                if let comma = line.firstIndex(of: ",") {
+                    let name = String(line[line.startIndex..<comma]).trimmingCharacters(in: .whitespaces)
+                    let url = String(line[line.index(after: comma)...]).trimmingCharacters(in: .whitespaces)
+                    if url.hasPrefix("http") && !name.isEmpty {
+                        channels.append(LiveChannel(name: name, group: pendingGroup, url: url, logo: pendingLogo))
+                    }
+                }
             } else if line.hasPrefix("http") {
                 let name = pendingName.isEmpty ? "频道\(channels.count + 1)" : pendingName
                 channels.append(LiveChannel(name: name, group: pendingGroup, url: line, logo: pendingLogo))
@@ -168,5 +184,74 @@ enum LiveService {
         guard let end = rest.firstIndex(of: "\"") else { return nil }
         let value = String(rest[rest.startIndex..<end])
         return value.isEmpty ? nil : value
+    }
+}
+
+// MARK: - TVBox / FongMi JSON 配置
+
+struct TVBoxImportResult {
+    var cmsSites: [MediaSource] = []
+    var liveSources: [MediaSource] = []
+    var skipped: Int = 0
+    var totalSites: Int = 0
+}
+
+enum TVBoxService {
+    /// 输入可以是配置 URL，也可以是直接粘贴的 JSON 文本
+    static func load(input: String) async throws -> TVBoxImportResult {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("{") {
+            guard let data = trimmed.data(using: .utf8) else { throw ServiceError.badData }
+            return try parse(data: data, baseURL: nil)
+        }
+        var urlString = trimmed
+        if !urlString.contains("://") { urlString = "https://" + urlString }
+        guard let url = URL(string: urlString) else { throw ServiceError.badURL }
+        var req = URLRequest(url: url)
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+        req.timeoutInterval = 25
+        let (data, _) = try await URLSession.shared.data(for: req)
+        return try parse(data: data, baseURL: url)
+    }
+
+    static func parse(data: Data, baseURL: URL?) throws -> TVBoxImportResult {
+        var text = String(data: data, encoding: .utf8) ?? ""
+        // 去掉整行 // 注释（部分 TVBox 配置带注释）
+        text = text.components(separatedBy: .newlines)
+            .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
+            .joined(separator: "\n")
+        guard let clean = text.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: clean),
+              let dict = obj as? [String: Any] else { throw ServiceError.badData }
+        var result = TVBoxImportResult()
+        if let sites = dict["sites"] as? [[String: Any]] {
+            result.totalSites = sites.count
+            for site in sites {
+                let type = Int(stringValue(site["type"])) ?? -1
+                let name = stringValue(site["name"]).isEmpty ? stringValue(site["key"]) : stringValue(site["name"])
+                let api = stringValue(site["api"]).trimmingCharacters(in: .whitespaces)
+                // 只导入 type=1 苹果CMS 站点；type=3 JS/JAR、type=0 XML 在 iOS 上跳过
+                if type == 1 && api.hasPrefix("http") {
+                    result.cmsSites.append(MediaSource(name: name.isEmpty ? "CMS站点" : name, url: api, type: .cms))
+                } else {
+                    result.skipped += 1
+                }
+            }
+        }
+        if let lives = dict["lives"] as? [[String: Any]] {
+            for live in lives {
+                var url = stringValue(live["url"]).trimmingCharacters(in: .whitespaces)
+                if url.isEmpty { continue }
+                if !url.hasPrefix("http"), let base = baseURL,
+                   let resolved = URL(string: url, relativeTo: base)?.absoluteString {
+                    url = resolved
+                }
+                guard url.hasPrefix("http") else { continue }
+                let name = stringValue(live["name"]).isEmpty ? "直播" : stringValue(live["name"])
+                result.liveSources.append(MediaSource(name: name, url: url, type: .live))
+            }
+        }
+        if result.totalSites == 0 && result.liveSources.isEmpty { throw ServiceError.badData }
+        return result
     }
 }

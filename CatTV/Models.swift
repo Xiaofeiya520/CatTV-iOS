@@ -3,6 +3,7 @@ import Foundation
 enum SourceType: String, Codable, CaseIterable, Identifiable {
     case cms = "苹果CMS"
     case live = "M3U直播"
+    case tvbox = "TVBox配置"
     var id: String { rawValue }
 }
 

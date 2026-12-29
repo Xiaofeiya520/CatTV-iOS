@@ -25,6 +25,15 @@ final class SourceStore: ObservableObject {
                                    url: trimmedURL, type: type))
     }
 
+    @discardableResult
+    func addImported(_ newSources: [MediaSource]) -> Int {
+        var added = 0
+        for src in newSources where !sources.contains(where: { $0.url == src.url && $0.type == src.type }) {
+            sources.append(src); added += 1
+        }
+        return added
+    }
+
     func delete(at offsets: IndexSet) {
         sources.remove(atOffsets: offsets)
     }
