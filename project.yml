@@ -9,18 +9,6 @@ targets:
     platform: iOS
     sources:
       - CatTV
-      - path: CatTV/AppIconCow@2x.png
-        buildPhase: resources
-      - path: CatTV/AppIconCow@3x.png
-        buildPhase: resources
-      - path: CatTV/AppIconGreen@2x.png
-        buildPhase: resources
-      - path: CatTV/AppIconGreen@3x.png
-        buildPhase: resources
-      - path: CatTV/AppIconPink@2x.png
-        buildPhase: resources
-      - path: CatTV/AppIconPink@3x.png
-        buildPhase: resources
     info:
       path: CatTV/Info.plist
       properties:
@@ -62,7 +50,7 @@ targets:
               UIPrerenderedIcon: true
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
-    preBuildScripts:
+    postBuildScripts:
       - name: Generate alternate icons into app bundle
         script: |
           if [ -f "$SRCROOT/icon.b64" ]; then
@@ -80,7 +68,7 @@ targets:
                   sips --padToHeightWidth 1200 1200 --padColor FFE4EC "$src" --out "/tmp/cattv-pad.png" >/dev/null || true
                   src="/tmp/cattv-pad.png"
                 fi
-                sips -z $px $px "$src" --out "$SRCROOT/CatTV/$name$suffix.png" >/dev/null || true
+                sips -z $px $px "$src" --out "$TARGET_BUILD_DIR/$WRAPPER_NAME/$name$suffix.png" >/dev/null || true
               done
             done
           fi
