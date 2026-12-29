@@ -20,8 +20,8 @@ targets:
       path: CatTV/Info.plist
       properties:
         CFBundleDisplayName: CatTV
-        CFBundleShortVersionString: "1.8.1"
-        CFBundleVersion: "13"
+        CFBundleShortVersionString: "1.9.0"
+        CFBundleVersion: "14"
         UILaunchStoryboardName: ""
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
@@ -42,17 +42,25 @@ targets:
           - app.cattv.ios.continueWatching
         CFBundleIcons:
           CFBundleAlternateIcons:
+            AppIconFrog:
+              CFBundleIconFiles:
+                - AppIconFrog
+              UIPrerenderedIcon: true
+            AppIconHorse:
+              CFBundleIconFiles:
+                - AppIconHorse
+              UIPrerenderedIcon: true
+            AppIconOrange:
+              CFBundleIconFiles:
+                - AppIconOrange
+              UIPrerenderedIcon: true
+            AppIconAlpaca:
+              CFBundleIconFiles:
+                - AppIconAlpaca
+              UIPrerenderedIcon: true
             AppIconCow:
               CFBundleIconFiles:
                 - AppIconCow
-              UIPrerenderedIcon: true
-            AppIconGreen:
-              CFBundleIconFiles:
-                - AppIconGreen
-              UIPrerenderedIcon: true
-            AppIconPink:
-              CFBundleIconFiles:
-                - AppIconPink
               UIPrerenderedIcon: true
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
@@ -60,31 +68,23 @@ targets:
       - name: Generate alternate icons into app bundle
         script: |
           mkdir -p "$TARGET_BUILD_DIR/$WRAPPER_NAME"
-          if [ -f "$SRCROOT/icon.b64" ]; then
-            base64 -D -i "$SRCROOT/icon.b64" -o "/tmp/cattv-icon-1024.png" || true
-            for spec in "AppIconCow 0" "AppIconGreen 1" "AppIconPink 2"; do
-              set -- $spec
-              name=$1; mode=$2
+          for spec in "icon-frog.b64 AppIconFrog" "icon-horse.b64 AppIconHorse" "icon-orange.b64 AppIconOrange" "icon-alpaca.b64 AppIconAlpaca" "icon-cow.b64 AppIconCow"; do
+            set -- $spec
+            file=$1; name=$2
+            if [ -f "$SRCROOT/$file" ]; then
+              base64 -D -i "$SRCROOT/$file" -o "/tmp/cattv-alt-icon.png" || true
               for px in 120 180; do
                 suffix="@2x"; if [ "$px" = "180" ]; then suffix="@3x"; fi
-                src="/tmp/cattv-icon-1024.png"
-                if [ "$mode" = "1" ]; then
-                  sips --cropToHeightWidth 760 760 "$src" --out "/tmp/cattv-crop.png" >/dev/null || true
-                  src="/tmp/cattv-crop.png"
-                elif [ "$mode" = "2" ]; then
-                  sips --padToHeightWidth 1200 1200 --padColor FFE4EC "$src" --out "/tmp/cattv-pad.png" >/dev/null || true
-                  src="/tmp/cattv-pad.png"
-                fi
-                sips -z $px $px "$src" --out "$TARGET_BUILD_DIR/$WRAPPER_NAME/$name$suffix.png" >/dev/null || true
+                sips -z $px $px "/tmp/cattv-alt-icon.png" --out "$TARGET_BUILD_DIR/$WRAPPER_NAME/$name$suffix.png" >/dev/null || true
               done
-            done
-          fi
+            fi
+          done
           exit 0
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.cattv.ios
-        MARKETING_VERSION: "1.8.1"
-        CURRENT_PROJECT_VERSION: "13"
+        MARKETING_VERSION: "1.9.0"
+        CURRENT_PROJECT_VERSION: "14"
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

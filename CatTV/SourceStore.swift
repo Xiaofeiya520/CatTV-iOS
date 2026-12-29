@@ -19,6 +19,10 @@ final class SourceStore: ObservableObject {
         didSet { UserDefaults.standard.set(sourceLocked, forKey: "cattv.sourceLocked") }
     }
     @Published var refreshingSubscriptions: Set<UUID> = []
+    /// 多源拉取：可同时选取好几个源，主页/频道并行拉取合并
+    @Published var selectedCMSIDs: Set<UUID> = [] {
+        didSet { UserDefaults.standard.set(selectedCMSIDs.map { $0.uuidString }.joined(separator: ","), forKey: "cattv.selectedCMSIDs") }
+    }
 
     private let key = "cattv.sources.v1"
     private let subKey = "cattv.subscriptions.v1"
@@ -39,6 +43,10 @@ final class SourceStore: ObservableObject {
             selectedLiveID = UUID(uuidString: raw)
         }
         sourceLocked = UserDefaults.standard.bool(forKey: "cattv.sourceLocked")
+        if let raw = UserDefaults.standard.string(forKey: "cattv.selectedCMSIDs"), !raw.isEmpty {
+            selectedCMSIDs = Set(raw.split(separator: ",").compactMap { UUID(uuidString: String($0)) })
+        }
+        if selectedCMSIDs.isEmpty, let id = selectedCMSID { selectedCMSIDs = [id] }
     }
 
     var cmsSources: [MediaSource] { sources.filter { $0.type == .cms && $0.enabled && !$0.stale } }
@@ -68,9 +76,34 @@ final class SourceStore: ObservableObject {
         return liveSources.first
     }
 
+    /// 已选取的拉取源（多选）；没选时回退当前源
+    var selectedCMSSources: [MediaSource] {
+        let picked = cmsSources.filter { selectedCMSIDs.contains($0.id) }
+        if !picked.isEmpty { return picked }
+        if let current = currentCMS { return [current] }
+        return []
+    }
+    func isSelectedCMS(_ source: MediaSource) -> Bool {
+        selectedCMSSources.contains { $0.id == source.id }
+    }
+    func toggleCMSSelection(_ source: MediaSource) {
+        guard !sourceLocked else { return }
+        var set = Set(selectedCMSSources.map { $0.id })
+        if set.contains(source.id) {
+            guard set.count > 1 else { return } // 至少留一个源拉取
+            set.remove(source.id)
+        } else {
+            set.insert(source.id)
+        }
+        selectedCMSIDs = set
+        if let first = cmsSources.first(where: { set.contains($0.id) }) {
+            selectedCMSID = first.id
+        }
+    }
     func selectCMS(_ source: MediaSource) {
         guard !sourceLocked || selectedCMSID == source.id else { return }
         selectedCMSID = source.id
+        if !selectedCMSIDs.contains(source.id) { selectedCMSIDs.insert(source.id) }
     }
     func selectLive(_ source: MediaSource) { selectedLiveID = source.id }
 
@@ -105,6 +138,7 @@ final class SourceStore: ObservableObject {
 
     func delete(_ source: MediaSource) {
         sources.removeAll { $0.id == source.id }
+        selectedCMSIDs.remove(source.id)
         if selectedCMSID == source.id && !sourceLocked { selectedCMSID = cmsSources.first?.id }
         if selectedLiveID == source.id { selectedLiveID = liveSources.first?.id }
     }

@@ -42,7 +42,7 @@ final class PlayerController: NSObject, ObservableObject {
         super.init()
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             self?.poll()
         }
     }
@@ -92,6 +92,12 @@ final class PlayerController: NSObject, ObservableObject {
         }
         if resumeAt > 5 { options.startPlayTime = resumeAt }
         options.startPlayRate = rate
+        // 进度条跟播放同步：KSPlayer 时间回调直接驱动 current/duration，不靠轮询猜
+        ksView.playTimeDidChange = { [weak self] currentTime, totalTime in
+            guard let self = self else { return }
+            if currentTime.isFinite { self.current = currentTime }
+            if totalTime.isFinite, totalTime > 0 { self.duration = totalTime }
+        }
         ksView.set(url: url, options: options)
         ksView.play() // 明确起播，不只依赖 isAutoPlay 默认值
         isPlaying = true
@@ -282,12 +288,15 @@ struct DanmakuOverlay: View {
 
 struct KSPlayerSurfaceView: UIViewRepresentable {
     var controller: PlayerController
+    var onBack: (() -> Void)? = nil
     func makeUIView(context: Context) -> IOSVideoPlayerView {
         controller.ksView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        controller.ksView.backBlock = onBack
         return controller.ksView
     }
     func updateUIView(_ uiView: IOSVideoPlayerView, context: Context) {
         // 同一个 ksView 被全屏/内嵌两处复用时确保尺寸跟随容器，控件不跑出画面
+        uiView.backBlock = onBack
         uiView.setNeedsLayout()
     }
     @available(iOS 16.0, *)
@@ -310,7 +319,7 @@ struct PlayerSurface: View {
     var body: some View {
         ZStack {
             Color.black
-            KSPlayerSurfaceView(controller: controller)
+            KSPlayerSurfaceView(controller: controller, onBack: onBack)
             DanmakuOverlay(controller: controller)
             VStack {
                 Spacer()
@@ -344,19 +353,13 @@ struct PlayerSurface: View {
             // 叠加入口：返回（左上）+ 线路/弹幕/倍速（右下，避开原生控件）
             VStack {
                 HStack(alignment: .center, spacing: 10) {
-                    if let onBack = onBack {
-                        Button { onBack() } label: {
-                            Image(systemName: "chevron.left").font(.headline).foregroundColor(.white)
-                                .frame(width: 38, height: 38)
-                                .background(Color.black.opacity(0.45)).clipShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                    }
+                    // 只留 KSPlayer 自带的一个返回按钮，这里不再叠加第二个
                     Text(title).font(.subheadline).foregroundColor(.white)
                         .lineLimit(1).truncationMode(.tail)
                         .padding(.horizontal, 10).padding(.vertical, 6)
                         .background(Color.black.opacity(0.35)).cornerRadius(14)
                         .layoutPriority(1)
+                        .padding(.leading, onBack == nil ? 0 : 52)
                     Spacer(minLength: 8)
                 }
                 Spacer()

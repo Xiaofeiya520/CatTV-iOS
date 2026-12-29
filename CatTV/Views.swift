@@ -31,7 +31,7 @@ enum Theme {
     static var posterRadius: CGFloat { 0 } // 海报直角
     static var gridMin: CGFloat {
         let v = UserDefaults.standard.double(forKey: "cattv.appearance.gridMin")
-        return v > 0 ? CGFloat(v) : 118
+        return v > 0 ? CGFloat(v) : 88
     }
 }
 
@@ -92,6 +92,7 @@ struct CowLogo: View {
 
 enum AppTab: String, CaseIterable, Identifiable {
     case home = "首页"
+    case search = "搜索"
     case channel = "频道"
     case live = "直播"
     case mine = "我的"
@@ -100,6 +101,7 @@ enum AppTab: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .home: return "house.fill"
+        case .search: return "magnifyingglass"
         case .channel: return "square.grid.2x2.fill"
         case .live: return "tv.fill"
         case .mine: return "person.fill"
@@ -176,7 +178,7 @@ struct ContentView: View {
             Button { tab = .home } label: { CowLogo(size: 40) }
                 .buttonStyle(.plain).padding(.vertical, 12)
                 .accessibilityLabel("返回首页")
-            ForEach([AppTab.home, .channel, .live, .mine]) { t in
+            ForEach([AppTab.home, .search, .channel, .live, .mine]) { t in
                 sidebarButton(t)
             }
             Spacer()
@@ -206,8 +208,9 @@ struct ContentView: View {
 
     // 伸缩标签胶囊导航：未选中只有灰图标，选中撑开黑色胶囊露出图标+文字
     private var capsuleNav: some View {
-        HStack(spacing: 4) {
-            ForEach(AppTab.allCases) { t in
+        HStack(spacing: 10) {
+          HStack(spacing: 4) {
+            ForEach(AppTab.allCases.filter { $0 != .search }) { t in
                 let selected = tab == t
                 Button {
                     withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { tab = t }
@@ -226,13 +229,34 @@ struct ContentView: View {
                 }
                 .buttonStyle(.plain)
             }
+          }
+          .padding(6)
+          .background(.ultraThinMaterial)
+          .background(Theme.isLight ? Color.white.opacity(0.85) : Color.black.opacity(0.72))
+          .clipShape(Capsule())
+          .overlay(Capsule().stroke(Theme.isLight ? Color.black.opacity(0.08) : Color.white.opacity(0.28), lineWidth: 1))
+          .shadow(color: .black.opacity(0.25), radius: 16, y: 6)
+          // 搜索单独一个胶囊导航
+          Button {
+              withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { tab = .search }
+          } label: {
+              HStack(spacing: 6) {
+                  Image(systemName: "magnifyingglass").font(.system(size: 17, weight: .medium))
+                  if tab == .search { Text("搜索").font(.subheadline).bold() }
+              }
+              .foregroundColor(tab == .search ? (Theme.isLight ? .white : .black) : (Theme.isLight ? Color.black.opacity(0.78) : Color.white.opacity(0.88)))
+              .frame(width: tab == .search ? 104 : 62, height: 50)
+              .background(tab == .search ? (Theme.isLight ? Color.black : Color.white) : Color.clear)
+              .clipShape(Capsule()).contentShape(Capsule())
+          }
+          .buttonStyle(.plain)
+          .padding(6)
+          .background(.ultraThinMaterial)
+          .background(Theme.isLight ? Color.white.opacity(0.85) : Color.black.opacity(0.72))
+          .clipShape(Capsule())
+          .overlay(Capsule().stroke(Theme.isLight ? Color.black.opacity(0.08) : Color.white.opacity(0.28), lineWidth: 1))
+          .shadow(color: .black.opacity(0.25), radius: 16, y: 6)
         }
-        .padding(6)
-        .background(.ultraThinMaterial)
-        .background(Theme.isLight ? Color.white.opacity(0.85) : Color.black.opacity(0.72))
-        .clipShape(Capsule())
-        .overlay(Capsule().stroke(Theme.isLight ? Color.black.opacity(0.08) : Color.white.opacity(0.28), lineWidth: 1))
-        .shadow(color: .black.opacity(0.25), radius: 16, y: 6)
         .animation(.spring(response: 0.35, dampingFraction: 0.8), value: tab)
     }
 
@@ -245,6 +269,7 @@ struct ContentView: View {
     private func view(for t: AppTab) -> some View {
         switch t {
         case .home: HomeView()
+        case .search: SearchView()
         case .channel: ChannelView()
         case .live: LiveView()
         case .mine: MineView()
@@ -300,13 +325,12 @@ struct SourcePickerView: View {
                         Section(header: Text("\(group.name) · \(group.sources.count) 个源")) {
                             ForEach(group.sources) { src in
                                 Button {
-                                    store.selectCMS(src)
-                                    presentationMode.wrappedValue.dismiss()
+                                    store.toggleCMSSelection(src)
                                 } label: {
                                     HStack(spacing: 10) {
-                                        Image(systemName: src.id == store.currentCMS?.id
+                                        Image(systemName: store.isSelectedCMS(src)
                                               ? "checkmark.circle.fill" : "circle")
-                                            .foregroundColor(src.id == store.currentCMS?.id
+                                            .foregroundColor(store.isSelectedCMS(src)
                                                              ? Theme.accent : Theme.secondary)
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(src.name).foregroundColor(Theme.text).lineLimit(1)
@@ -321,8 +345,8 @@ struct SourcePickerView: View {
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
-                                .disabled(store.sourceLocked && src.id != store.currentCMS?.id)
-                                .opacity(store.sourceLocked && src.id != store.currentCMS?.id ? 0.45 : 1)
+                                .disabled(store.sourceLocked)
+                                .opacity(store.sourceLocked ? 0.45 : 1)
                             }
                         }
                     }
@@ -341,7 +365,7 @@ struct SourcePickerView: View {
                 .padding(.horizontal, 16).padding(.bottom, 16)
             }
             .background(GlassBackground())
-            .navigationTitle("选择源")
+            .navigationTitle("选择源（可多选，已选 \(store.selectedCMSSources.count) 个）")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -428,6 +452,45 @@ struct PosterImage: View {
     }
 }
 
+// MARK: - 多源合并工具
+
+func taggedItems(_ items: [VodItem], source: MediaSource) -> [VodItem] {
+    items.map { var c = $0; c.sourceName = source.name; c.sourceURL = source.url; return c }
+}
+/// 多源结果交错合并，按片名+年份去重
+func mergeVodItems(_ lists: [[VodItem]]) -> [VodItem] {
+    var seen = Set<String>(); var result: [VodItem] = []
+    let maxCount = lists.map { $0.count }.max() ?? 0
+    for i in 0..<maxCount {
+        for list in lists where i < list.count {
+            let item = list[i]
+            let key = item.name + "|" + item.year
+            if !item.name.isEmpty, seen.contains(key) { continue }
+            seen.insert(key); result.append(item)
+        }
+    }
+    return result
+}
+/// 在某个源的分类里找对应 tab 的分类 id（源有才拉取，没有跳过该源）
+func categoryID(in categories: [CMSCategory], forTab tab: String) -> String? {
+    let keys: [String: [String]] = [
+        "电影": ["电影"], "电视剧": ["电视剧", "国产剧", "连续剧", "剧集"],
+        "动漫": ["动漫", "动画"], "综艺": ["综艺"], "短剧": ["短剧"]]
+    if let exact = categories.first(where: { $0.name == tab }) { return exact.id }
+    for key in keys[tab] ?? [tab] {
+        let matches = categories.filter { $0.name.contains(key) }
+            .sorted { $0.name.count < $1.name.count }
+        if let first = matches.first { return first.id }
+    }
+    return nil
+}
+func sourceForItem(_ item: VodItem, fallback: MediaSource?) -> MediaSource? {
+    if !item.sourceURL.isEmpty {
+        return MediaSource(name: item.sourceName, url: item.sourceURL, type: .cms)
+    }
+    return fallback
+}
+
 // MARK: - 首页
 
 struct HomeView: View {
@@ -438,7 +501,7 @@ struct HomeView: View {
     @State private var categories: [CMSCategory] = []
     @State private var selectedCategory: String?
     @State private var recommend: [VodItem] = []
-    @State private var sections: [(category: CMSCategory, items: [VodItem])] = []
+    @State private var sections: [(title: String, items: [VodItem])] = []
     @State private var listItems: [VodItem] = []
     @State private var page = 1
     @State private var pageCount = 1
@@ -447,10 +510,7 @@ struct HomeView: View {
     @State private var loading = false
     @State private var errorText: String?
     @State private var bannerIndex = 0
-    @StateObject private var voice = VoiceSearcher()
-    @State private var searchHistory: [String] = SearchMemory.history
-    @State private var showSearchPanel = false
-    @State private var hotSearch: [String] = []
+    @State private var sourceCategories: [String: [CMSCategory]] = [:]
     @State private var homeGeneration = 0
     @State private var showSourcePicker = false
 
@@ -472,13 +532,6 @@ struct HomeView: View {
                         topBar
                         content
                     }
-                    .overlay(alignment: .topTrailing) {
-                        if showSearchPanel {
-                            searchPanel
-                                .padding(.top, 64).padding(.trailing, 16)
-                                .zIndex(20)
-                        }
-                    }
                 }
             }
             .background(GlassBackground())
@@ -496,11 +549,11 @@ struct HomeView: View {
                 startSearch()
             } else if recommend.isEmpty && !loading { await reloadHome() }
         }
-        .onChange(of: store.selectedCMSID) { _ in
-            // 换源：清旧源内容，强制重新拉取（不被 loading 守卫吞掉）
+        .onChange(of: store.selectedCMSIDs) { _ in
+            // 多源选取变化：清旧内容，强制重新拉取（不被 loading 守卫吞掉）
             selectedCategory = nil; keyword = ""; searching = false
             categories = []; recommend = []; sections = []; listItems = []; errorText = nil
-            if let source = source { loadHomeCache(for: source) }
+            loadHomeCache()
             Task { await reloadHome(force: true) }
         }
         .onChange(of: scenePhase) { phase in
@@ -511,58 +564,30 @@ struct HomeView: View {
         }
     }
 
-    // 顶部：分类横排 + 搜索框 + 选源
+    // 顶部：固定分类（推荐/电影/电视剧/动漫/综艺/短剧）+ 多源选择；搜索在单独导航
+    private let homeTabs = ["推荐", "电影", "电视剧", "动漫", "综艺", "短剧"]
     private var topBar: some View {
         HStack(spacing: 14) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 22) {
-                    topTab(name: "推荐", id: nil)
-                    ForEach(categories) { c in topTab(name: c.name, id: c.id) }
+                    ForEach(homeTabs, id: \.self) { name in
+                        topTab(name: name, id: name == "推荐" ? nil : name)
+                    }
                 }
                 .padding(.horizontal, 4)
             }
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").foregroundColor(Theme.secondary).font(.subheadline)
-                Button {
-                    voice.toggle { text in
-                        if !text.isEmpty { keyword = text; startSearch() }
-                    }
-                } label: {
-                    Image(systemName: voice.listening ? "mic.fill" : "mic")
-                        .foregroundColor(voice.listening ? .red : Theme.secondary)
-                }
-                .buttonStyle(.plain)
-                TextField("聚合搜索：片名、演员或拼音", text: $keyword, onEditingChanged: { editing in
-                    if editing { showSearchPanel = true; Task { await loadHotSearch() } }
-                })
-                    .autocapitalization(.none)
-                    .disableAutocorrection(true)
-                    .foregroundColor(Theme.text)
-                    .onSubmit { showSearchPanel = false; startSearch() }
-                if searching {
-                    Button {
-                        keyword = ""; searching = false
-                    } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundColor(Theme.secondary)
-                    }
-                }
-            }
-            .padding(.horizontal, 12).padding(.vertical, 8)
-            .background(.ultraThinMaterial)
-            .clipShape(Capsule())
-            .frame(width: sizeClass == .regular ? 300 : 170)
+            Spacer()
             Button { showSourcePicker = true } label: {
                 HStack(spacing: 5) {
                     if loading { ProgressView().scaleEffect(0.8) }
                     Image(systemName: store.sourceLocked ? "lock.fill" : "server.rack")
                         .foregroundColor(store.sourceLocked ? Theme.accent : Theme.secondary)
-                    if sizeClass == .regular, let current = source {
-                        Text(current.name).font(.subheadline)
-                            .foregroundColor(Theme.text).lineLimit(1)
-                            .frame(maxWidth: 150, alignment: .leading)
-                        Image(systemName: "chevron.down")
-                            .font(.caption2).foregroundColor(Theme.secondary)
-                    }
+                    Text(store.selectedCMSSources.count > 1
+                         ? "\(store.selectedCMSSources.count) 个源"
+                         : (source?.name ?? "选源"))
+                        .font(.subheadline).foregroundColor(Theme.text).lineLimit(1)
+                        .frame(maxWidth: 150, alignment: .leading)
+                    Image(systemName: "chevron.down").font(.caption2).foregroundColor(Theme.secondary)
                 }
                 .padding(.horizontal, 12).padding(.vertical, 9)
                 .background(.ultraThinMaterial).clipShape(Capsule())
@@ -574,53 +599,6 @@ struct HomeView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .background(.ultraThinMaterial)
-    }
-
-    // 搜索面板：只留最近搜索，整齐等宽网格，高度自适应不占半屏
-    private var searchPanel: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("最近搜索").font(.headline).foregroundColor(Theme.text)
-                Spacer()
-                Button("清空") { SearchMemory.clear(); searchHistory = [] }
-                    .font(.caption).foregroundColor(Theme.secondary)
-                Button { showSearchPanel = false } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundColor(Theme.secondary)
-                }.buttonStyle(.plain)
-            }
-            if searchHistory.isEmpty {
-                Text("暂无最近搜索").font(.caption).foregroundColor(Theme.secondary)
-            } else {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4),
-                          alignment: .leading, spacing: 8) {
-                    ForEach(searchHistory.prefix(8), id: \.self) { word in
-                        Button { keyword = word; showSearchPanel = false; startSearch() } label: {
-                            Text(word).font(.caption).foregroundColor(Theme.text)
-                                .lineLimit(1).truncationMode(.tail)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 8)
-                                .background(.thinMaterial).cornerRadius(16)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-        }
-        .padding(16)
-        .frame(width: sizeClass == .regular ? 420 : 320)
-        .background(.ultraThinMaterial)
-        .background(Theme.isLight ? Color.white.opacity(0.92) : Color.black.opacity(0.88))
-        .cornerRadius(16)
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.12), lineWidth: 1))
-        .shadow(color: .black.opacity(0.45), radius: 18, y: 6)
-    }
-
-    private func loadHotSearch() async {
-        if hotSearch.isEmpty {
-            let items = await DoubanService.hot(type: "tv")
-            if !items.isEmpty { hotSearch = items.map { $0.title } }
-        }
     }
 
     private func topTab(name: String, id: String?) -> some View {
@@ -687,12 +665,12 @@ struct HomeView: View {
                     if sizeClass == .regular {
                         HStack(alignment: .top, spacing: 16) {
                             banner.frame(maxWidth: .infinity)
-                            if !rankItems.isEmpty && !showSearchPanel { rankCard.frame(width: 320) }
+                            if !rankItems.isEmpty { rankCard.frame(width: 320) }
                         }
                         .frame(height: 340)
                     } else {
                         banner
-                        if !rankItems.isEmpty && !showSearchPanel { rankCard }
+                        if !rankItems.isEmpty { rankCard }
                     }
                 }
                 if !history.records.isEmpty {
@@ -701,9 +679,9 @@ struct HomeView: View {
                 DoubanHotView { title in
                     keyword = title; startSearch()
                 }
-                ForEach(sections, id: \.category.id) { section in
-                    posterRow(title: section.category.name, items: section.items,
-                              moreCategory: section.category)
+                ForEach(sections, id: \.title) { section in
+                    posterRow(title: section.title, items: section.items,
+                              moreCategory: CMSCategory(id: section.title, name: section.title))
                 }
                 if sections.isEmpty && !recommend.isEmpty {
                     posterRow(title: "主页推荐", items: recommend, moreCategory: nil)
@@ -711,7 +689,7 @@ struct HomeView: View {
             }
             .padding(.horizontal, 16)
             .padding(.top, 14)
-            .padding(.bottom, showSearchPanel ? 460 : 110) // 键盘/胶囊导航避让
+            .padding(.bottom, 110) // 胶囊导航避让
         }
     }
 
@@ -719,7 +697,7 @@ struct HomeView: View {
         ZStack(alignment: .bottom) {
             TabView(selection: $bannerIndex) {
                 ForEach(Array(bannerItems.enumerated()), id: \.element.id) { index, item in
-                    NavigationLink(destination: DetailView(item: item, source: source)) {
+                    NavigationLink(destination: DetailView(item: item, source: sourceForItem(item, fallback: source))) {
                         ZStack(alignment: .bottomLeading) {
                             PosterImage(urlString: item.pic)
                                 .frame(maxWidth: .infinity)
@@ -777,15 +755,13 @@ struct HomeView: View {
             HStack {
                 Text("热播榜").font(.headline).foregroundColor(Theme.text)
                 Spacer()
-                if let first = categories.first {
-                    Button("更多 ›") {
-                        selectedCategory = first.id
-                        Task { await reloadList() }
-                    }.font(.subheadline).foregroundColor(Theme.secondary)
-                }
+                Button("更多 ›") {
+                    selectedCategory = "电影"
+                    Task { await reloadList() }
+                }.font(.subheadline).foregroundColor(Theme.secondary)
             }
             ForEach(Array(rankItems.enumerated()), id: \.element.id) { index, item in
-                NavigationLink(destination: DetailView(item: item, source: source)) {
+                NavigationLink(destination: DetailView(item: item, source: sourceForItem(item, fallback: source))) {
                     HStack(spacing: 10) {
                         Text("\(index + 1)")
                             .font(.headline)
@@ -830,7 +806,7 @@ struct HomeView: View {
                                 VStack(alignment: .leading, spacing: 6) {
                                     ZStack {
                                         PosterImage(urlString: record.pic)
-                                            .frame(width: 190, height: 107).clipped().cornerRadius(12)
+                                            .frame(width: 150, height: 84).clipped().cornerRadius(12)
                                         Image(systemName: "play.circle.fill")
                                             .font(.system(size: 38)).foregroundColor(.white.opacity(0.92))
                                         if record.duration > 0 {
@@ -846,7 +822,7 @@ struct HomeView: View {
                                                 }
                                                 .frame(height: 3)
                                             }
-                                            .frame(width: 190, height: 107)
+                                            .frame(width: 150, height: 84)
                                             .cornerRadius(12)
                                         }
                                     }
@@ -854,7 +830,7 @@ struct HomeView: View {
                                     Text(continueSubtitle(record))
                                         .font(.caption).foregroundColor(Theme.secondary).lineLimit(1)
                                 }
-                                .frame(width: 190, alignment: .leading)
+                                .frame(width: 150, alignment: .leading)
                             }
                             .buttonStyle(.plain)
                             Button {
@@ -897,13 +873,13 @@ struct HomeView: View {
 
     private func posterRow(title: String, items: [VodItem], moreCategory: CMSCategory?) -> some View {
         // 海报墙：平板 8 列正常海报尺寸、手机 3 列，标题在海报下方不重叠
-        let columns = sizeClass == .regular ? 8 : 3
+        let columns = sizeClass == .regular ? 10 : 4
         return VStack(alignment: .leading, spacing: 12) {
             sectionHeader(title: title, moreCategory: moreCategory)
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: columns),
                       alignment: .leading, spacing: 18) {
                 ForEach(items.prefix(columns * 3)) { item in
-                    NavigationLink(destination: DetailView(item: item, source: source)) {
+                    NavigationLink(destination: DetailView(item: item, source: sourceForItem(item, fallback: source))) {
                         VodCell(item: item)
                     }
                     .buttonStyle(.plain)
@@ -917,7 +893,7 @@ struct HomeView: View {
         ScrollView {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: Theme.gridMin), spacing: 14)], spacing: 18) {
                 ForEach(listItems) { item in
-                    NavigationLink(destination: DetailView(item: item, source: source)) {
+                    NavigationLink(destination: DetailView(item: item, source: sourceForItem(item, fallback: source))) {
                         VodCell(item: item)
                     }.buttonStyle(.plain)
                     .onAppear {
@@ -952,125 +928,139 @@ struct HomeView: View {
 
     private func startSearch() {
         guard !keyword.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-        SearchMemory.add(keyword)
-        searchHistory = SearchMemory.history
         searching = true
         Task { await reloadList() }
     }
 
     private struct HomeCache: Codable {
-        var categories: [CMSCategory]
         var recommend: [VodItem]
     }
-
-    private func loadHomeCache(for source: MediaSource) {
-        let key = "cattv.homeCache." + source.url
-        guard let data = UserDefaults.standard.data(forKey: key),
+    private var cacheKey: String {
+        "cattv.homeCache.multi." + store.selectedCMSSources.map { $0.url }.joined(separator: "|")
+    }
+    private func loadHomeCache() {
+        guard let data = UserDefaults.standard.data(forKey: cacheKey),
               let cache = try? JSONDecoder().decode(HomeCache.self, from: data),
               !cache.recommend.isEmpty else { return }
-        categories = cache.categories
         recommend = cache.recommend
     }
-
-    private func saveHomeCache(for source: MediaSource) {
-        let cache = HomeCache(categories: categories, recommend: recommend)
+    private func saveHomeCache() {
+        let cache = HomeCache(recommend: recommend)
         if let data = try? JSONEncoder().encode(cache) {
-            UserDefaults.standard.set(data, forKey: "cattv.homeCache." + source.url)
+            UserDefaults.standard.set(data, forKey: cacheKey)
+        }
+    }
+
+    /// 多源并行拉取一页并合并；tab 为 nil 拉推荐，否则各源找对应分类（源没有该分类就跳过）
+    private func fetchMerged(page: Int, tab: String?) async -> (items: [VodItem], pageCount: Int, anySuccess: Bool) {
+        let sources = store.selectedCMSSources
+        return await withTaskGroup(of: (Int, [VodItem], Int, Bool).self) { group in
+            for (index, src) in sources.enumerated() {
+                let knownCats = sourceCategories[src.url]
+                group.addTask {
+                    do {
+                        var catID: String? = nil
+                        if let tab = tab {
+                            if let knownCats = knownCats {
+                                catID = categoryID(in: knownCats, forTab: tab)
+                                if catID == nil { return (index, [], 1, true) }
+                            }
+                        }
+                        let result = try await CMSService.fetch(base: src.url, page: page,
+                                                                categoryID: catID, keyword: nil)
+                        if let tab = tab, knownCats == nil {
+                            // 首次拉取先拿到分类，再按分类拉一次
+                            guard let cid = categoryID(in: result.categories, forTab: tab) else {
+                                return (index, [], 1, true)
+                            }
+                            let retry = try await CMSService.fetch(base: src.url, page: page,
+                                                                   categoryID: cid, keyword: nil)
+                            return (index, taggedItems(retry.items, source: src), retry.pageCount, true)
+                        }
+                        return (index, taggedItems(result.items, source: src), result.pageCount, true)
+                    } catch {
+                        return (index, [], 1, false)
+                    }
+                }
+            }
+            var lists: [(Int, [VodItem])] = []
+            var maxPage = 1; var anySuccess = false
+            for await (index, items, pc, ok) in group {
+                lists.append((index, items)); maxPage = max(maxPage, pc)
+                if ok { anySuccess = true }
+            }
+            let ordered = lists.sorted { $0.0 < $1.0 }.map { $0.1 }
+            return (mergeVodItems(ordered), maxPage, anySuccess)
         }
     }
 
     private func reloadHome(force: Bool = false) async {
-        guard let source = source, force || !loading else { return }
+        guard !store.selectedCMSSources.isEmpty, force || !loading else { return }
         homeGeneration += 1
         let generation = homeGeneration
-        let sourceURL = source.url
-        // 先显示上次成功内容，再后台刷新，不整页空白
-        if recommend.isEmpty { loadHomeCache(for: source) }
+        if recommend.isEmpty { loadHomeCache() }
         loading = true; bannerIndex = 0
-        for attempt in 0...1 {
-            do {
-                let result = try await CMSService.fetch(base: source.url, page: 1,
-                                                        categoryID: nil, keyword: nil)
-                guard generation == homeGeneration, self.source?.url == sourceURL else { return }
-                categories = result.categories
-                recommend = result.items
-                errorText = nil
-                saveHomeCache(for: source)
-                // 分类行并行加载，先到先显示
-                let cats = Array(categories.prefix(5))
-                let base = source.url
-                sections = []
-                await withTaskGroup(of: (Int, CMSCategory, [VodItem])?.self) { group in
-                    for (index, category) in cats.enumerated() {
-                        group.addTask {
-                            guard let page = try? await CMSService.fetch(
-                                base: base, page: 1, categoryID: category.id, keyword: nil),
-                                  !page.items.isEmpty else { return nil }
-                            return (index, category, page.items)
-                        }
-                    }
-                    var loaded: [(Int, CMSCategory, [VodItem])] = []
-                    for await item in group {
-                        if let item = item {
-                            loaded.append(item)
-                            sections = loaded.sorted { $0.0 < $1.0 }
-                                .map { (category: $0.1, items: $0.2) }
-                        }
-                    }
+        // 先并行拉各源分类+推荐
+        let sources = store.selectedCMSSources
+        await withTaskGroup(of: (String, [CMSCategory]).self) { group in
+            for src in sources {
+                group.addTask {
+                    let result = try? await CMSService.fetch(base: src.url, page: 1,
+                                                             categoryID: nil, keyword: nil)
+                    return (src.url, result?.categories ?? [])
                 }
-                break
-            } catch {
-                if attempt == 0 {
-                    try? await Task.sleep(nanoseconds: 600_000_000)
-                    continue
-                }
-                if generation == homeGeneration {
-                    errorText = "源「\(source.name)」加载失败：\(error.localizedDescription)"
-                }
+            }
+            for await (url, cats) in group where !cats.isEmpty {
+                sourceCategories[url] = cats
+            }
+        }
+        guard generation == homeGeneration else { return }
+        let merged = await fetchMerged(page: 1, tab: nil)
+        guard generation == homeGeneration else { return }
+        if merged.anySuccess && !merged.items.isEmpty {
+            recommend = merged.items
+            errorText = nil
+            saveHomeCache()
+        } else if recommend.isEmpty {
+            errorText = "选取的源加载失败，检查源或换源重试"
+        }
+        // 固定分类行：电影/电视剧/动漫/综艺/短剧，多源合并
+        sections = []
+        for tab in ["电影", "电视剧", "动漫", "综艺", "短剧"] {
+            let result = await fetchMerged(page: 1, tab: tab)
+            guard generation == homeGeneration else { return }
+            if !result.items.isEmpty {
+                sections.append((title: tab, items: result.items))
             }
         }
         if generation == homeGeneration { loading = false }
     }
 
     private func reloadList() async {
-        guard let source = source else { return }
         loading = true; page = 1
         if searching {
-            // 聚合搜索：所有启用点播源并行搜索
-            listItems = await AggregateSearch.search(keyword: keyword, sources: store.cmsSources)
+            listItems = await AggregateSearch.search(keyword: keyword, sources: store.selectedCMSSources)
             pageCount = 1
             loading = false
             return
         }
-        do {
-            let result = try await CMSService.fetch(
-                base: source.url, page: 1,
-                categoryID: selectedCategory,
-                keyword: nil)
-            if categories.isEmpty { categories = result.categories }
-            listItems = result.items
-            pageCount = result.pageCount
-        } catch {
-            listItems = []
-            errorText = "加载失败：\(error.localizedDescription)"
+        let result = await fetchMerged(page: 1, tab: selectedCategory)
+        listItems = result.items
+        pageCount = result.pageCount
+        if listItems.isEmpty && !result.anySuccess {
+            errorText = "加载失败，检查源或换源重试"
         }
         loading = false
     }
 
     private func loadMore() async {
-        guard let source = source, page < pageCount, !loading else { return }
+        guard page < pageCount, !loading, !searching else { return }
         loading = true
-        do {
-            let result = try await CMSService.fetch(
-                base: source.url, page: page + 1,
-                categoryID: searching ? nil : selectedCategory,
-                keyword: searching ? keyword : nil)
-            page += 1
-            listItems.append(contentsOf: result.items)
-            pageCount = result.pageCount
-        } catch {
-            errorText = "加载失败：\(error.localizedDescription)"
-        }
+        let result = await fetchMerged(page: page + 1, tab: selectedCategory)
+        page += 1
+        pageCount = result.pageCount
+        let existing = Set(listItems.map { $0.name + "|" + $0.year })
+        listItems.append(contentsOf: result.items.filter { !existing.contains($0.name + "|" + $0.year) })
         loading = false
     }
 }
@@ -1117,13 +1107,95 @@ struct VodCell: View {
     }
 }
 
+
+// MARK: - 搜索（单独导航页，无最近搜索）
+
+struct SearchView: View {
+    @EnvironmentObject var store: SourceStore
+    @State private var keyword = ""
+    @State private var results: [VodItem] = []
+    @State private var loading = false
+    @State private var searched = false
+    @StateObject private var voice = VoiceSearcher()
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        NavigationView {
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").foregroundColor(Theme.secondary)
+                    TextField("聚合搜索：片名、演员或拼音", text: $keyword)
+                        .autocapitalization(.none).disableAutocorrection(true)
+                        .foregroundColor(Theme.text)
+                        .focused($focused)
+                        .onSubmit { startSearch() }
+                    Button {
+                        voice.toggle { text in
+                            if !text.isEmpty { keyword = text; startSearch() }
+                        }
+                    } label: {
+                        Image(systemName: voice.listening ? "mic.fill" : "mic")
+                            .foregroundColor(voice.listening ? .red : Theme.secondary)
+                    }.buttonStyle(.plain)
+                    if !keyword.isEmpty {
+                        Button { keyword = ""; results = []; searched = false } label: {
+                            Image(systemName: "xmark.circle.fill").foregroundColor(Theme.secondary)
+                        }.buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 14).padding(.vertical, 11)
+                .background(.ultraThinMaterial).clipShape(Capsule())
+                .padding(16)
+                if loading {
+                    Spacer(); ProgressView("搜索中…").foregroundColor(Theme.secondary); Spacer()
+                } else if results.isEmpty {
+                    Spacer()
+                    Text(searched ? "没有找到内容" : "在选取的 \(store.selectedCMSSources.count) 个源里聚合搜索")
+                        .foregroundColor(Theme.secondary)
+                    Spacer()
+                } else {
+                    ScrollView {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: Theme.gridMin), spacing: 14)], spacing: 18) {
+                            ForEach(results) { item in
+                                NavigationLink(destination: DetailView(
+                                    item: item,
+                                    source: sourceForItem(item, fallback: store.currentCMS))) {
+                                    VodCell(item: item)
+                                }.buttonStyle(.plain)
+                            }
+                        }
+                        .padding(16).padding(.bottom, 110)
+                    }
+                }
+            }
+            .background(GlassBackground())
+            .navigationTitle("搜索")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+        .navigationViewStyle(.stack)
+        .onAppear { focused = true }
+    }
+
+    private func startSearch() {
+        let word = keyword.trimmingCharacters(in: .whitespaces)
+        guard !word.isEmpty else { return }
+        loading = true; searched = true
+        Task {
+            results = await AggregateSearch.search(keyword: word, sources: store.selectedCMSSources)
+            loading = false
+        }
+    }
+}
+
 // MARK: - 频道（分类总览）
 
 struct ChannelView: View {
     @EnvironmentObject var store: SourceStore
-    @State private var categories: [CMSCategory] = []
+    @State private var categories: [String] = []
+    @State private var sourceCategories: [String: [CMSCategory]] = [:]
     @State private var items: [VodItem] = []
     @State private var tab = "推荐"
+    @State private var showSourcePicker = false
     @State private var typeFilter = "全部"
     @State private var areaFilter = "全部"
     @State private var yearFilter = "全部"
@@ -1134,17 +1206,7 @@ struct ChannelView: View {
     @State private var showFilters = true
 
     private var source: MediaSource? { store.currentCMS }
-    private let tabs = ["推荐", "剧集", "电影", "综艺", "动漫", "纪录片"]
-    private var tabCategory: CMSCategory? {
-        if tab == "推荐" { return nil }
-        let keys: [String: [String]] = ["剧集": ["电视剧", "剧集", "国产剧"],
-            "电影": ["电影"], "综艺": ["综艺"], "动漫": ["动漫", "动画"],
-            "纪录片": ["纪录"]]
-        for key in keys[tab] ?? [tab] {
-            if let c = categories.first(where: { $0.name.contains(key) }) { return c }
-        }
-        return nil
-    }
+    private var tabs: [String] { ["推荐"] + categories }
     private var shown: [VodItem] {
         var list = items.filter {
             (typeFilter == "全部" || $0.typeName.contains(typeFilter)) &&
@@ -1178,8 +1240,11 @@ struct ChannelView: View {
             .navigationBarHidden(true)
         }
         .navigationViewStyle(.stack)
+        .sheet(isPresented: $showSourcePicker) {
+            SourcePickerView().environmentObject(store)
+        }
         .task { if items.isEmpty { await reload() } }
-        .onChange(of: store.selectedCMSID) { _ in Task { await reload() } }
+        .onChange(of: store.selectedCMSIDs) { _ in categories = []; sourceCategories = []; tab = "推荐"; Task { await reload() } }
     }
 
     private var topTabs: some View {
@@ -1203,17 +1268,12 @@ struct ChannelView: View {
                     }
                 }.padding(.horizontal, 4)
             }
-            if store.cmsSources.count > 1 {
-                Menu {
-                    ForEach(store.cmsSources) { src in
-                        Button(src.name) { store.selectCMS(src) }
-                            .disabled(store.sourceLocked && src.id != source?.id)
-                    }
-                } label: {
-                    Label(source?.name ?? "选源", systemImage: "server.rack")
-                        .font(.caption).foregroundColor(Theme.secondary).lineLimit(1)
-                }
+            Button { showSourcePicker = true } label: {
+                Label(store.selectedCMSSources.count > 1 ? "\(store.selectedCMSSources.count) 个源" : (source?.name ?? "选源"),
+                      systemImage: "server.rack")
+                    .font(.caption).foregroundColor(Theme.secondary).lineLimit(1)
             }
+            .buttonStyle(.plain)
         }
         .padding(.horizontal, 16).padding(.vertical, 8)
         .background(.ultraThinMaterial)
@@ -1272,7 +1332,7 @@ struct ChannelView: View {
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: Theme.gridMin), spacing: 14)], spacing: 18) {
                 ForEach(shown) { item in
-                    NavigationLink(destination: DetailView(item: item, source: source)) {
+                    NavigationLink(destination: DetailView(item: item, source: sourceForItem(item, fallback: source))) {
                         VodCell(item: item)
                     }.buttonStyle(.plain)
                     .onAppear {
@@ -1291,34 +1351,77 @@ struct ChannelView: View {
         }
     }
 
-    private func reload() async {
-        guard let source = source, !loading else { return }
-        loading = true; page = 1
-        if let result = try? await CMSService.fetch(base: source.url, page: 1,
-                                                    categoryID: tabCategory?.id, keyword: nil) {
-            if categories.isEmpty { categories = result.categories }
-            // 分类还没加载时先用推荐数据，拿到分类后再按 tab 拉一次
-            if tab != "推荐", tabCategory == nil, !result.categories.isEmpty {
-                categories = result.categories
-                if let retry = try? await CMSService.fetch(base: source.url, page: 1,
-                                                           categoryID: tabCategory?.id, keyword: nil) {
-                    items = retry.items; pageCount = retry.pageCount
-                    loading = false; return
+    /// 频道分类从选取的源拉取：各源分类取并集，源有才显示；内容多源并行合并
+    private func fetchChannel(page: Int) async -> (items: [VodItem], pageCount: Int) {
+        let sources = store.selectedCMSSources
+        let currentTab = tab
+        let known = sourceCategories
+        return await withTaskGroup(of: (Int, [VodItem], Int).self) { group in
+            for (index, src) in sources.enumerated() {
+                group.addTask {
+                    do {
+                        if currentTab == "推荐" {
+                            let r = try await CMSService.fetch(base: src.url, page: page,
+                                                               categoryID: nil, keyword: nil)
+                            return (index, taggedItems(r.items, source: src), r.pageCount)
+                        }
+                        var catID = known[src.url]?.first { $0.name == currentTab }?.id
+                        if catID == nil, known[src.url] == nil {
+                            let first = try await CMSService.fetch(base: src.url, page: 1,
+                                                                   categoryID: nil, keyword: nil)
+                            catID = first.categories.first { $0.name == currentTab }?.id
+                        }
+                        guard let cid = catID else { return (index, [], 1) }
+                        let r = try await CMSService.fetch(base: src.url, page: page,
+                                                           categoryID: cid, keyword: nil)
+                        return (index, taggedItems(r.items, source: src), r.pageCount)
+                    } catch {
+                        return (index, [], 1)
+                    }
                 }
             }
-            items = result.items; pageCount = result.pageCount
+            var lists: [(Int, [VodItem])] = []; var maxPage = 1
+            for await (index, items, pc) in group {
+                lists.append((index, items)); maxPage = max(maxPage, pc)
+            }
+            return (mergeVodItems(lists.sorted { $0.0 < $1.0 }.map { $0.1 }), maxPage)
         }
+    }
+
+    private func reload() async {
+        guard !store.selectedCMSSources.isEmpty, !loading else { return }
+        loading = true; page = 1
+        // 先拉各源分类并集
+        if categories.isEmpty {
+            let sources = store.selectedCMSSources
+            await withTaskGroup(of: (String, [CMSCategory]).self) { group in
+                for src in sources {
+                    group.addTask {
+                        let r = try? await CMSService.fetch(base: src.url, page: 1,
+                                                            categoryID: nil, keyword: nil)
+                        return (src.url, r?.categories ?? [])
+                    }
+                }
+                var union: [String] = []
+                for await (url, cats) in group {
+                    if !cats.isEmpty { sourceCategories[url] = cats }
+                    for c in cats where !union.contains(c.name) { union.append(c.name) }
+                }
+                categories = union
+            }
+        }
+        let result = await fetchChannel(page: 1)
+        items = result.items; pageCount = result.pageCount
         loading = false
     }
 
     private func loadMore() async {
-        guard let source = source, page < pageCount, !loading else { return }
+        guard page < pageCount, !loading else { return }
         loading = true
-        if let result = try? await CMSService.fetch(base: source.url, page: page + 1,
-                                                    categoryID: tabCategory?.id, keyword: nil) {
-            page += 1; pageCount = result.pageCount
-            items.append(contentsOf: result.items)
-        }
+        let result = await fetchChannel(page: page + 1)
+        page += 1; pageCount = result.pageCount
+        let existing = Set(items.map { $0.name + "|" + $0.year })
+        items.append(contentsOf: result.items.filter { !existing.contains($0.name + "|" + $0.year) })
         loading = false
     }
 }
@@ -1335,7 +1438,7 @@ struct CategoryListView: View {
         ScrollView {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: Theme.gridMin), spacing: 14)], spacing: 18) {
                 ForEach(items) { item in
-                    NavigationLink(destination: DetailView(item: item, source: source)) {
+                    NavigationLink(destination: DetailView(item: item, source: sourceForItem(item, fallback: source))) {
                         VodCell(item: item)
                     }.buttonStyle(.plain)
                     .onAppear {
@@ -1431,7 +1534,7 @@ struct MineView: View {
                             fallbackSource: fav.sourceURL.isEmpty ? nil : MediaSource(name: fav.sourceName, url: fav.sourceURL, type: .cms))) {
                             VStack(alignment: .leading, spacing: 5) {
                                 PosterImage(urlString: fav.pic)
-                                    .frame(height: 175).frame(maxWidth: .infinity)
+                                    .frame(height: 130).frame(maxWidth: .infinity)
                                     .clipped().cornerRadius(Theme.posterRadius)
                                 Text(fav.name).font(.subheadline).lineLimit(1).foregroundColor(Theme.text)
                                 Text([fav.year, fav.sourceName].filter { !$0.isEmpty }.joined(separator: " · "))
@@ -1893,7 +1996,7 @@ struct SettingsView: View {
     @EnvironmentObject var appearance: AppearanceStore
     @AppStorage("cattv.appearance.accent") private var accentName = "green"
     @AppStorage("cattv.appearance.mode") private var appearanceMode = "dark"
-    @AppStorage("cattv.appearance.gridMin") private var gridMin = 118.0
+    @AppStorage("cattv.appearance.gridMin") private var gridMin = 88.0
     @AppStorage("cattv.danmaku.defaultOn") private var danmakuDefaultOn = true
     @AppStorage("cattv.playback.autoNext") private var autoNext = true
     @AppStorage("cattv.splash.text") private var splashText = "CatTV"
@@ -2107,9 +2210,9 @@ struct SettingsView: View {
                         Picker("", selection: Binding(
                             get: { gridMin },
                             set: { gridMin = $0; appearance.bump() })) {
-                            Text("紧凑").tag(100.0)
-                            Text("标准").tag(118.0)
-                            Text("大图").tag(142.0)
+                            Text("紧凑").tag(76.0)
+                            Text("标准").tag(88.0)
+                            Text("大图").tag(104.0)
                         }
                         .pickerStyle(.segmented)
                         .frame(maxWidth: 300)
@@ -2117,7 +2220,7 @@ struct SettingsView: View {
                     Divider().background(Theme.text.opacity(0.1))
                     Text("应用图标").foregroundColor(Theme.text)
                     HStack(spacing: 10) {
-                        ForEach(Array([("奶牛", nil as String?), ("奶牛特写", "AppIconCow"), ("奶牛全景", "AppIconGreen"), ("奶牛粉框", "AppIconPink")].enumerated()), id: \.offset) { _, item in
+                        ForEach(Array([("蓝猫", nil as String?), ("青蛙", "AppIconFrog"), ("蓝马", "AppIconHorse"), ("橘猫", "AppIconOrange"), ("羊驼", "AppIconAlpaca"), ("奶牛", "AppIconCow")].enumerated()), id: \.offset) { _, item in
                             Button(item.0) {
                                 if UIApplication.shared.supportsAlternateIcons {
                                     UIApplication.shared.setAlternateIconName(item.1) { _ in }
@@ -2160,7 +2263,7 @@ struct SettingsView: View {
                             Text("开发者：FeiXiaofei").font(.caption).foregroundColor(Theme.secondary)
                         }
                         Spacer()
-                        Text("1.7.0").foregroundColor(Theme.secondary)
+                        Text("1.9.0").foregroundColor(Theme.secondary)
                     }
                     Link(destination: URL(string: "https://github.com/Xiaofeiya520")!) {
                         HStack(spacing: 8) {

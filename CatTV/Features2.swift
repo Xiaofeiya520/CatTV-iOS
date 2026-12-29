@@ -239,14 +239,14 @@ struct DoubanHotView: View {
                                 fallbackSource: nil)) {
                                 VStack(alignment: .leading, spacing: 5) {
                                     PosterImage(urlString: item.cover)
-                                        .frame(width: 104, height: 148)
+                                        .frame(width: 84, height: 120)
                                         .cornerRadius(Theme.posterRadius).clipped()
                                     Text(item.title).font(.caption).foregroundColor(Theme.text).lineLimit(1)
                                     if !item.rate.isEmpty {
                                         Text("豆瓣 \(item.rate)").font(.caption2).foregroundColor(Theme.score)
                                     }
                                 }
-                                .frame(width: 104)
+                                .frame(width: 84)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
