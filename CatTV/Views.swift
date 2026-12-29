@@ -357,7 +357,7 @@ struct HomeView: View {
         .padding(.vertical, 10)
         .background(.ultraThinMaterial)
         .overlay(alignment: .topTrailing) {
-            if showSearchPanel { searchPanel.padding(.top, 58).padding(.trailing, 16) }
+            if showSearchPanel { searchPanel.padding(.top, 58).padding(.trailing, 16).zIndex(10) }
         }
     }
 
@@ -407,9 +407,10 @@ struct HomeView: View {
         }
         .padding(18)
         .frame(width: sizeClass == .regular ? 430 : 320)
-        .background(.ultraThinMaterial)
+        .background(Theme.card) // 不透明，避免与下方热播榜文字叠在一起
         .cornerRadius(16)
-        .shadow(color: .black.opacity(0.35), radius: 18, y: 6)
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.12), lineWidth: 1))
+        .shadow(color: .black.opacity(0.45), radius: 18, y: 6)
     }
 
     private func loadHotSearch() async {
@@ -467,11 +468,11 @@ struct HomeView: View {
                     if sizeClass == .regular {
                         HStack(alignment: .top, spacing: 16) {
                             banner.frame(maxWidth: .infinity)
-                            if !rankItems.isEmpty { rankCard.frame(width: 320) }
+                            if !rankItems.isEmpty && !showSearchPanel { rankCard.frame(width: 320) }
                         }
                     } else {
                         banner
-                        if !rankItems.isEmpty { rankCard }
+                        if !rankItems.isEmpty && !showSearchPanel { rankCard }
                     }
                 }
                 if !history.records.isEmpty {
@@ -489,7 +490,7 @@ struct HomeView: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, 24)
+            .padding(.bottom, showSearchPanel ? 460 : 24) // 键盘弹出时可滚动避让
         }
     }
 
@@ -540,6 +541,8 @@ struct HomeView: View {
             }
             .padding(.bottom, 10)
         }
+        .frame(height: sizeClass == .regular ? 340 : 215)
+        .fixedSize(horizontal: false, vertical: true) // 键盘弹出时不被压缩
         .cornerRadius(16)
         .onReceive(Timer.publish(every: 5, on: .main, in: .common).autoconnect()) { _ in
             guard bannerItems.count > 1 else { return }
@@ -1496,6 +1499,7 @@ struct SettingsView: View {
             }
             .background(Theme.bg.ignoresSafeArea())
             .navigationTitle("设置")
+            .navigationBarTitleDisplayMode(.inline) // 避免大标题压住搜索框
             .sheet(isPresented: $showingAdd) {
                 AddSourceView(initialType: addType)
             }
@@ -1512,7 +1516,10 @@ struct SettingsView: View {
     }
 
     private var sideNav: some View {
+        ScrollView(showsIndicators: false) {
         VStack(alignment: .leading, spacing: 4) {
+            Text("设置").font(.largeTitle).bold().foregroundColor(Theme.text)
+                .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 6)
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundColor(Theme.secondary).font(.caption)
                 TextField("搜索设置项（如 源 / 主题 / 弹幕）", text: $settingsKeyword)
@@ -1544,9 +1551,11 @@ struct SettingsView: View {
                 .buttonStyle(.plain)
                 .padding(.horizontal, 8)
             }
-            Spacer()
+            Spacer(minLength: 24)
         }
         .padding(.vertical, 8)
+        .padding(.bottom, 360) // 键盘弹出时可滚动避让
+        }
         .background(.ultraThinMaterial)
     }
 
@@ -1609,6 +1618,7 @@ struct SettingsView: View {
                 }
             }
             .padding(16)
+            .padding(.bottom, 360) // 键盘弹出时可滚动避让
         }
     }
 
@@ -1712,7 +1722,7 @@ struct SettingsView: View {
                             Text("开发者：FeiXiaofei").font(.caption).foregroundColor(Theme.secondary)
                         }
                         Spacer()
-                        Text("1.6.0").foregroundColor(Theme.secondary)
+                        Text("1.6.1").foregroundColor(Theme.secondary)
                     }
                     Link(destination: URL(string: "https://github.com/Xiaofeiya520")!) {
                         HStack(spacing: 8) {
