@@ -19,6 +19,7 @@ final class PlayerController: NSObject, ObservableObject {
     @Published var subtitleOn = true
     @Published var subtitles: [SubtitleCue] = []
     var onFailure: ((String) -> Void)?
+    var onEnded: (() -> Void)? // 播放完回调（自动下一集）
     private var failureFired = false
     private var loadStartedAt = Date()
     private var watchdog: DispatchWorkItem?
@@ -78,6 +79,12 @@ final class PlayerController: NSObject, ObservableObject {
                                                object: item, queue: .main) { [weak self] note in
             let err = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
             self?.fail("播放中断：\(err?.localizedDescription ?? "网络错误")")
+        }
+        NotificationCenter.default.removeObserver(self, name: .AVPlayerItemDidPlayToEndTime, object: nil)
+        NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime,
+                                               object: item, queue: .main) { [weak self] _ in
+            self?.isPlaying = false
+            self?.onEnded?()
         }
         player.replaceCurrentItem(with: item)
         player.automaticallyWaitsToMinimizeStalling = true
@@ -855,6 +862,14 @@ struct PlayPageView: View {
             } else {
                 toolMessage = message + "（所有线路都试过了）"
             }
+        }
+        controller.onEnded = { [self] in
+            // 自动下一集（设置→播放→自动连播，默认开）
+            let autoNext = UserDefaults.standard.object(forKey: "cattv.playback.autoNext") as? Bool ?? true
+            guard autoNext, let group = currentGroup,
+                  episodeIndex + 1 < group.episodes.count else { return }
+            toolMessage = "自动播放下一集"
+            selectEpisode(episodeIndex + 1)
         }
         controller.load(urlString: ep.url, resumeAt: resumeAt)
         let activity = NSUserActivity(activityType: "app.cattv.ios.continueWatching")
