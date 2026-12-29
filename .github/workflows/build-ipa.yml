@@ -1,0 +1,43 @@
+name: Build CatTV iOS IPA
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Restore icon
+        run: |
+          if [ ! -f CatTV/Assets.xcassets/AppIcon.appiconset/icon-1024.png ] && [ -f icon.b64 ]; then
+            base64 -D -i icon.b64 -o CatTV/Assets.xcassets/AppIcon.appiconset/icon-1024.png
+          fi
+      - name: Generate project
+        run: xcodegen generate --spec project.yml
+      - name: Build unsigned app
+        run: |
+          xcodebuild -project CatTV.xcodeproj -scheme CatTV -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/CatTV.app Payload/
+          zip -qry CatTV-iOS-unsigned.ipa Payload
+          shasum -a 256 CatTV-iOS-unsigned.ipa > CatTV-iOS-unsigned.ipa.sha256
+          ls -lh CatTV-iOS-unsigned.ipa
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ipa-${{ github.run_number }}
+          name: CatTV iOS IPA #${{ github.run_number }}
+          files: |
+            CatTV-iOS-unsigned.ipa
+            CatTV-iOS-unsigned.ipa.sha256
