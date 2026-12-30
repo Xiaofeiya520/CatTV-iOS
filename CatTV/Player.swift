@@ -901,7 +901,7 @@ struct PlayPageView: View {
         Group {
             if sizeClass == .regular {
                 GeometryReader { geo in
-                    let detailWidth = min(340, max(280, geo.size.width * 0.30)) // 播放器再大一点：详情栏收窄
+                    let detailWidth = min(400, max(320, geo.size.width * 0.36)) // 详情页不收窄；播放器靠减小边距变大
                     HStack(alignment: .top, spacing: 10) {
                         VStack(spacing: 10) {
                             playerArea
