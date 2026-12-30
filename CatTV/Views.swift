@@ -1183,12 +1183,11 @@ struct HomeView: View {
             history.remove(record)
         } label: {
             Image(systemName: "xmark")
-                .font(.system(size: 15, weight: .bold))
+                .font(.system(size: 16, weight: .semibold))
                 .foregroundColor(Theme.isLight ? .black.opacity(0.75) : .white)
-                .frame(width: 36, height: 36)
-                .liquidGlass(cornerRadius: 18)
-                .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
-                .frame(width: 48, height: 48)
+                .frame(width: 40, height: 40)
+                .liquidGlass(cornerRadius: 20)
+                .frame(width: 52, height: 52)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1700,14 +1699,15 @@ struct VodCell: View {
                                    "typeName": item.typeName, "score": item.score])
                 } label: {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundColor(.white.opacity(0.9))
-                        .frame(width: 20, height: 20)
-                        .liquidGlass(cornerRadius: 10)
-                        .contentShape(Circle())
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(Theme.isLight ? .black.opacity(0.75) : .white)
+                        .frame(width: 40, height: 40)
+                        .liquidGlass(cornerRadius: 20)
+                        .frame(width: 52, height: 52)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .padding(3)
+                .padding(2)
                 .accessibilityLabel("展开海报")
             }
             Text(item.name).font(.subheadline).lineLimit(1).truncationMode(.tail)
