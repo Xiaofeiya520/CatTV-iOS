@@ -1858,8 +1858,12 @@ struct MineView: View {
     @EnvironmentObject var history: HistoryStore
     @EnvironmentObject var favorites: FavoriteStore
     @State private var segment = 0
-    @State private var favoritesExpanded = false
-    @State private var historyExpanded = false
+    // 片库/收藏/历史叠加成一摞：当前在最前，左右拉动往后切换，不展开全部
+    @State private var libraryIndex = 0
+    @State private var favoritesIndex = 0
+    @State private var historyIndex = 0
+    @State private var mineDragX: CGFloat = 0
+    @State private var playEntry: LibraryEntry?
     @State private var libraryKeyword = ""
     @State private var libraryFilter = 0
     @AppStorage("cattv.favorites.style") private var favoritesStyle = "poster"
@@ -1883,6 +1887,20 @@ struct MineView: View {
                 }
             }
             .background(GlassBackground())
+            .background(
+                Group {
+                    if let entry = playEntry {
+                        NavigationLink(
+                            destination: playDestination(entry),
+                            isActive: Binding(
+                                get: { playEntry != nil },
+                                set: { if !$0 { playEntry = nil } })
+                        ) { EmptyView() }
+                        .hidden()
+                    }
+                }
+            )
+            .onChange(of: segment) { _ in mineDragX = 0 }
             .navigationTitle("片库")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -1999,33 +2017,75 @@ struct MineView: View {
                         Text("没有找到").foregroundColor(Theme.secondary)
                             .frame(maxWidth: .infinity).padding(.top, 30)
                     } else {
-                        LazyVGrid(columns: Theme.posterGrid, spacing: 18) {
-                            ForEach(filteredLibrary) { entry in
-                                libraryCell(entry)
-                            }
+                        stackedEntries(title: "片库", entries: filteredLibrary,
+                                       index: $libraryIndex,
+                                       cardWidth: Theme.posterCellWidth,
+                                       cardHeight: Theme.posterCellWidth * 1.5 + 36) { entry in
+                            libraryCard(entry)
                         }
                     }
                 }
                 .padding(16).padding(.bottom, 150)
             }
+            .onChange(of: libraryKeyword) { _ in libraryIndex = 0; mineDragX = 0 }
+            .onChange(of: libraryFilter) { _ in libraryIndex = 0; mineDragX = 0 }
         }
     }
 
-    @ViewBuilder
-    private func libraryCell(_ entry: LibraryEntry) -> some View {
-        let cell = VodCell(item: VodItem(
+    /// 叠摞当前卡：统一海报大小 + 收藏/历史徽标 + 历史进度条
+    private func libraryCard(_ entry: LibraryEntry) -> some View {
+        VodCell(item: VodItem(
             id: entry.fav?.vodID ?? entry.record?.vodID ?? entry.id,
             name: entry.name, pic: entry.pic, remarks: "", year: "", area: "",
-            actor: "", director: "", content: "", typeName: entry.subtitle,
+            actor: "", director: "", content: "",
+            typeName: [entry.subtitle, watchDateText(entry.date)]
+                .filter { !$0.isEmpty }.joined(separator: " · "),
             playFrom: "", playURL: ""))
+            .frame(width: Theme.posterCellWidth)
             .overlay(alignment: .topTrailing) {
                 Text(entry.badge).font(.caption2.bold()).foregroundColor(.white)
                     .padding(.horizontal, 7).padding(.vertical, 3)
                     .background(Theme.accent.opacity(0.92)).cornerRadius(8)
                     .padding(6)
             }
+            .overlay(alignment: .bottom) {
+                if let record = entry.record, record.duration > 0 {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Rectangle().fill(Color.white.opacity(0.25))
+                            Rectangle().fill(Theme.accent)
+                                .frame(width: geo.size.width *
+                                       min(max(record.position / record.duration, 0), 1))
+                        }
+                    }
+                    .frame(height: 4)
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 52)
+                }
+            }
+    }
+
+    private var favoriteEntries: [LibraryEntry] {
+        favorites.items.map { fav in
+            LibraryEntry(
+                id: fav.id, name: fav.name, pic: fav.pic,
+                subtitle: [fav.year, fav.typeName].filter { !$0.isEmpty }.joined(separator: " · "),
+                badge: "收藏", date: fav.addedAt, fav: fav, record: nil)
+        }
+    }
+
+    private var historyEntries: [LibraryEntry] {
+        history.records.map { record in
+            LibraryEntry(
+                id: record.id, name: record.name, pic: record.pic,
+                subtitle: record.episodeName,
+                badge: "历史", date: record.updatedAt, fav: nil, record: record)
+        }
+    }
+
+    private func playDestination(_ entry: LibraryEntry) -> ResolvedPlayView {
         if let fav = entry.fav {
-            NavigationLink(destination: ResolvedPlayView(
+            return ResolvedPlayView(
                 item: VodItem(id: fav.vodID, name: fav.name, pic: fav.pic,
                               remarks: fav.remarks, year: fav.year, area: "",
                               actor: "", director: "", content: "",
@@ -2033,21 +2093,127 @@ struct MineView: View {
                 fallbackSource: fav.sourceURL.isEmpty ? nil
                     : MediaSource(name: fav.sourceName, url: fav.sourceURL, type: .cms),
                 initialEpisodeURL: entry.record?.episodeURL,
-                initialEpisodeName: entry.record?.episodeName ?? "")) {
-                cell
-            }.buttonStyle(.plain)
-        } else if let record = entry.record {
-            NavigationLink(destination: ResolvedPlayView(
-                item: VodItem(id: record.vodID, name: record.name, pic: record.pic,
-                              remarks: record.remarks, year: "", area: "",
-                              actor: "", director: "", content: "",
-                              typeName: record.episodeName, playFrom: "", playURL: ""),
-                fallbackSource: record.sourceURL.isEmpty ? nil
-                    : MediaSource(name: record.sourceName, url: record.sourceURL, type: .cms),
-                initialEpisodeURL: record.episodeURL,
-                initialEpisodeName: record.episodeName)) {
-                cell
-            }.buttonStyle(.plain)
+                initialEpisodeName: entry.record?.episodeName ?? "")
+        }
+        let record = entry.record
+        return ResolvedPlayView(
+            item: VodItem(id: record?.vodID ?? entry.id, name: entry.name, pic: entry.pic,
+                          remarks: record?.remarks ?? "", year: "", area: "",
+                          actor: "", director: "", content: "",
+                          typeName: record?.episodeName ?? "", playFrom: "", playURL: ""),
+            fallbackSource: (record?.sourceURL.isEmpty ?? true) ? nil
+                : MediaSource(name: record?.sourceName ?? "", url: record?.sourceURL ?? "", type: .cms),
+            initialEpisodeURL: record?.episodeURL,
+            initialEpisodeName: record?.episodeName ?? "")
+    }
+
+    /// 片库叠加成一摞（跟继续观看一样）：当前在最前、后面的露边叠在后面；
+    /// 不是展开全部，左右拉动当前卡片往后切换，点当前播放
+    private func stackedEntries<Content: View>(
+        title: String, entries: [LibraryEntry], index: Binding<Int>,
+        cardWidth: CGFloat, cardHeight: CGFloat,
+        @ViewBuilder card: @escaping (LibraryEntry) -> Content
+    ) -> some View {
+        let current = entries.isEmpty ? 0 : min(max(index.wrappedValue, 0), entries.count - 1)
+        let ordered: [LibraryEntry] = entries.isEmpty ? []
+            : Array(entries[current...]) + Array(entries[..<current])
+        let visible = Array(ordered.prefix(4))
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(title).font(.title3.bold()).foregroundColor(Theme.text)
+                Text("\(entries.count) 部").font(.caption).foregroundColor(Theme.secondary)
+                Spacer()
+                if entries.count > 1 {
+                    Text("左右拉动 · 点当前播放")
+                        .font(.caption).foregroundColor(Theme.secondary)
+                }
+            }
+            ZStack(alignment: .topLeading) {
+                ForEach(Array(visible.enumerated().reversed()), id: \.element.id) { depth, entry in
+                    card(entry)
+                        .frame(width: cardWidth, height: cardHeight, alignment: .top)
+                        .scaleEffect(1 - CGFloat(depth) * 0.025, anchor: .topLeading)
+                        .rotationEffect(.degrees(depth == 0
+                            ? Double(mineDragX / 28)
+                            : Double(depth) * 2.2),
+                            anchor: .bottomLeading)
+                        .offset(x: depth == 0 ? mineDragX : CGFloat(depth) * 26,
+                                y: CGFloat(depth) * 7)
+                        .opacity(depth >= 3 ? 0.55 : 1)
+                        .shadow(color: .black.opacity(0.25), radius: 10, y: 5)
+                        .zIndex(Double(visible.count - depth))
+                        .allowsHitTesting(depth == 0)
+                }
+            }
+            .frame(width: cardWidth + 78, height: cardHeight + 21, alignment: .topLeading)
+            .frame(maxWidth: .infinity, alignment: .center)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if abs(mineDragX) < 8, let entry = ordered.first {
+                    playEntry = entry
+                }
+            }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 14)
+                    .onChanged { value in
+                        if abs(value.translation.width) > abs(value.translation.height) {
+                            mineDragX = value.translation.width
+                        }
+                    }
+                    .onEnded { value in
+                        let dx = value.translation.width
+                        let predicted = value.predictedEndTranslation.width
+                        let count = entries.count
+                        withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
+                            mineDragX = 0
+                            guard count > 1 else { return }
+                            if dx < -55 || predicted < -110 {
+                                // 当前往后拉到一摞后面，下一部到最前
+                                index.wrappedValue = (current + 1) % count
+                            } else if dx > 55 || predicted > 110 {
+                                index.wrappedValue = (current - 1 + count) % count
+                            }
+                        }
+                    }
+            )
+            .overlay(alignment: .topLeading) {
+                if let entry = ordered.first {
+                    HStack {
+                        Spacer()
+                        Button {
+                            mineDragX = 0
+                            if let fav = entry.fav { favorites.remove(fav) }
+                            if let record = entry.record { history.remove(record) }
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 30))
+                                .foregroundColor(.white)
+                                .shadow(color: .black.opacity(0.6), radius: 3, y: 1)
+                                .frame(width: 48, height: 48)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("删除当前影片")
+                    }
+                    .frame(width: cardWidth)
+                }
+            }
+            if let entry = ordered.first {
+                VStack(spacing: 4) {
+                    if entries.count > 1 {
+                        Text("\(current + 1) / \(entries.count)")
+                            .font(.caption).foregroundColor(Theme.secondary)
+                    }
+                    Text("\(entry.badge) · \(watchDateText(entry.date))")
+                        .font(.caption).foregroundColor(Theme.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .center)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onChange(of: entries.count) { count in
+            if index.wrappedValue >= count { index.wrappedValue = max(0, count - 1) }
+            mineDragX = 0
         }
     }
 
@@ -2111,116 +2277,40 @@ struct MineView: View {
                     .font(.footnote).foregroundColor(Theme.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if !favoritesExpanded {
-            // 图书叠加式：收藏海报叠成一摞，点击一下全部展开
-            VStack(spacing: 22) {
-                Spacer()
-                Button {
-                    withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
-                        favoritesExpanded = true
-                    }
-                } label: {
-                    VStack(spacing: 22) {
-                        ZStack {
-                            ForEach(Array(favorites.items.prefix(4).enumerated().reversed()),
-                                    id: \.element.id) { index, fav in
-                                PosterImage(urlString: fav.pic)
-                                    .frame(width: 168, height: 236)
-                                    .clipped().cornerRadius(16)
-                                    .overlay(RoundedRectangle(cornerRadius: 16)
-                                        .stroke(Color.white.opacity(0.35), lineWidth: 1))
-                                    .shadow(color: .black.opacity(0.35), radius: 12, y: 6)
-                                    .rotationEffect(.degrees(Double(index - 1) * 5))
-                                    .offset(x: CGFloat(index - 1) * 22,
-                                            y: CGFloat(index) * 4)
-                            }
-                        }
-                        .frame(width: 260, height: 270)
-                        VStack(spacing: 6) {
-                            Text("收藏 · \(favorites.items.count) 部")
-                                .font(.headline).foregroundColor(Theme.text)
-                            Label("点击展开全部", systemImage: "chevron.down")
-                                .font(.subheadline).foregroundColor(Theme.secondary)
-                        }
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                Spacer()
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.bottom, 96)
         } else {
+            // 收藏叠加成一摞往后拉，不展开全部；票根样式叠当前一张
             ScrollView {
-                HStack {
-                    Text("收藏 · \(favorites.items.count) 部")
-                        .font(.headline).foregroundColor(Theme.text)
-                    Spacer()
-                    Picker("", selection: $favoritesStyle) {
-                        Text("海报").tag("poster")
-                        Text("票根").tag("ticket")
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 150)
-                    Button {
-                        withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
-                            favoritesExpanded = false
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack {
+                        Spacer()
+                        Picker("", selection: $favoritesStyle) {
+                            Text("海报").tag("poster")
+                            Text("票根").tag("ticket")
                         }
-                    } label: {
-                        Label("收起", systemImage: "chevron.up")
-                            .font(.subheadline).foregroundColor(Theme.secondary)
-                            .padding(.horizontal, 14).padding(.vertical, 8)
-                            .background(.ultraThinMaterial).clipShape(Capsule())
+                        .pickerStyle(.segmented)
+                        .frame(width: 150)
                     }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 16).padding(.top, 16)
-                if favoritesStyle == "ticket" {
-                    LazyVStack(spacing: 14) {
-                        ForEach(favorites.items) { fav in
-                            NavigationLink(destination: ResolvedPlayView(
-                                item: VodItem(id: fav.vodID, name: fav.name, pic: fav.pic,
-                                              remarks: fav.remarks, year: fav.year, area: "",
-                                              actor: "", director: "", content: "",
-                                              typeName: fav.typeName, playFrom: "", playURL: ""),
-                                fallbackSource: fav.sourceURL.isEmpty ? nil
-                                    : MediaSource(name: fav.sourceName, url: fav.sourceURL, type: .cms))) {
+                    if favoritesStyle == "ticket" {
+                        stackedEntries(title: "收藏", entries: favoriteEntries,
+                                       index: $favoritesIndex,
+                                       cardWidth: min(460, UIScreen.main.bounds.width - 110),
+                                       cardHeight: 122) { entry in
+                            if let fav = entry.fav {
                                 favoriteTicket(fav)
-                            }
-                            .buttonStyle(.plain)
-                            .contextMenu {
-                                Button(role: .destructive) { favorites.remove(fav) } label: {
-                                    Label("取消收藏", systemImage: "trash")
-                                }
+                            } else {
+                                libraryCard(entry)
                             }
                         }
-                    }
-                    .padding(16).padding(.bottom, 150)
-                } else {
-                LazyVGrid(columns: Theme.posterGrid, spacing: 18) {
-                    ForEach(favorites.items) { fav in
-                        NavigationLink(destination: ResolvedPlayView(
-                            item: VodItem(id: fav.vodID, name: fav.name, pic: fav.pic,
-                                          remarks: fav.remarks, year: fav.year, area: "",
-                                          actor: "", director: "", content: "",
-                                          typeName: fav.typeName, playFrom: "", playURL: ""),
-                            fallbackSource: fav.sourceURL.isEmpty ? nil
-                                : MediaSource(name: fav.sourceName, url: fav.sourceURL, type: .cms))) {
-                            VodCell(item: VodItem(id: fav.vodID, name: fav.name, pic: fav.pic,
-                                                  remarks: fav.remarks, year: fav.year, area: "",
-                                                  actor: "", director: "", content: "",
-                                                  typeName: fav.typeName, playFrom: "", playURL: ""))
-                        }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            Button(role: .destructive) { favorites.remove(fav) } label: {
-                                Label("取消收藏", systemImage: "trash")
-                            }
+                    } else {
+                        stackedEntries(title: "收藏", entries: favoriteEntries,
+                                       index: $favoritesIndex,
+                                       cardWidth: Theme.posterCellWidth,
+                                       cardHeight: Theme.posterCellWidth * 1.5 + 36) { entry in
+                            libraryCard(entry)
                         }
                     }
                 }
                 .padding(16).padding(.bottom, 150)
-                }
             }
         }
     }
@@ -2253,99 +2343,14 @@ struct MineView: View {
                     .font(.footnote).foregroundColor(Theme.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if !historyExpanded {
-            // 跟收藏一样图书叠加式：海报叠成一摞，点击一下全部展开
-            VStack(spacing: 22) {
-                Spacer()
-                Button {
-                    withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
-                        historyExpanded = true
-                    }
-                } label: {
-                    VStack(spacing: 22) {
-                        ZStack {
-                            ForEach(Array(history.records.prefix(4).enumerated().reversed()),
-                                    id: \.element.id) { index, record in
-                                PosterImage(urlString: record.pic)
-                                    .frame(width: 168, height: 236)
-                                    .clipped().cornerRadius(16)
-                                    .overlay(RoundedRectangle(cornerRadius: 16)
-                                        .stroke(Color.white.opacity(0.35), lineWidth: 1))
-                                    .shadow(color: .black.opacity(0.35), radius: 12, y: 6)
-                                    .rotationEffect(.degrees(Double(index - 1) * 5))
-                                    .offset(x: CGFloat(index - 1) * 22,
-                                            y: CGFloat(index) * 4)
-                            }
-                        }
-                        .frame(width: 260, height: 270)
-                        VStack(spacing: 6) {
-                            Text("历史播放 · \(history.records.count) 部")
-                                .font(.headline).foregroundColor(Theme.text)
-                            if let latest = history.records.first {
-                                Text("最近观看：\(watchDateText(latest.updatedAt))")
-                                    .font(.caption).foregroundColor(Theme.secondary)
-                            }
-                            Label("点击展开全部", systemImage: "chevron.down")
-                                .font(.subheadline).foregroundColor(Theme.secondary)
-                        }
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                Spacer()
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.bottom, 96)
         } else {
-            // 展开：海报大小与收藏/主页统一，显示观看日期
+            // 历史叠加成一摞往后拉，不展开全部；显示观看日期
             ScrollView {
-                HStack {
-                    Text("历史播放 · \(history.records.count) 部")
-                        .font(.headline).foregroundColor(Theme.text)
-                    Spacer()
-                    Button {
-                        withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
-                            historyExpanded = false
-                        }
-                    } label: {
-                        Label("收起", systemImage: "chevron.up")
-                            .font(.subheadline).foregroundColor(Theme.secondary)
-                            .padding(.horizontal, 14).padding(.vertical, 8)
-                            .background(.ultraThinMaterial).clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 16).padding(.top, 16)
-                LazyVGrid(columns: Theme.posterGrid, spacing: 18) {
-                    ForEach(history.records) { record in
-                        NavigationLink(destination: ResolvedPlayView(
-                            item: VodItem(id: record.vodID, name: record.name, pic: record.pic,
-                                          remarks: record.remarks, year: "", area: "",
-                                          actor: "", director: "", content: "",
-                                          typeName: record.episodeName, playFrom: "", playURL: ""),
-                            fallbackSource: record.sourceURL.isEmpty ? nil
-                                : MediaSource(name: record.sourceName, url: record.sourceURL, type: .cms),
-                            initialEpisodeURL: record.episodeURL,
-                            initialEpisodeName: record.episodeName)) {
-                            VStack(spacing: 6) {
-                                VodCell(item: VodItem(id: record.vodID, name: record.name,
-                                                      pic: record.pic, remarks: record.remarks,
-                                                      year: "", area: "", actor: "",
-                                                      director: "", content: "",
-                                                      typeName: record.episodeName,
-                                                      playFrom: "", playURL: ""))
-                                Label(watchDateText(record.updatedAt), systemImage: "clock")
-                                    .font(.caption2).foregroundColor(Theme.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            Button(role: .destructive) { history.remove(record) } label: {
-                                Label("删除记录", systemImage: "trash")
-                            }
-                        }
-                    }
+                stackedEntries(title: "历史播放", entries: historyEntries,
+                               index: $historyIndex,
+                               cardWidth: Theme.posterCellWidth,
+                               cardHeight: Theme.posterCellWidth * 1.5 + 36) { entry in
+                    libraryCard(entry)
                 }
                 .padding(16).padding(.bottom, 150)
             }
@@ -3119,7 +3124,7 @@ struct SettingsView: View {
                             Text("开发者：FeiXiaofei").font(.caption).foregroundColor(Theme.secondary)
                         }
                         Spacer()
-                        Text("2.9.0").foregroundColor(Theme.secondary)
+                        Text("3.0.0").foregroundColor(Theme.secondary)
                     }
                     Link(destination: URL(string: "https://github.com/Xiaofeiya520")!) {
                         HStack(spacing: 8) {

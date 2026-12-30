@@ -13,7 +13,7 @@ targets:
       path: CatTV/Info.plist
       properties:
         CFBundleDisplayName: CatTV
-        CFBundleShortVersionString: "2.9.0"
+        CFBundleShortVersionString: "3.0.0"
         CFBundleVersion: "25"
         UILaunchStoryboardName: ""
         UIApplicationSceneManifest:
@@ -105,8 +105,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.cattv.ios
-        MARKETING_VERSION: "2.9.0"
-        CURRENT_PROJECT_VERSION: "25"
+        MARKETING_VERSION: "3.0.0"
+        CURRENT_PROJECT_VERSION: "26"
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
