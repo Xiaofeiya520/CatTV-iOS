@@ -683,7 +683,6 @@ struct PlayPageView: View {
     @State private var triedGroups: Set<Int> = []
     @State private var speedLabels: [String: String] = [:]
     @State private var toolMessage: String?
-    @State private var subtitleURL = ""
     @State private var sourceOptions: [PlayerSourceOption] = []
     @State private var activeSource: MediaSource?
     @State private var autoSource = true
@@ -812,7 +811,6 @@ struct PlayPageView: View {
                 if !related.isEmpty {
                     relatedSection
                 }
-                toolsSection
                 if !controller.danmakuStatus.isEmpty {
                     Text(controller.danmakuStatus).font(.caption2).foregroundColor(Theme.secondary)
                 }
@@ -823,43 +821,6 @@ struct PlayPageView: View {
         .cornerRadius(14)
     }
 
-
-    private var toolsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("工具").font(.headline).foregroundColor(.white)
-            if let msg = toolMessage {
-                Text(msg).font(.caption).foregroundColor(.orange)
-            }
-            HStack(spacing: 8) {
-                toolButton(controller.subtitleOn ? "字幕开" : "字幕关", "captions.bubble") {
-                    controller.subtitleOn.toggle()
-                }
-            }
-            HStack(spacing: 8) {
-                TextField("字幕地址 srt/ass/vtt", text: $subtitleURL)
-                    .autocapitalization(.none).disableAutocorrection(true)
-                    .font(.caption).foregroundColor(.white)
-                    .padding(8).background(.thinMaterial).cornerRadius(8)
-                Button("加载字幕") {
-                    controller.loadSubtitle(urlString: subtitleURL)
-                    toolMessage = "字幕加载中…"
-                }.font(.caption).foregroundColor(Theme.accent)
-            }
-            if !controller.subtitles.isEmpty {
-                Text("字幕 \(controller.subtitles.count) 条").font(.caption2).foregroundColor(Theme.secondary)
-            }
-        }
-    }
-
-    private func toolButton(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: icon).font(.caption)
-                .foregroundColor(.white)
-                .padding(.horizontal, 10).padding(.vertical, 8)
-                .background(.thinMaterial).cornerRadius(9)
-        }
-        .buttonStyle(.plain)
-    }
 
     private func timeLabel(_ seconds: Double) -> String {
         let t = Int(seconds)
