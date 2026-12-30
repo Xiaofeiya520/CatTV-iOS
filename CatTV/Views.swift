@@ -650,14 +650,14 @@ struct HomeView: View {
         }
     }
 
-    // 顶部：固定分类（热播剧集/电影/电视剧/动漫/综艺/短剧）+ 多源选择；搜索在单独导航
-    private let homeTabs = ["热播剧集", "电影", "电视剧", "动漫", "综艺", "短剧"]
+    // 顶部：固定分类（推荐/电影/电视剧/动漫/综艺/短剧）+ 多源选择；搜索在单独导航。顶部是推荐，只有主页海报墙叫热播剧集
+    private let homeTabs = ["推荐", "电影", "电视剧", "动漫", "综艺", "短剧"]
     private var topBar: some View {
         HStack(spacing: 14) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 22) {
                     ForEach(homeTabs, id: \.self) { name in
-                        topTab(name: name, id: name == "热播剧集" ? nil : name)
+                        topTab(name: name, id: name == "推荐" ? nil : name)
                     }
                 }
                 .padding(.horizontal, 4)
