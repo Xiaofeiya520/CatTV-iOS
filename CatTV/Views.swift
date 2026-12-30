@@ -318,11 +318,14 @@ struct SourcePickerView: View {
                     Button {
                         store.selectAllCMS()
                     } label: {
-                        Label("全部选取", systemImage: "checkmark.circle.fill")
+                        Label("全部选取", systemImage: "checkmark.circle")
                             .font(.subheadline.bold())
-                            .foregroundColor(.black)
+                            .foregroundColor(Theme.text)
                             .padding(.horizontal, 16).padding(.vertical, 9)
-                            .background(Theme.accent).clipShape(Capsule())
+                            .background(.ultraThinMaterial).clipShape(Capsule())
+                            .overlay(Capsule().stroke(LinearGradient(
+                                colors: [Color.white.opacity(0.55), Color.white.opacity(0.08)],
+                                startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1))
                     }
                     .buttonStyle(.plain)
                     .disabled(store.sourceLocked)
@@ -338,7 +341,9 @@ struct SourcePickerView: View {
                             .foregroundColor(Theme.text)
                             .padding(.horizontal, 16).padding(.vertical, 9)
                             .background(.ultraThinMaterial).clipShape(Capsule())
-                            .overlay(Capsule().stroke(Theme.secondary.opacity(0.35), lineWidth: 1))
+                            .overlay(Capsule().stroke(LinearGradient(
+                                colors: [Color.white.opacity(0.55), Color.white.opacity(0.08)],
+                                startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1))
                     }
                     .buttonStyle(.plain)
                     .disabled(store.sourceLocked || store.selectedCMSSources.isEmpty)
@@ -611,7 +616,7 @@ struct HomeView: View {
             Spacer()
             Button { showSourcePicker = true } label: {
                 HStack(spacing: 5) {
-                    if loading { ProgressView().scaleEffect(0.8) }
+                    if loading { ProgressView().scaleEffect(0.8).tint(Theme.accent) }
                     Image(systemName: store.sourceLocked ? "lock.fill" : "server.rack")
                         .foregroundColor(store.sourceLocked ? Theme.accent : Theme.secondary)
                     Text(store.selectedCMSSources.count > 1
@@ -701,8 +706,8 @@ struct HomeView: View {
                 // 固定高度占位：刷新提示出现/消失不挤动下面内容
                 HStack(spacing: 8) {
                     if loading && !recommend.isEmpty {
-                        ProgressView().scaleEffect(0.8)
-                        Text("正在刷新…").font(.caption).foregroundColor(Theme.secondary)
+                        ProgressView().scaleEffect(0.8).tint(Theme.accent)
+                        Text("正在刷新…").font(.caption).foregroundColor(Theme.accent)
                     }
                 }
                 .frame(height: 18, alignment: .leading)
@@ -801,7 +806,7 @@ struct HomeView: View {
                 Text("热播榜").font(.headline).foregroundColor(Theme.text)
                 Spacer()
                 Button("刷新") { Task { await reloadHome(force: true) } }
-                    .font(.subheadline).foregroundColor(Theme.secondary)
+                    .font(.subheadline).foregroundColor(Theme.accent)
             }
             ForEach(Array(rankItems.enumerated()), id: \.element.id) { index, item in
                 NavigationLink(destination: DetailView(item: item, source: sourceForItem(item, fallback: source))) {
@@ -906,7 +911,7 @@ struct HomeView: View {
             Spacer()
             if moreCategory != nil {
                 Button("刷新") { Task { await reloadHome(force: true) } }
-                    .font(.subheadline).foregroundColor(Theme.secondary)
+                    .font(.subheadline).foregroundColor(Theme.accent)
             }
         }
     }
@@ -2024,7 +2029,7 @@ struct SettingsView: View {
                             Text("开发者：FeiXiaofei").font(.caption).foregroundColor(Theme.secondary)
                         }
                         Spacer()
-                        Text("2.2.0").foregroundColor(Theme.secondary)
+                        Text("2.3.0").foregroundColor(Theme.secondary)
                     }
                     Link(destination: URL(string: "https://github.com/Xiaofeiya520")!) {
                         HStack(spacing: 8) {

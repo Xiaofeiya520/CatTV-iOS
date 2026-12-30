@@ -27,6 +27,7 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
     @Published var duration: Double = 0
     @Published var rate: Float = 1.0
     @Published var danmakuOn = true
+    @Published var controlsVisible = true
     @Published var danmakuItems: [DanmakuItem] = []
     @Published var danmakuStatus = ""
     @Published var errorText: String?
@@ -38,6 +39,7 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
     var onProgress: ((Double, Double) -> Void)?
     var onBackRequest: (() -> Void)?
     var onLinesRequest: (() -> Void)?
+    var onDanmakuToggle: ((Bool) -> Void)?
     var title: String = ""
     var showBack: Bool = false
     var showLines: Bool = false
@@ -56,6 +58,7 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
     lazy var webView: WKWebView = {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
+        config.allowsAirPlayForMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
         config.userContentController.add(WeakScriptHandler(self), name: "player")
         let view = WKWebView(frame: .zero, configuration: config)
@@ -238,7 +241,12 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
             case "lines":
                 self.onLinesRequest?()
             case "danmaku":
-                if let on = body["on"] as? Bool { self.danmakuOn = on }
+                if let on = body["on"] as? Bool {
+                    self.danmakuOn = on
+                    self.onDanmakuToggle?(on)
+                }
+            case "controls":
+                if let visible = body["visible"] as? Bool { self.controlsVisible = visible }
             case "rate":
                 if let rate = body["rate"] as? NSNumber { self.rate = rate.floatValue }
             default:
@@ -352,13 +360,17 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
 // MARK: - 视频层 + 投屏按钮
 
 struct RoutePicker: UIViewRepresentable {
+    var tint: UIColor = .white
     func makeUIView(context: Context) -> AVRoutePickerView {
         let view = AVRoutePickerView()
-        view.activeTintColor = .white
-        view.tintColor = .white
+        view.activeTintColor = tint
+        view.tintColor = tint
         return view
     }
-    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {
+        uiView.activeTintColor = tint
+        uiView.tintColor = tint
+    }
 }
 
 // MARK: - 弹幕层
@@ -513,6 +525,28 @@ struct PlayerSurface: View {
                 .padding(.horizontal, 30)
                 .allowsHitTesting(false)
             }
+            // 原生投屏按钮：右上角，与网页控件同步显隐
+            VStack {
+                HStack {
+                    Spacer()
+                    ZStack(alignment: .trailing) {
+                        RoutePicker(tint: .clear)
+                            .frame(width: 92, height: 46)
+                        HStack(spacing: 5) {
+                            Image(systemName: "airplayvideo")
+                            Text("投屏")
+                        }
+                        .font(.system(size: 15))
+                        .foregroundColor(.white.opacity(0.95))
+                        .allowsHitTesting(false)
+                    }
+                }
+                Spacer()
+            }
+            .padding(.top, 4).padding(.trailing, 14)
+            .opacity(controller.controlsVisible ? 1 : 0)
+            .allowsHitTesting(controller.controlsVisible)
+            .animation(.easeInOut(duration: 0.25), value: controller.controlsVisible)
             if showSourceDrawer {
                 sourceDrawer
                     .transition(.move(edge: .trailing).combined(with: .opacity))
@@ -1264,6 +1298,11 @@ struct PlayPageView: View {
         activity.becomeCurrent()
         controller.updateNowPlaying(title: "\(shown.name) \(ep.name)")
         controller.loadDanmaku(sources: store.danmakuSources, title: shown.name, episode: ep.name)
+        controller.onDanmakuToggle = { [self] on in
+            if on && controller.danmakuItems.isEmpty {
+                controller.loadDanmaku(sources: store.danmakuSources, title: shown.name, episode: ep.name)
+            }
+        }
         // 周期保存进度
         Task {
             while !Task.isCancelled {
@@ -1396,16 +1435,17 @@ extension PlayerController {
 <!DOCTYPE html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <style>
-*{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+*{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:manipulation}
 html,body{width:100%;height:100%;background:#000;overflow:hidden;font-family:-apple-system,"PingFang SC",sans-serif;color:#fff}
 #wrap{position:relative;width:100%;height:100%;background:#000}
 video{width:100%;height:100%;object-fit:contain;background:#000;display:block}
 .bar{position:absolute;left:0;right:0;z-index:5;transition:opacity .25s}
-#top{top:0;display:flex;align-items:center;gap:10px;padding:12px 16px 22px;
+#top{top:0;display:flex;align-items:center;gap:10px;padding:12px 118px 22px 16px;
  background:linear-gradient(rgba(0,0,0,.55),transparent)}
 #back{font-size:30px;line-height:1;padding:2px 10px 6px 0;cursor:pointer}
 #title{flex:1;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:.95}
-.btn{font-size:15px;padding:8px 10px;cursor:pointer;opacity:.95;white-space:nowrap;border-radius:50%}
+.btn{font-size:15px;padding:12px 12px;min-height:44px;display:flex;align-items:center;cursor:pointer;opacity:.95;white-space:nowrap;border-radius:22px}
+#cast{display:none}
 .btn:active{background:rgba(255,255,255,.22)}
 #bottom{bottom:0;padding:26px 16px 8px;background:linear-gradient(transparent,rgba(0,0,0,.6))}
 #progress{width:100%;height:22px;-webkit-appearance:none;appearance:none;background:transparent;cursor:pointer}
@@ -1422,11 +1462,13 @@ video{width:100%;height:100%;object-fit:contain;background:#000;display:block}
 #speedMenu div{padding:10px 20px;font-size:15px;text-align:center;cursor:pointer}
 #speedMenu div.on{color:#2ee59d}
 .hidden{opacity:0;pointer-events:none}
-.off{opacity:.5}
+.off{opacity:.45}
+#rateTip{position:absolute;left:50%;top:18%;transform:translateX(-50%);z-index:7;background:rgba(0,0,0,.55);border-radius:20px;padding:8px 18px;font-size:15px;display:none}
 </style></head><body>
 <div id="wrap">
 <video id="v" playsinline webkit-playsinline x-webkit-airplay="allow" preload="auto"></video>
 <div id="spinner"></div>
+<div id="rateTip">2x 快进中</div>
 <div class="bar" id="top">
   <div id="back">&#8249;</div>
   <div id="title"></div>
@@ -1452,6 +1494,7 @@ var playBtn=document.getElementById('play'),timeEl=document.getElementById('time
 var progress=document.getElementById('progress'),spinner=document.getElementById('spinner');
 var titleEl=document.getElementById('title'),speedBtn=document.getElementById('speed');
 var danmakuBtn=document.getElementById('danmaku'),speedMenu=document.getElementById('speedMenu');
+var rateTip=document.getElementById('rateTip');
 var seeking=false,hideTimer=null,danmakuOn=true,lastPost=0;
 function post(type,extra){
   var msg=Object.assign({type:type,current:v.currentTime||0,
@@ -1465,12 +1508,15 @@ function fmt(s){
   var mm=(m<10?'0':'')+m,ss=(sec<10?'0':'')+sec;
   return h>0?h+':'+mm+':'+ss:mm+':'+ss;
 }
+function hideControls(){
+  topBar.classList.add('hidden');bottomBar.classList.add('hidden');
+  speedMenu.style.display='none';post('controls',{visible:false});
+}
 function showControls(){
   topBar.classList.remove('hidden');bottomBar.classList.remove('hidden');
+  post('controls',{visible:true});
   clearTimeout(hideTimer);
-  hideTimer=setTimeout(function(){
-    if(!v.paused){topBar.classList.add('hidden');bottomBar.classList.add('hidden');speedMenu.style.display='none';}
-  },3500);
+  hideTimer=setTimeout(function(){ if(!v.paused)hideControls(); },3500);
 }
 function updateUI(){
   playBtn.innerHTML=v.paused?'&#9654;':'&#10073;&#10073;';
@@ -1514,11 +1560,17 @@ document.getElementById('full').onclick=function(){
   if(v.webkitEnterFullscreen)v.webkitEnterFullscreen();
   else if(wrap.requestFullscreen)wrap.requestFullscreen();
 };
-danmakuBtn.onclick=function(){
-  danmakuOn=!danmakuOn;
+function syncDanmakuBtn(){
   danmakuBtn.classList.toggle('off',!danmakuOn);
+  danmakuBtn.innerHTML='&#128172; '+(danmakuOn?'弹幕开':'弹幕关');
+}
+danmakuBtn.addEventListener('click',function(e){
+  e.stopPropagation();
+  danmakuOn=!danmakuOn;
+  syncDanmakuBtn();
   post('danmaku',{on:danmakuOn});
-};
+  showControls();
+});
 var rates=[0.5,0.75,1,1.25,1.5,2,3];
 rates.forEach(function(r){
   var d=document.createElement('div');
@@ -1532,8 +1584,42 @@ speedBtn.onclick=function(){
     d.classList.toggle('on',parseFloat(d.dataset.rate)===v.playbackRate);
   });
 };
+document.addEventListener('contextmenu',function(e){e.preventDefault();});
+document.addEventListener('selectstart',function(e){e.preventDefault();});
+var pressTimer=null,pressing=false,pressX=0,pressY=0,rateBeforePress=1,wasPausedBeforePress=false,suppressClickUntil=0;
+function cancelPressTimer(){if(pressTimer){clearTimeout(pressTimer);pressTimer=null;}}
+wrap.addEventListener('touchstart',function(e){
+  if(e.target!==v||pressing)return;
+  var t=e.touches[0];pressX=t.clientX;pressY=t.clientY;
+  cancelPressTimer();
+  pressTimer=setTimeout(function(){
+    pressTimer=null;pressing=true;
+    wasPausedBeforePress=v.paused;
+    rateBeforePress=v.playbackRate;
+    if(v.paused)v.play();
+    v.playbackRate=2;
+    rateTip.style.display='block';
+  },450);
+},{passive:true});
+wrap.addEventListener('touchmove',function(e){
+  if(pressing||!pressTimer)return;
+  var t=e.touches[0];
+  if(Math.abs(t.clientX-pressX)>12||Math.abs(t.clientY-pressY)>12)cancelPressTimer();
+},{passive:true});
+function endPress(){
+  cancelPressTimer();
+  if(!pressing)return;
+  pressing=false;
+  v.playbackRate=rateBeforePress;
+  if(wasPausedBeforePress)v.pause();
+  rateTip.style.display='none';
+  suppressClickUntil=Date.now()+500;
+}
+wrap.addEventListener('touchend',endPress,{passive:true});
+wrap.addEventListener('touchcancel',endPress,{passive:true});
 var lastTap=0;
 wrap.addEventListener('click',function(e){
+  if(Date.now()<suppressClickUntil)return;
   if(e.target!==v)return;
   var now=Date.now();
   if(now-lastTap<300){
@@ -1545,7 +1631,7 @@ wrap.addEventListener('click',function(e){
   }else{
     lastTap=now;
     if(topBar.classList.contains('hidden'))showControls();
-    else{topBar.classList.add('hidden');bottomBar.classList.add('hidden');}
+    else hideControls();
   }
 });
 window.__load=function(url,resume,rate,title,showBack,showLines,dm){
@@ -1553,7 +1639,7 @@ window.__load=function(url,resume,rate,title,showBack,showLines,dm){
   document.getElementById('back').style.display=showBack?'block':'none';
   document.getElementById('lines').style.display=showLines?'block':'none';
   danmakuOn=dm!==false;
-  danmakuBtn.classList.toggle('off',!danmakuOn);
+  syncDanmakuBtn();
   spinner.style.display='block';
   v.src=url;
   v.playbackRate=rate||1;
@@ -1582,7 +1668,7 @@ window.__setRate=function(r){
   post('rate',{rate:r});
 };
 window.__setDanmaku=function(on){
-  danmakuOn=!!on;danmakuBtn.classList.toggle('off',!danmakuOn);
+  danmakuOn=!!on;syncDanmakuBtn();
 };
 window.__fullscreen=function(){
   if(v.webkitEnterFullscreen)v.webkitEnterFullscreen();
