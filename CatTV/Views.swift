@@ -73,14 +73,41 @@ final class AppearanceStore: ObservableObject {
     func bump() { revision += 1 }
 }
 
+/// 当前应用图标对应的图片：换图标后资源加载占位图/开机图/Logo 跟着换
+enum CurrentAppIcon {
+    static var thumbName: String {
+        switch UIApplication.shared.alternateIconName {
+        case "AppIconFrog": return "IconThumbFrog"
+        case "AppIconHorse": return "IconThumbHorse"
+        case "AppIconOrange": return "IconThumbOrange"
+        case "AppIconAlpaca": return "IconThumbAlpaca"
+        case "AppIconCow": return "IconThumbCow"
+        default: return "IconThumbBlueCat"
+        }
+    }
+    static var image: UIImage? {
+        UIImage(named: thumbName)
+            ?? UIApplication.shared.alternateIconName.flatMap { UIImage(named: $0) }
+            ?? UIImage(named: "AppIcon")
+    }
+}
+
 struct CowLogo: View {
     var size: CGFloat = 34
+    @State private var iconRevision = 0
     var body: some View {
-        if let icon = UIImage(named: "AppIconCow") ?? UIImage(named: "AppIcon") {
-            Image(uiImage: icon).resizable().scaledToFill()
-                .frame(width: size, height: size).clipped().cornerRadius(size * 0.22)
-        } else {
-            Text("🐄").font(.system(size: size * 0.85))
+        Group {
+            if let icon = CurrentAppIcon.image {
+                Image(uiImage: icon).resizable().scaledToFill()
+                    .frame(width: size, height: size).clipped().cornerRadius(size * 0.22)
+            } else {
+                Text("🐱").font(.system(size: size * 0.85))
+            }
+        }
+        .id(iconRevision)
+        .onReceive(NotificationCenter.default.publisher(
+            for: Notification.Name("cattv.iconChanged"))) { _ in
+            iconRevision += 1
         }
     }
 }
@@ -141,11 +168,11 @@ struct ContentView: View {
                     GlassBackground()
                     VStack(spacing: 16) {
                         if UserDefaults.standard.string(forKey: "cattv.splash.style") != "text",
-                           let icon = UIImage(named: "AppIconCow") ?? UIImage(named: "AppIcon") {
+                           let icon = CurrentAppIcon.image {
                             Image(uiImage: icon).resizable().scaledToFit()
                                 .frame(width: 180, height: 180).cornerRadius(36)
                         } else {
-                            Text("🐄").font(.system(size: 90))
+                            Text("🐱").font(.system(size: 90))
                         }
                         Text(UserDefaults.standard.string(forKey: "cattv.splash.text") ?? "CatTV")
                             .font(.title2.bold()).foregroundColor(Theme.text)
@@ -2336,7 +2363,10 @@ struct SettingsView: View {
                                                 iconMessage = "更换失败：\(error.localizedDescription)"
                                             } else {
                                                 currentIconName = item.1
-                                                iconMessage = "已更换为\(item.0)图标"
+                                                iconMessage = "已更换为\(item.0)图标，加载占位图也跟着换了"
+                                                NotificationCenter.default.post(
+                                                    name: Notification.Name("cattv.iconChanged"),
+                                                    object: nil)
                                             }
                                         }
                                     }
