@@ -752,6 +752,30 @@ struct GestureOverlay: UIViewRepresentable {
 
 // MARK: - 播放页（左播放器 + 右详情栏，截图3样式独立实现）
 
+
+/// 演职员头像：按名拉豆瓣/维基头像（缓存），拉不到显示首字圆圈
+struct CastAvatarView: View {
+    var name: String
+    @State private var image: UIImage?
+    var body: some View {
+        ZStack {
+            Circle().fill(Theme.cardLight).frame(width: 56, height: 56)
+            if let image = image {
+                Image(uiImage: image).resizable().interpolation(.high)
+                    .scaledToFill().frame(width: 56, height: 56)
+                    .clipShape(Circle())
+            } else {
+                Text(String(name.prefix(1))).foregroundColor(Theme.text).font(.headline)
+            }
+        }
+        .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 1).frame(width: 56, height: 56))
+        .task(id: name) {
+            guard let url = await ActorAvatarService.avatarURL(name: name) else { return }
+            image = await PosterCache.load(url, maxPixel: 200)
+        }
+    }
+}
+
 struct PlayPageView: View {
     var item: VodItem
     var source: MediaSource?
@@ -1102,10 +1126,7 @@ struct PlayPageView: View {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 12) {
                 ForEach(Array(names.prefix(8).enumerated()), id: \.offset) { _, name in
                     VStack(spacing: 5) {
-                        ZStack {
-                            Circle().fill(Theme.cardLight).frame(width: 52, height: 52)
-                            Text(String(name.prefix(1))).foregroundColor(Theme.text).font(.headline)
-                        }
+                        CastAvatarView(name: name)
                         Text(name).font(.caption).foregroundColor(Theme.text).lineLimit(1)
                     }
                 }

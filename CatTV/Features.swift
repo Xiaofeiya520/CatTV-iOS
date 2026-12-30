@@ -143,6 +143,106 @@ enum DoubanService {
     }
 }
 
+
+// MARK: - 演员头像（豆瓣影人优先，维基百科兜底；TMDB 需 API Key 不内置）
+// 按演员名拉头像地址，成功地址持久缓存，失败本会话内不再重复请求；
+// 拉不到时界面显示首字圆圈，不编造头像。
+
+enum ActorAvatarService {
+    private static let defaultsKey = "cattv.actorAvatars.v1"
+    private static let memory = NSCache<NSString, NSString>()
+    private static let lock = NSLock()
+
+    static func cleanName(_ raw: String) -> String {
+        var name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        for open in ["（", "("] {
+            if let idx = name.firstIndex(of: Character(open)) {
+                name = String(name[name.startIndex..<idx])
+            }
+        }
+        name = name.trimmingCharacters(in: .whitespaces)
+        if name.hasSuffix("等") { name = String(name.dropLast()) }
+        return name.trimmingCharacters(in: .whitespaces)
+    }
+
+    static func avatarURL(name rawName: String) async -> String? {
+        let name = cleanName(rawName)
+        guard name.count >= 2 else { return nil }
+        if let hit = memory.object(forKey: name as NSString) {
+            return hit.length == 0 ? nil : (hit as String)
+        }
+        lock.lock()
+        let stored = (UserDefaults.standard.dictionary(forKey: defaultsKey) as? [String: String]) ?? [:]
+        lock.unlock()
+        if let url = stored[name], !url.isEmpty {
+            memory.setObject(url as NSString, forKey: name as NSString)
+            return url
+        }
+        var found = await doubanAvatar(name: name)
+        if found == nil { found = await wikipediaAvatar(name: name) }
+        if let url = found {
+            memory.setObject(url as NSString, forKey: name as NSString)
+            lock.lock()
+            var dict = (UserDefaults.standard.dictionary(forKey: defaultsKey) as? [String: String]) ?? [:]
+            if dict.count > 600 { dict.removeAll() }
+            dict[name] = url
+            UserDefaults.standard.set(dict, forKey: defaultsKey)
+            lock.unlock()
+            return url
+        }
+        memory.setObject("" as NSString, forKey: name as NSString)
+        return nil
+    }
+
+    /// 豆瓣搜索联想接口：影人结果带头像图，只认姓名完全一致的影人
+    private static func doubanAvatar(name: String) async -> String? {
+        let q = name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? name
+        guard let url = URL(string: "https://movie.douban.com/j/subject_suggest?q=\(q)") else { return nil }
+        var req = Net.request(url, timeout: 10)
+        req.setValue("https://movie.douban.com/", forHTTPHeaderField: "Referer")
+        guard let (data, response) = try? await FastNet.session.data(for: req),
+              let http = response as? HTTPURLResponse, http.statusCode == 200,
+              let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return nil }
+        for item in list {
+            let type = (item["type"] as? String) ?? ""
+            let title = ((item["title"] as? String) ?? "").trimmingCharacters(in: .whitespaces)
+            let img = (item["img"] as? String) ?? ""
+            guard type == "celebrity", title == name, img.hasPrefix("http") else { continue }
+            // personage/celebrity 的 m 图升级 l 图更清晰，失败时 PosterCache 回退原图逻辑不适用，
+            // 故只升级 personage（实测存在），celebrity 保持 m 图
+            if img.contains("/personage/m/") {
+                return img.replacingOccurrences(of: "/personage/m/", with: "/personage/l/")
+            }
+            return img
+        }
+        return nil
+    }
+
+    /// 维基百科兜底：中文站按名搜索，只认标题与姓名一致且带缩略图的条目
+    private static func wikipediaAvatar(name: String) async -> String? {
+        let q = name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? name
+        let urlString = "https://zh.wikipedia.org/w/api.php?action=query&format=json&prop=pageimages&piprop=thumbnail&pithumbsize=240&generator=search&gsrsearch=\(q)&gsrlimit=5"
+        guard let url = URL(string: urlString) else { return nil }
+        let req = Net.request(url, timeout: 10)
+        guard let (data, response) = try? await FastNet.session.data(for: req),
+              let http = response as? HTTPURLResponse, http.statusCode == 200,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let query = obj["query"] as? [String: Any],
+              let pages = query["pages"] as? [String: [String: Any]] else { return nil }
+        let sorted = pages.values.sorted {
+            (($0["index"] as? NSNumber)?.intValue ?? 99) < (($1["index"] as? NSNumber)?.intValue ?? 99)
+        }
+        for page in sorted {
+            let title = (page["title"] as? String) ?? ""
+            guard title == name || title.hasPrefix(name + " "),
+                  let thumb = page["thumbnail"] as? [String: Any],
+                  let source = thumb["source"] as? String, source.hasPrefix("http") else { continue }
+            return source
+        }
+        return nil
+    }
+}
+
 // MARK: - 网盘源（WebDAV / Alist 完整；阿里/夸克分享链接解析）
 
 struct CloudFile: Identifiable {
