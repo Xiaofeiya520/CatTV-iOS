@@ -830,7 +830,7 @@ struct HomeView: View {
         }
     }
 
-    // 顶部：已删除顶部分类行，只保留多源选择；搜索在单独导航
+    // 顶部：已删除顶部分类行，只保留多源选择；搜索在单独导航（v3.2）
     private var topBar: some View {
         HStack(spacing: 14) {
             Spacer()
