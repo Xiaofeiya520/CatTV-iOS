@@ -119,6 +119,12 @@ final class SourceStore: ObservableObject {
     }
     func toggleCMSSelection(_ source: MediaSource) {
         guard !sourceLocked else { return }
+        // 选源列表显示全部点播源（含已禁用/已失效）；点选即重新启用，避免导入了却选不了
+        if let i = sources.firstIndex(where: { $0.id == source.id }),
+           !sources[i].enabled || sources[i].stale {
+            sources[i].enabled = true
+            sources[i].stale = false
+        }
         var set = Set(selectedCMSSources.map { $0.id })
         if set.contains(source.id) {
             set.remove(source.id)
@@ -133,6 +139,11 @@ final class SourceStore: ObservableObject {
     /// 全部选取：所有启用的点播源一起拉取
     func selectAllCMS() {
         guard !sourceLocked else { return }
+        // 全部选取包含已禁用/已失效的点播源，一并重新启用
+        for i in sources.indices where sources[i].type == .cms {
+            sources[i].enabled = true
+            sources[i].stale = false
+        }
         let all = cmsSources
         guard !all.isEmpty else { return }
         selectedCMSIDs = Set(all.map { $0.id })
@@ -188,8 +199,14 @@ final class SourceStore: ObservableObject {
     @discardableResult
     func addImported(_ newSources: [MediaSource]) -> Int {
         var added = 0
-        for src in newSources where !sources.contains(where: { $0.url == src.url && $0.type == src.type }) {
-            sources.append(src); added += 1
+        for src in newSources {
+            if let i = sources.firstIndex(where: { $0.url == src.url && $0.type == src.type }) {
+                // 重复导入也重新启用，避免源在列表里却被过滤掉显示 0/0
+                sources[i].enabled = true
+                sources[i].stale = false
+            } else {
+                sources.append(src); added += 1
+            }
         }
         if sourceLocked { applyAllCMSSources() }
         else { autoSelectIfNone(preferring: newSources.first(where: { $0.type == .cms })) }
@@ -255,9 +272,9 @@ final class SourceStore: ObservableObject {
             src.subscriptionID = sub.id
             src.stale = false
             if let i = updated.firstIndex(where: { $0.url == src.url && $0.type == src.type }) {
-                // 已存在：保留用户启用状态与 id，更新名称/分组/失效标记
+                // 已存在：保留 id；手动导入重新启用（自动刷新保留用户禁用状态）
                 src.id = updated[i].id
-                src.enabled = updated[i].enabled
+                src.enabled = autoSelect ? true : updated[i].enabled
                 updated[i] = src
             } else {
                 updated.append(src); added += 1

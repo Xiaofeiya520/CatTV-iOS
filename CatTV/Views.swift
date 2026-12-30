@@ -720,8 +720,10 @@ struct SourcePickerView: View {
 
     private var groups: [(name: String, sources: [MediaSource])] {
         var result: [(String, [MediaSource])] = []
-        let filtered = store.cmsSources.filter {
+        // 显示全部点播源（含已禁用/已失效），不然导入成功却显示 0/0 空白
+        let filtered = store.allCMSSources.filter {
             keyword.isEmpty || $0.name.localizedCaseInsensitiveContains(keyword)
+                || $0.url.localizedCaseInsensitiveContains(keyword)
         }
         for sub in store.subscriptions {
             let items = filtered.filter { $0.subscriptionID == sub.id }
@@ -768,7 +770,7 @@ struct SourcePickerView: View {
                     .buttonStyle(.plain)
                     .disabled(store.sourceLocked)
                     .opacity(store.sourceLocked ? 0.45 : 1)
-                    Text("已选 \(store.selectedCMSSources.count) / \(store.cmsSources.count) 个源")
+                    Text("已选 \(store.selectedCMSSources.count) / \(store.allCMSSources.count) 个源")
                         .font(.caption).foregroundColor(Theme.secondary)
                     Spacer()
                     Button {
@@ -789,6 +791,23 @@ struct SourcePickerView: View {
                 }
                 .padding(.horizontal, 16).padding(.vertical, 10)
                 List {
+                    if groups.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(store.allCMSSources.isEmpty
+                                 ? "还没有点播源" : "没有匹配的源")
+                                .font(.headline).foregroundColor(Theme.text)
+                            if store.allCMSSources.isEmpty && !store.sources.isEmpty {
+                                Text("已导入的源里没有点播源：直播 \(store.allLiveSources.count) 个、弹幕 \(store.allDanmakuSources.count) 个。点播源需要 type=1 苹果CMS 站点，请到设置里重新导入 JSON 配置。")
+                                    .font(.subheadline).foregroundColor(Theme.secondary)
+                            } else if store.allCMSSources.isEmpty {
+                                Text("到设置里导入 JSON 配置或添加苹果CMS源后，这里会显示。")
+                                    .font(.subheadline).foregroundColor(Theme.secondary)
+                            }
+                        }
+                        .padding(.vertical, 12)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                    }
                     ForEach(groups, id: \.name) { group in
                         Section(header: Text("\(group.name) · \(group.sources.count) 个源")) {
                             ForEach(group.sources) { src in
@@ -807,7 +826,9 @@ struct SourcePickerView: View {
                                         }
                                         Spacer()
                                         if src.stale {
-                                            Text("已失效").font(.caption2).foregroundColor(.orange)
+                                            Text("已失效·点选恢复").font(.caption2).foregroundColor(.orange)
+                                        } else if !src.enabled {
+                                            Text("已禁用·点选启用").font(.caption2).foregroundColor(.orange)
                                         }
                                     }
                                     .contentShape(Rectangle())
@@ -4128,7 +4149,7 @@ struct AddSourceView: View {
                 let result = try await TVBoxService.load(input: trimmed)
                 let outcome = store.applySubscription(
                     name: configName, url: "", autoUpdate: false, result: result)
-                lines.append("导入完成：共 \(outcome.total) 个源（新增 \(outcome.added)），跳过 \(result.skipped) 个 JS/JAR/XML 站点，已按配置名分组。")
+                lines.append("导入完成：点播 \(result.cmsSites.count) 个、直播 \(result.liveSources.count) 个、弹幕 \(result.danmakuSources.count) 个（新增 \(outcome.added)），跳过 \(result.skipped) 个 JS/JAR/XML 站点，已按配置名分组。")
             } catch {
                 lines.append("导入失败：\(error.localizedDescription)，请检查 JSON 文本。")
             }
@@ -4146,7 +4167,7 @@ struct AddSourceView: View {
                     let result = try await TVBoxService.load(input: link)
                     let outcome = store.applySubscription(
                         name: name, url: link, autoUpdate: autoUpdate, result: result)
-                    lines.append("「\(name.isEmpty ? link : name)」导入完成：共 \(outcome.total) 个源（新增 \(outcome.added)，失效 \(outcome.stale)），跳过 \(result.skipped) 个。")
+                    lines.append("「\(name.isEmpty ? link : name)」导入完成：点播 \(result.cmsSites.count) 个、直播 \(result.liveSources.count) 个、弹幕 \(result.danmakuSources.count) 个（新增 \(outcome.added)，失效 \(outcome.stale)），跳过 \(result.skipped) 个。")
                 } catch {
                     lines.append("「\(link)」导入失败：\(error.localizedDescription)")
                 }

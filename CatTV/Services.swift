@@ -410,9 +410,22 @@ enum TVBoxService {
             for site in sites {
                 let type = Int(stringValue(site["type"])) ?? -1
                 let name = stringValue(site["name"]).isEmpty ? stringValue(site["key"]) : stringValue(site["name"])
-                let api = stringValue(site["api"]).trimmingCharacters(in: .whitespaces)
-                // 只导入 type=1 苹果CMS 站点；type=3 JS/JAR、type=0 XML 在 iOS 上跳过
-                if type == 1 && api.hasPrefix("http") {
+                var api = stringValue(site["api"]).trimmingCharacters(in: .whitespaces)
+                // api 相对地址/缺协议时补全；XML 入口去掉 /at/xml 走 JSON 接口
+                if !api.isEmpty && !api.hasPrefix("http") && !api.hasPrefix("csp_") {
+                    if let base = baseURL, let resolved = URL(string: api, relativeTo: base)?.absoluteString,
+                       resolved.hasPrefix("http") {
+                        api = resolved
+                    } else if api.contains(".") && api.contains("/") {
+                        api = "https://" + api
+                    }
+                }
+                if api.hasSuffix("/at/xml") { api = String(api.dropLast("/at/xml".count)) }
+                if api.hasSuffix("/at/xml/") { api = String(api.dropLast("/at/xml/".count)) }
+                // type=1 苹果CMS；部分配置 type 缺失/写错但 api 是苹果CMS 接口也导入，
+                // 不然导入成功却一个点播源都没有；type=3 JS/JAR 仍跳过
+                let looksCMS = api.contains("api.php/provide/vod") || api.contains("/provide/vod")
+                if api.hasPrefix("http") && (type == 1 || (type != 3 && looksCMS)) {
                     result.cmsSites.append(MediaSource(name: name.isEmpty ? "CMS站点" : name, url: api, type: .cms))
                 } else {
                     result.skipped += 1
