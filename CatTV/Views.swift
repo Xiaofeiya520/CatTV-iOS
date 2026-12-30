@@ -101,7 +101,7 @@ enum CurrentAppIcon {
     }
 }
 
-struct CowLogo: View {
+struct AppIconLogo: View {
     var size: CGFloat = 34
     @State private var iconRevision = 0
     var body: some View {
@@ -206,7 +206,7 @@ struct ContentView: View {
 
     private var sidebar: some View {
         VStack(spacing: 6) {
-            Button { tab = .home } label: { CowLogo(size: 40) }
+            Button { tab = .home } label: { AppIconLogo(size: 40) }
                 .buttonStyle(.plain).padding(.vertical, 12)
                 .accessibilityLabel("返回首页")
             ForEach([AppTab.home, .search, .live, .mine]) { t in
@@ -462,7 +462,7 @@ struct EmptySourceView: View {
     var text: String
     var body: some View {
         VStack(spacing: 12) {
-            CowLogo(size: 72)
+            AppIconLogo(size: 72)
             Text(text).foregroundColor(Theme.secondary).multilineTextAlignment(.center)
             Text("到「设置」里添加你自己的源").font(.footnote).foregroundColor(Theme.secondary)
         }.padding()
@@ -518,7 +518,7 @@ struct PosterImage: View {
                     if let image = image {
                         Image(uiImage: image).resizable().scaledToFill()
                     } else {
-                        Theme.cardLight.overlay(CowLogo(size: 34))
+                        Theme.cardLight.overlay(AppIconLogo(size: 34))
                     }
                 }
             )
@@ -1513,7 +1513,7 @@ struct MineView: View {
     private var favoritesList: some View {
         if favorites.items.isEmpty {
             VStack(spacing: 12) {
-                CowLogo(size: 72)
+                AppIconLogo(size: 72)
                 Text("还没有收藏").foregroundColor(Theme.secondary)
                 Text("在播放页点「收藏」，影片会出现在这里")
                     .font(.footnote).foregroundColor(Theme.secondary)
@@ -1626,7 +1626,7 @@ struct MineView: View {
     private var historyList: some View {
         if history.records.isEmpty {
             VStack(spacing: 12) {
-                CowLogo(size: 72)
+                AppIconLogo(size: 72)
                 Text("还没有观看记录").foregroundColor(Theme.secondary)
                 Text("播放过的影片会出现在这里，首页也能继续观看")
                     .font(.footnote).foregroundColor(Theme.secondary)
@@ -1775,7 +1775,7 @@ struct ResolvedPlayView: View {
                              initialEpisodeName: initialEpisodeName)
             } else {
                 VStack(spacing: 14) {
-                    CowLogo(size: 64)
+                    AppIconLogo(size: 64)
                     ProgressView()
                     Text(status).foregroundColor(Theme.secondary)
                     Text(item.name).font(.headline).foregroundColor(Theme.text)
@@ -2131,7 +2131,7 @@ struct SettingsView: View {
     @AppStorage("cattv.danmaku.defaultOn") private var danmakuDefaultOn = true
     @AppStorage("cattv.playback.autoNext") private var autoNext = true
     @AppStorage("cattv.splash.text") private var splashText = "CatTV"
-    @AppStorage("cattv.splash.style") private var splashStyle = "cow"
+    @AppStorage("cattv.splash.style") private var splashStyle = "icon"
     @State private var currentIconName: String? = CurrentAppIcon.savedName
     @State private var iconMessage: String?
     @State private var cloudKind = "webdav"
@@ -2425,10 +2425,11 @@ struct SettingsView: View {
                         .foregroundColor(Theme.text)
                         .padding(10).background(.thinMaterial).cornerRadius(9)
                     Picker("开机样式", selection: $splashStyle) {
-                        Text("应用图标大图").tag("cow")
+                        Text("应用图标大图").tag("icon")
                         Text("简洁文字").tag("text")
                         Text("关闭").tag("off")
                     }.pickerStyle(.segmented)
+                        .onAppear { if splashStyle == "cow" { splashStyle = "icon" } }
                 }
     }
 
@@ -2446,7 +2447,7 @@ struct SettingsView: View {
     private var aboutSection: some View {
                 card(title: "关于", note: nil) {
                     HStack(spacing: 12) {
-                        CowLogo(size: 44)
+                        AppIconLogo(size: 44)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("CatTV").font(.headline).foregroundColor(Theme.text)
                             Text("开发者：FeiXiaofei").font(.caption).foregroundColor(Theme.secondary)
