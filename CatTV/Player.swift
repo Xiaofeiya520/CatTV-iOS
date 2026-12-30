@@ -303,8 +303,17 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
 
     func toggle() {
         guard !stopped else { return }
-        if isPlaying { js("window.__pause()"); isPlaying = false }
-        else { js("window.__play()"); isPlaying = true }
+        if isPlaying { pause() } else { play() }
+    }
+
+    func play() {
+        guard !stopped else { return }
+        js("window.__play()"); isPlaying = true
+    }
+
+    func pause() {
+        guard !stopped else { return }
+        js("window.__pause()"); isPlaying = false
     }
 
     func seek(to seconds: Double) {
@@ -978,6 +987,10 @@ struct PlayPageView: View {
                 } else {
                     Text("这个源没有返回可播放地址").foregroundColor(Theme.secondary).font(.subheadline)
                 }
+                WatchTogetherSection(controller: controller, title: shown.name,
+                                     episode: currentEpisode?.name ?? "") { episodeName in
+                    syncEpisode(named: episodeName)
+                }
                 if !shown.actor.isEmpty || !shown.director.isEmpty {
                     castSection
                 }
@@ -1517,6 +1530,23 @@ struct PlayPageView: View {
         saveProgress()
         episodeIndex = index
         playCurrent(resume: true)
+    }
+
+    /// 一起看：观众跟随房主切到同一集（集名/集数定位，跨线路找）
+    private func syncEpisode(named name: String) {
+        let digits = name.filter { $0.isNumber }
+        for (gi, group) in groups.enumerated() {
+            for (ei, ep) in group.episodes.enumerated()
+            where ep.name == name || (!digits.isEmpty && ep.name.filter { $0.isNumber } == digits) {
+                if gi == groupIndex && ei == episodeIndex { return }
+                saveProgress()
+                groupIndex = gi
+                episodeIndex = ei
+                episodePage = ei / 20
+                playCurrent(resume: false)
+                return
+            }
+        }
     }
 
     /// 所有线路并行探测分辨率（取每条线路第一集 m3u8 清单）

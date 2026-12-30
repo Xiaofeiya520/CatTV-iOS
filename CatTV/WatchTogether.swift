@@ -1,0 +1,632 @@
+import SwiftUI
+import UIKit
+
+// MARK: - 一起看（v4.6）
+//
+// 无自建服务器：走公共 MQTT broker（EMQX 优先、HiveMQ 兜底）的 WebSocket 通道，
+// 房间码即 topic 后缀。房主权威：房主广播播放状态（集数/进度/播放暂停/倍速），
+// 观众自动跟随；双方可聊天。公共通道无鉴权，知道房间码的人都能进，
+// 所以房间码不要公开发。观众需先打开同一部影片再加入。
+
+struct WatchChatMessage: Identifiable {
+    var id: String
+    var sender: String
+    var name: String
+    var text: String
+    var isSystem: Bool
+    var date: Date
+}
+
+private struct WatchPayload: Codable {
+    var id: String
+    var sender: String
+    var name: String
+    var kind: String // state / chat / hello / presence / bye
+    var text: String?
+    var title: String?
+    var episode: String?
+    var position: Double?
+    var playing: Bool?
+    var rate: Double?
+    var ts: Double
+}
+
+// MARK: - 最小 MQTT 3.1.1 客户端（WebSocket，QoS 0）
+
+final class MQTTWSClient: NSObject, URLSessionWebSocketDelegate {
+    var onMessage: ((Data) -> Void)?
+    var onStatus: ((Bool, String) -> Void)?
+
+    private static let brokers = [
+        "wss://broker.emqx.io:8084/mqtt",
+        "wss://broker.hivemq.com:8884/mqtt"
+    ]
+    private var brokerIndex = 0
+    private var session: URLSession?
+    private var task: URLSessionWebSocketTask?
+    private var topic = ""
+    private var buffer: [UInt8] = []
+    private var intentionalClose = false
+    private var connected = false
+    private var pingTimer: Timer?
+    private var reconnectWork: DispatchWorkItem?
+
+    func connect(topic: String) {
+        self.topic = topic
+        intentionalClose = false
+        openSocket()
+    }
+
+    func disconnect() {
+        intentionalClose = true
+        reconnectWork?.cancel(); reconnectWork = nil
+        pingTimer?.invalidate(); pingTimer = nil
+        task?.cancel(with: .normalClosure, reason: nil)
+        task = nil
+        session?.invalidateAndCancel(); session = nil
+        connected = false
+        buffer = []
+    }
+
+    private func openSocket() {
+        guard let url = URL(string: Self.brokers[brokerIndex]) else { return }
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 15
+        let session = URLSession(configuration: config, delegate: self, delegateQueue: .main)
+        self.session = session
+        var request = URLRequest(url: url)
+        request.setValue("mqtt", forHTTPHeaderField: "Sec-WebSocket-Protocol")
+        let task = session.webSocketTask(with: request)
+        self.task = task
+        buffer = []
+        task.resume()
+        receiveLoop()
+    }
+
+    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask,
+                    didOpenWithProtocol chosenProtocol: String?) {
+        // CONNECT：MQTT 3.1.1，clean session，keepalive 60s
+        var body: [UInt8] = []
+        body += Self.utf8Field("MQTT")
+        body += [0x04, 0x02, 0x00, 0x3C]
+        body += Self.utf8Field("cattv-" + UUID().uuidString.prefix(12))
+        sendPacket(header: 0x10, body: body)
+    }
+
+    func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask,
+                    didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
+        handleDrop()
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if error != nil { handleDrop() }
+    }
+
+    private func handleDrop() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.handleDrop() }
+            return
+        }
+        guard !intentionalClose else { return }
+        let wasConnected = connected
+        connected = false
+        pingTimer?.invalidate(); pingTimer = nil
+        task = nil
+        session?.invalidateAndCancel(); session = nil
+        onStatus?(false, wasConnected ? "连接断开，重连中…" : "连接失败，换线路重试…")
+        brokerIndex = (brokerIndex + 1) % Self.brokers.count
+        reconnectWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, !self.intentionalClose else { return }
+            self.openSocket()
+        }
+        reconnectWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: work)
+    }
+
+    private func receiveLoop() {
+        task?.receive { [weak self] result in
+            guard let self = self, !self.intentionalClose else { return }
+            switch result {
+            case .success(let message):
+                switch message {
+                case .data(let data): self.buffer += [UInt8](data)
+                case .string(let text): self.buffer += [UInt8](text.utf8)
+                @unknown default: break
+                }
+                self.parseBuffer()
+                self.receiveLoop()
+            case .failure:
+                self.handleDrop()
+            }
+        }
+    }
+
+    private func parseBuffer() {
+        while true {
+            guard buffer.count >= 2 else { return }
+            // 解析剩余长度（变长编码）
+            var multiplier = 1
+            var remaining = 0
+            var index = 1
+            var lengthComplete = false
+            while index < buffer.count && index <= 4 {
+                let byte = buffer[index]
+                remaining += Int(byte & 0x7F) * multiplier
+                multiplier *= 128
+                index += 1
+                if byte & 0x80 == 0 { lengthComplete = true; break }
+            }
+            guard lengthComplete else { return }
+            guard buffer.count >= index + remaining else { return }
+            let header = buffer[0]
+            let body = Array(buffer[index..<(index + remaining)])
+            buffer.removeFirst(index + remaining)
+            handlePacket(header: header, body: body)
+        }
+    }
+
+    private func handlePacket(header: UInt8, body: [UInt8]) {
+        switch header & 0xF0 {
+        case 0x20: // CONNACK
+            guard body.count >= 2, body[1] == 0 else {
+                onStatus?(false, "连接被拒绝，重连中…")
+                handleDrop()
+                return
+            }
+            // SUBSCRIBE QoS 0
+            var sub: [UInt8] = [0x00, 0x01]
+            sub += Self.utf8Field(topic)
+            sub += [0x00]
+            sendPacket(header: 0x82, body: sub)
+            connected = true
+            onStatus?(true, "已连接")
+            pingTimer?.invalidate()
+            pingTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+                self?.sendPacket(header: 0xC0, body: [])
+            }
+        case 0x30: // PUBLISH
+            guard body.count >= 2 else { return }
+            let topicLength = Int(body[0]) << 8 | Int(body[1])
+            var offset = 2 + topicLength
+            let qos = (header >> 1) & 0x03
+            if qos > 0 { offset += 2 }
+            guard offset <= body.count else { return }
+            onMessage?(Data(body[offset...]))
+        default:
+            break // SUBACK / PINGRESP 等忽略
+        }
+    }
+
+    func publish(_ payload: Data) {
+        guard connected else { return }
+        var body = Self.utf8Field(topic)
+        body += [UInt8](payload)
+        sendPacket(header: 0x30, body: body)
+    }
+
+    private func sendPacket(header: UInt8, body: [UInt8]) {
+        var packet: [UInt8] = [header]
+        var length = body.count
+        repeat {
+            var byte = UInt8(length % 128)
+            length /= 128
+            if length > 0 { byte |= 0x80 }
+            packet.append(byte)
+        } while length > 0
+        packet += body
+        task?.send(.data(Data(packet))) { [weak self] error in
+            if error != nil { self?.handleDrop() }
+        }
+    }
+
+    private static func utf8Field(_ text: String) -> [UInt8] {
+        let bytes = [UInt8](text.utf8)
+        return [UInt8(bytes.count >> 8), UInt8(bytes.count & 0xFF)] + bytes
+    }
+}
+
+// MARK: - 一起看管理器
+
+final class WatchTogetherManager: ObservableObject {
+    @Published var roomCode = ""
+    @Published var isHost = false
+    @Published var connected = false
+    @Published var statusText = ""
+    @Published var messages: [WatchChatMessage] = []
+    @Published var memberCount = 0
+    @Published var notice = ""
+    @Published var nickname: String {
+        didSet { UserDefaults.standard.set(nickname, forKey: "cattv.watch.nickname") }
+    }
+
+    weak var controller: PlayerController?
+    var title = ""
+    var episode = ""
+    var onSyncEpisode: ((String) -> Void)?
+
+    private let client = MQTTWSClient()
+    private let senderID = UUID().uuidString
+    private var timer: Timer?
+    private var presence: [String: (name: String, date: Date)] = [:]
+    private var seenChatIDs = Set<String>()
+    private var lastBroadcastAt = Date.distantPast
+    private var lastPresenceAt = Date.distantPast
+    private var lastPlaying: Bool?
+    private var lastPosition: Double = 0
+    private var lastEpisode = ""
+
+    var inRoom: Bool { !roomCode.isEmpty }
+
+    init(controller: PlayerController) {
+        self.controller = controller
+        if let saved = UserDefaults.standard.string(forKey: "cattv.watch.nickname"), !saved.isEmpty {
+            nickname = saved
+        } else {
+            nickname = "猫友\(Int.random(in: 100...999))"
+        }
+        client.onStatus = { [weak self] ok, text in
+            guard let self = self else { return }
+            self.connected = ok
+            self.statusText = text
+            if ok {
+                self.send(kind: self.isHost ? "state" : "hello")
+                if self.isHost { self.broadcastState(force: true) }
+            }
+        }
+        client.onMessage = { [weak self] data in self?.handle(data) }
+    }
+
+    deinit {
+        timer?.invalidate()
+        client.disconnect()
+    }
+
+    func createRoom() {
+        let charset = Array("ABCDEFGHJKMNPQRSTUVWXYZ23456789")
+        let code = String((0..<6).map { _ in charset.randomElement() ?? "A" })
+        join(code: code, asHost: true)
+    }
+
+    func joinRoom(code raw: String) -> Bool {
+        let code = raw.uppercased().filter { $0.isLetter || $0.isNumber }
+        guard code.count == 6 else {
+            statusText = "房间码是 6 位"
+            return false
+        }
+        join(code: code, asHost: false)
+        return true
+    }
+
+    private func join(code: String, asHost: Bool) {
+        leave(sendBye: false)
+        roomCode = code
+        isHost = asHost
+        messages = []
+        seenChatIDs = []
+        presence = [senderID: (nickname, Date())]
+        memberCount = 1
+        notice = ""
+        statusText = "连接中…"
+        lastPlaying = nil
+        lastEpisode = episode
+        client.connect(topic: "cattv/watch/v1/" + code)
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            self?.tick()
+        }
+        appendSystem(asHost ? "房间已创建，把房间码发给朋友" : "已加入房间，等待房主同步…")
+    }
+
+    func leave(sendBye: Bool = true) {
+        if inRoom && sendBye { send(kind: "bye") }
+        timer?.invalidate(); timer = nil
+        client.disconnect()
+        roomCode = ""
+        isHost = false
+        connected = false
+        statusText = ""
+        notice = ""
+        memberCount = 0
+        presence = [:]
+    }
+
+    func sendChat(_ raw: String) {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard inRoom, !text.isEmpty else { return }
+        let payload = makePayload(kind: "chat", text: String(text.prefix(200)))
+        publish(payload)
+        appendChat(id: payload.id, sender: senderID, name: nickname, text: payload.text ?? text)
+    }
+
+    private func tick() {
+        guard inRoom else { return }
+        let now = Date()
+        presence[senderID] = (nickname, now)
+        presence = presence.filter { now.timeIntervalSince($0.value.date) < 25 }
+        memberCount = max(1, presence.count)
+        guard connected, let controller = controller else { return }
+        if isHost {
+            let playingChanged = lastPlaying != nil && lastPlaying != controller.isPlaying
+            let seeked = controller.isPlaying
+                ? abs(controller.current - (lastPosition + 1)) > 2.5
+                : abs(controller.current - lastPosition) > 2.5
+            let episodeChanged = episode != lastEpisode
+            if playingChanged || seeked || episodeChanged
+                || now.timeIntervalSince(lastBroadcastAt) >= 3 {
+                broadcastState(force: true)
+            }
+            lastPlaying = controller.isPlaying
+            lastPosition = controller.current
+            lastEpisode = episode
+        } else if now.timeIntervalSince(lastPresenceAt) >= 10 {
+            lastPresenceAt = now
+            send(kind: "presence")
+        }
+    }
+
+    private func broadcastState(force: Bool) {
+        guard isHost, connected, let controller = controller else { return }
+        lastBroadcastAt = Date()
+        var payload = makePayload(kind: "state")
+        payload.title = title
+        payload.episode = episode
+        payload.position = controller.current
+        payload.playing = controller.isPlaying
+        payload.rate = Double(controller.rate)
+        publish(payload)
+    }
+
+    private func makePayload(kind: String, text: String? = nil) -> WatchPayload {
+        WatchPayload(id: UUID().uuidString, sender: senderID, name: nickname,
+                     kind: kind, text: text, title: nil, episode: nil,
+                     position: nil, playing: nil, rate: nil,
+                     ts: Date().timeIntervalSince1970)
+    }
+
+    private func send(kind: String) { publish(makePayload(kind: kind)) }
+
+    private func publish(_ payload: WatchPayload) {
+        guard let data = try? JSONEncoder().encode(payload) else { return }
+        client.publish(data)
+    }
+
+    private func handle(_ data: Data) {
+        guard let payload = try? JSONDecoder().decode(WatchPayload.self, from: data),
+              payload.sender != senderID else { return }
+        let isNew = presence[payload.sender] == nil
+        presence[payload.sender] = (payload.name, Date())
+        memberCount = max(1, presence.count)
+        switch payload.kind {
+        case "hello":
+            appendSystem("\(payload.name) 加入了房间")
+            if isHost { broadcastState(force: true) }
+        case "bye":
+            presence.removeValue(forKey: payload.sender)
+            memberCount = max(1, presence.count)
+            appendSystem("\(payload.name) 离开了房间")
+        case "chat":
+            if let text = payload.text, !text.isEmpty {
+                appendChat(id: payload.id, sender: payload.sender, name: payload.name, text: text)
+            }
+        case "state":
+            if isNew && !isHost { appendSystem("已同步到房主进度") }
+            if !isHost { applyState(payload) }
+        default:
+            break
+        }
+    }
+
+    private func applyState(_ payload: WatchPayload) {
+        guard let controller = controller else { return }
+        if let hostTitle = payload.title, !hostTitle.isEmpty, hostTitle != title {
+            notice = "房主在看《\(hostTitle)》，你打开的是《\(title)》，先打开同一部片"
+            return
+        }
+        notice = ""
+        if let hostEpisode = payload.episode, !hostEpisode.isEmpty, hostEpisode != episode {
+            onSyncEpisode?(hostEpisode)
+            return // 切集后等下一条状态再对齐进度
+        }
+        if let rate = payload.rate, abs(Double(controller.rate) - rate) > 0.01 {
+            controller.setRate(Float(rate))
+        }
+        if let position = payload.position {
+            var target = position
+            if payload.playing == true {
+                let elapsed = Date().timeIntervalSince1970 - payload.ts
+                if elapsed > 0 && elapsed < 3 { target += elapsed }
+            }
+            if abs(controller.current - target) > 2.5 {
+                controller.seek(to: target)
+            }
+        }
+        if let playing = payload.playing, playing != controller.isPlaying {
+            if playing { controller.play() } else { controller.pause() }
+        }
+    }
+
+    private func appendChat(id: String, sender: String, name: String, text: String) {
+        guard seenChatIDs.insert(id).inserted else { return }
+        messages.append(WatchChatMessage(id: id, sender: sender, name: name,
+                                         text: text, isSystem: false, date: Date()))
+        if messages.count > 80 { messages.removeFirst(messages.count - 80) }
+    }
+
+    private func appendSystem(_ text: String) {
+        messages.append(WatchChatMessage(id: UUID().uuidString, sender: "",
+                                         name: "", text: text, isSystem: true, date: Date()))
+        if messages.count > 80 { messages.removeFirst(messages.count - 80) }
+    }
+}
+
+// MARK: - 一起看界面（播放页详情栏内）
+
+struct WatchTogetherSection: View {
+    @ObservedObject var controller: PlayerController
+    var title: String
+    var episode: String
+    var onSyncEpisode: (String) -> Void
+    @StateObject private var manager: WatchTogetherManager
+    @State private var joinCode = ""
+    @State private var chatText = ""
+    @State private var copied = false
+
+    init(controller: PlayerController, title: String, episode: String,
+         onSyncEpisode: @escaping (String) -> Void) {
+        self.controller = controller
+        self.title = title
+        self.episode = episode
+        self.onSyncEpisode = onSyncEpisode
+        _manager = StateObject(wrappedValue: WatchTogetherManager(controller: controller))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text("一起看").font(.headline).foregroundColor(Theme.text)
+                if manager.inRoom {
+                    Text(manager.isHost ? "房主" : "观众")
+                        .font(.caption2).fontWeight(.bold).foregroundColor(Theme.accent)
+                        .padding(.horizontal, 8).padding(.vertical, 3).liquidGlass(cornerRadius: 8)
+                    Text("\(manager.memberCount) 人")
+                        .font(.caption).foregroundColor(Theme.secondary)
+                }
+                Spacer()
+                if !manager.statusText.isEmpty {
+                    Text(manager.statusText).font(.caption2).foregroundColor(Theme.secondary)
+                }
+            }
+            if manager.inRoom {
+                roomView
+            } else {
+                lobbyView
+            }
+        }
+        .onAppear { syncContext() }
+        .onChange(of: title) { _ in syncContext() }
+        .onChange(of: episode) { _ in syncContext() }
+    }
+
+    private func syncContext() {
+        manager.controller = controller
+        manager.title = title
+        manager.episode = episode
+        manager.onSyncEpisode = onSyncEpisode
+    }
+
+    private var lobbyView: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text("昵称").font(.caption).foregroundColor(Theme.secondary)
+                TextField("昵称", text: $manager.nickname)
+                    .font(.subheadline).foregroundColor(Theme.text)
+                    .padding(.horizontal, 10).padding(.vertical, 7).liquidGlass(cornerRadius: 9)
+            }
+            HStack(spacing: 8) {
+                Button {
+                    syncContext()
+                    manager.createRoom()
+                } label: {
+                    Text("创建房间").font(.subheadline).fontWeight(.bold)
+                        .foregroundColor(Theme.text)
+                        .padding(.horizontal, 16).padding(.vertical, 9)
+                        .background(Theme.accent.opacity(0.45)).liquidGlass(cornerRadius: 10)
+                }
+                .buttonStyle(.plain)
+                TextField("房间码", text: $joinCode)
+                    .font(.subheadline).foregroundColor(Theme.text)
+                    .autocapitalization(.allCharacters).disableAutocorrection(true)
+                    .padding(.horizontal, 10).padding(.vertical, 7).liquidGlass(cornerRadius: 9)
+                Button {
+                    syncContext()
+                    if manager.joinRoom(code: joinCode) { joinCode = "" }
+                } label: {
+                    Text("加入").font(.subheadline).fontWeight(.bold)
+                        .foregroundColor(Theme.text)
+                        .padding(.horizontal, 16).padding(.vertical, 9).liquidGlass(cornerRadius: 10)
+                }
+                .buttonStyle(.plain)
+            }
+            Text("房主控制播放、暂停和进度，观众自动跟随；观众先打开同一部片再输房间码加入。房间码不要公开发。")
+                .font(.caption2).foregroundColor(Theme.secondary)
+        }
+    }
+
+    private var roomView: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text(manager.roomCode)
+                    .font(.system(size: 22, weight: .bold, design: .monospaced))
+                    .foregroundColor(Theme.text)
+                Button {
+                    UIPasteboard.general.string = manager.roomCode
+                    copied = true
+                } label: {
+                    Text(copied ? "已复制" : "复制房间码").font(.caption)
+                        .foregroundColor(Theme.text)
+                        .padding(.horizontal, 10).padding(.vertical, 6).liquidGlass(cornerRadius: 9)
+                }
+                .buttonStyle(.plain)
+                Spacer()
+                Button {
+                    manager.leave()
+                    copied = false
+                } label: {
+                    Text("离开").font(.caption).foregroundColor(.red)
+                        .padding(.horizontal, 10).padding(.vertical, 6).liquidGlass(cornerRadius: 9)
+                }
+                .buttonStyle(.plain)
+            }
+            if !manager.notice.isEmpty {
+                Text(manager.notice).font(.caption).foregroundColor(.orange)
+            }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(manager.messages) { message in
+                            if message.isSystem {
+                                Text(message.text).font(.caption2)
+                                    .foregroundColor(Theme.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .center)
+                            } else {
+                                HStack(alignment: .top, spacing: 6) {
+                                    Text(message.name).font(.caption).fontWeight(.bold)
+                                        .foregroundColor(Theme.accent).lineLimit(1)
+                                    Text(message.text).font(.caption)
+                                        .foregroundColor(Theme.text)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        Color.clear.frame(height: 1).id("watchBottom")
+                    }
+                    .padding(10)
+                }
+                .frame(height: 150)
+                .liquidGlass(cornerRadius: 12)
+                .onChange(of: manager.messages.count) { _ in
+                    withAnimation { proxy.scrollTo("watchBottom", anchor: .bottom) }
+                }
+            }
+            HStack(spacing: 8) {
+                TextField("说点什么…", text: $chatText)
+                    .font(.subheadline).foregroundColor(Theme.text)
+                    .padding(.horizontal, 10).padding(.vertical, 8).liquidGlass(cornerRadius: 10)
+                    .onSubmit { sendChat() }
+                Button { sendChat() } label: {
+                    Text("发送").font(.subheadline).fontWeight(.bold)
+                        .foregroundColor(Theme.text)
+                        .padding(.horizontal, 16).padding(.vertical, 9)
+                        .background(Theme.accent.opacity(0.45)).liquidGlass(cornerRadius: 10)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func sendChat() {
+        manager.sendChat(chatText)
+        chatText = ""
+    }
+}
