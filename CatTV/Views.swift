@@ -409,7 +409,7 @@ struct ContentView: View {
                 Spacer(minLength: 0)
             }
             .padding(18)
-            .background(GlassBackground())
+            .background(.ultraThinMaterial)
             .environmentObject(appearance)
         }
         .alert(item: $availableUpdate) { update in

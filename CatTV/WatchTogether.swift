@@ -278,6 +278,7 @@ final class WatchTogetherManager: ObservableObject {
     private var lastSyncRequestAt = Date.distantPast
     private var autoOpenAttemptAt: Date?
     private var autoOpenAttempts = 0
+    private var pendingChats: [WatchPayload] = [] // 未连接时发的聊天，连上后补发
 
     var inRoom: Bool { !roomCode.isEmpty }
 
@@ -295,6 +296,9 @@ final class WatchTogetherManager: ObservableObject {
             if ok {
                 self.send(kind: self.isHost ? "state" : "hello")
                 if self.isHost { self.broadcastState(force: true) }
+                let queued = self.pendingChats
+                self.pendingChats = []
+                queued.forEach { self.publish($0) }
             }
         }
         client.onMessage = { [weak self] data in self?.handle(data) }
@@ -368,6 +372,7 @@ final class WatchTogetherManager: ObservableObject {
         autoOpenArmed = false; lastHostTitle = ""
         claimedHost = false; hostSeenAt = nil
         autoOpenAttemptAt = nil; autoOpenAttempts = 0
+        pendingChats = []
         presence = [:]
     }
 
@@ -375,7 +380,7 @@ final class WatchTogetherManager: ObservableObject {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard inRoom, !text.isEmpty else { return }
         let payload = makePayload(kind: "chat", text: String(text.prefix(200)))
-        publish(payload)
+        if connected { publish(payload) } else { pendingChats.append(payload) }
         appendChat(id: payload.id, sender: senderID, name: nickname, text: payload.text ?? text)
     }
 
@@ -678,6 +683,8 @@ struct WatchTogetherSection: View {
         .onAppear { syncContext() }
         .onChange(of: title) { _ in syncContext() }
         .onChange(of: episode) { _ in syncContext() }
+        .padding(14)
+        .liquidGlass(cornerRadius: 20)
     }
 
     private func syncContext() {
@@ -855,6 +862,7 @@ struct WatchTogetherEntryView: View {
     @ObservedObject var manager: WatchTogetherManager = .shared
     @State private var joinCode = ""
     @State private var copied = false
+    @State private var chatText = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -880,6 +888,8 @@ struct WatchTogetherEntryView: View {
             Text("输入房间号自动进入房间；影视同步：自动打开房主正在看的影片；进度同步：自动对齐房主的集数、播放进度、暂停/播放和倍速。房间码不要公开发。")
                 .font(.caption2).foregroundColor(Theme.secondary)
         }
+        .padding(18)
+        .liquidGlass(cornerRadius: 24)
     }
 
     private var lobbyView: some View {
@@ -975,7 +985,65 @@ struct WatchTogetherEntryView: View {
                     }
                 }
             }
+            chatView
         }
+    }
+
+    private var chatView: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(manager.messages) { message in
+                            if message.isSystem {
+                                Text(message.text).font(.caption2)
+                                    .foregroundColor(Theme.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .center)
+                            } else {
+                                HStack(alignment: .top, spacing: 6) {
+                                    Text(message.name).font(.caption).fontWeight(.bold)
+                                        .foregroundColor(Theme.accent).lineLimit(1)
+                                    Text(message.text).font(.caption)
+                                        .foregroundColor(Theme.text)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        Color.clear.frame(height: 1).id("entryWatchBottom")
+                    }
+                    .padding(10)
+                }
+                .frame(height: 170)
+                .liquidGlass(cornerRadius: 14)
+                .onChange(of: manager.messages.count) { _ in
+                    withAnimation { proxy.scrollTo("entryWatchBottom", anchor: .bottom) }
+                }
+            }
+            HStack(spacing: 8) {
+                TextField("说点什么…", text: $chatText)
+                    .font(.subheadline).foregroundColor(Theme.text)
+                    .padding(.horizontal, 12).padding(.vertical, 10)
+                    .liquidGlass(cornerRadius: 12)
+                    .onSubmit { sendChat() }
+                Button { sendChat() } label: {
+                    Text("发送").font(.subheadline).fontWeight(.bold)
+                        .foregroundColor(Theme.text)
+                        .padding(.horizontal, 18).padding(.vertical, 10)
+                        .background(Theme.accent.opacity(0.45))
+                        .liquidGlass(cornerRadius: 12)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(10)
+        .liquidGlass(cornerRadius: 16)
+    }
+
+    private func sendChat() {
+        let text = chatText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        manager.sendChat(text)
+        chatText = ""
     }
 }
 

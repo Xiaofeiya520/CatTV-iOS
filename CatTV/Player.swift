@@ -620,7 +620,7 @@ struct PlayerSurface: View {
                     Spacer(minLength: 0)
                 }
                 .padding(18)
-                .background(GlassBackground())
+                .background(.ultraThinMaterial)
             }
         }
     }
