@@ -75,8 +75,17 @@ final class AppearanceStore: ObservableObject {
 
 /// 当前应用图标对应的图片：换图标后资源加载占位图/开机图/Logo 跟着换
 enum CurrentAppIcon {
+    /// 用户更换图标时保存的选择（开机画面以此为准，不依赖系统 alternateIconName 是否已同步）
+    static var savedName: String? {
+        let saved = UserDefaults.standard.string(forKey: "cattv.currentIconName")
+        if saved == "primary" { return nil }
+        return saved ?? UIApplication.shared.alternateIconName
+    }
+    static func save(_ name: String?) {
+        UserDefaults.standard.set(name ?? "primary", forKey: "cattv.currentIconName")
+    }
     static var thumbName: String {
-        switch UIApplication.shared.alternateIconName {
+        switch savedName {
         case "AppIconFrog": return "IconThumbFrog"
         case "AppIconHorse": return "IconThumbHorse"
         case "AppIconOrange": return "IconThumbOrange"
@@ -87,7 +96,7 @@ enum CurrentAppIcon {
     }
     static var image: UIImage? {
         UIImage(named: thumbName)
-            ?? UIApplication.shared.alternateIconName.flatMap { UIImage(named: $0) }
+            ?? savedName.flatMap { UIImage(named: $0) }
             ?? UIImage(named: "AppIcon")
     }
 }
@@ -170,7 +179,7 @@ struct ContentView: View {
                         if UserDefaults.standard.string(forKey: "cattv.splash.style") != "text",
                            let icon = CurrentAppIcon.image {
                             Image(uiImage: icon).resizable().scaledToFit()
-                                .frame(width: 180, height: 180).cornerRadius(36)
+                                .frame(width: 200, height: 200).cornerRadius(40)
                         } else {
                             Text("🐱").font(.system(size: 90))
                         }
@@ -730,7 +739,7 @@ struct HomeView: View {
         }
     }
 
-    // 推荐主页：横幅 + 排行榜 + 继续观看 + 分类横排
+    // 推荐主页：横幅 + 排行榜 + 继续观看（原位置）+ 热播剧集 + 分类横排
     private var homeContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 26) {
@@ -764,6 +773,10 @@ struct HomeView: View {
                         if !rankItems.isEmpty { rankCard }
                     }
                 }
+                // 继续观看固定在原来的位置：横幅/热播榜下方、热播剧集和分类行之前，不被顶走
+                if !history.records.isEmpty {
+                    continueWatching
+                }
                 // 热播剧集常驻显示：加载出来后不消失，分类行回来也不顶掉它
                 if !recommend.isEmpty {
                     posterRow(title: "热播剧集", items: recommend,
@@ -775,9 +788,6 @@ struct HomeView: View {
                         ProgressView().scaleEffect(0.8).tint(Theme.accent)
                         Text("热播剧集加载中…").font(.caption).foregroundColor(Theme.secondary)
                     }
-                }
-                if !history.records.isEmpty {
-                    continueWatching
                 }
                 ForEach(sections, id: \.title) { section in
                     posterRow(title: section.title, items: section.items,
@@ -2122,7 +2132,7 @@ struct SettingsView: View {
     @AppStorage("cattv.playback.autoNext") private var autoNext = true
     @AppStorage("cattv.splash.text") private var splashText = "CatTV"
     @AppStorage("cattv.splash.style") private var splashStyle = "cow"
-    @State private var currentIconName: String? = UIApplication.shared.alternateIconName
+    @State private var currentIconName: String? = CurrentAppIcon.savedName
     @State private var iconMessage: String?
     @State private var cloudKind = "webdav"
     @State private var cloudName = ""
@@ -2363,7 +2373,8 @@ struct SettingsView: View {
                                                 iconMessage = "更换失败：\(error.localizedDescription)"
                                             } else {
                                                 currentIconName = item.1
-                                                iconMessage = "已更换为\(item.0)图标，加载占位图也跟着换了"
+                                                CurrentAppIcon.save(item.1)
+                                                iconMessage = "已更换为\(item.0)图标，开机画面和加载占位图也跟着换了"
                                                 NotificationCenter.default.post(
                                                     name: Notification.Name("cattv.iconChanged"),
                                                     object: nil)
@@ -2409,12 +2420,12 @@ struct SettingsView: View {
                     if let iconMessage = iconMessage {
                         Text(iconMessage).font(.caption).foregroundColor(Theme.secondary)
                     }
-                    Text("开机画面").foregroundColor(Theme.text)
+                    Text("开机画面（图标就是上面更换的应用图标）").foregroundColor(Theme.text)
                     TextField("开机文字（例如：CatTV 陪你看剧）", text: $splashText)
                         .foregroundColor(Theme.text)
                         .padding(10).background(.thinMaterial).cornerRadius(9)
                     Picker("开机样式", selection: $splashStyle) {
-                        Text("奶牛大图").tag("cow")
+                        Text("应用图标大图").tag("cow")
                         Text("简洁文字").tag("text")
                         Text("关闭").tag("off")
                     }.pickerStyle(.segmented)
@@ -2441,7 +2452,7 @@ struct SettingsView: View {
                             Text("开发者：FeiXiaofei").font(.caption).foregroundColor(Theme.secondary)
                         }
                         Spacer()
-                        Text("2.5.0").foregroundColor(Theme.secondary)
+                        Text("2.6.0").foregroundColor(Theme.secondary)
                     }
                     Link(destination: URL(string: "https://github.com/Xiaofeiya520")!) {
                         HStack(spacing: 8) {

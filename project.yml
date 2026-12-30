@@ -13,8 +13,8 @@ targets:
       path: CatTV/Info.plist
       properties:
         CFBundleDisplayName: CatTV
-        CFBundleShortVersionString: "2.5.0"
-        CFBundleVersion: "21"
+        CFBundleShortVersionString: "2.6.0"
+        CFBundleVersion: "22"
         UILaunchStoryboardName: ""
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
@@ -92,21 +92,21 @@ targets:
               sips -z 180 180 "/tmp/cattv-alt-icon.png" --out "$TARGET_BUILD_DIR/$WRAPPER_NAME/$name@3x.png" >/dev/null || true
               sips -z 152 152 "/tmp/cattv-alt-icon.png" --out "$TARGET_BUILD_DIR/$WRAPPER_NAME/$name@2x~ipad.png" >/dev/null || true
               sips -z 167 167 "/tmp/cattv-alt-icon.png" --out "$TARGET_BUILD_DIR/$WRAPPER_NAME/$name~ipad@2x.png" >/dev/null || true
-              sips -z 128 128 "/tmp/cattv-alt-icon.png" --out "$TARGET_BUILD_DIR/$WRAPPER_NAME/IconThumb$thumb@2x.png" >/dev/null || true
-              sips -z 192 192 "/tmp/cattv-alt-icon.png" --out "$TARGET_BUILD_DIR/$WRAPPER_NAME/IconThumb$thumb@3x.png" >/dev/null || true
+              sips -z 256 256 "/tmp/cattv-alt-icon.png" --out "$TARGET_BUILD_DIR/$WRAPPER_NAME/IconThumb$thumb@2x.png" >/dev/null || true
+              sips -z 384 384 "/tmp/cattv-alt-icon.png" --out "$TARGET_BUILD_DIR/$WRAPPER_NAME/IconThumb$thumb@3x.png" >/dev/null || true
             fi
           done
           if [ -f "$SRCROOT/icon.b64" ]; then
             base64 -D -i "$SRCROOT/icon.b64" -o "/tmp/cattv-main-icon.png" || true
-            sips -z 128 128 "/tmp/cattv-main-icon.png" --out "$TARGET_BUILD_DIR/$WRAPPER_NAME/IconThumbBlueCat@2x.png" >/dev/null || true
-            sips -z 192 192 "/tmp/cattv-main-icon.png" --out "$TARGET_BUILD_DIR/$WRAPPER_NAME/IconThumbBlueCat@3x.png" >/dev/null || true
+            sips -z 256 256 "/tmp/cattv-main-icon.png" --out "$TARGET_BUILD_DIR/$WRAPPER_NAME/IconThumbBlueCat@2x.png" >/dev/null || true
+            sips -z 384 384 "/tmp/cattv-main-icon.png" --out "$TARGET_BUILD_DIR/$WRAPPER_NAME/IconThumbBlueCat@3x.png" >/dev/null || true
           fi
           exit 0
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.cattv.ios
-        MARKETING_VERSION: "2.5.0"
-        CURRENT_PROJECT_VERSION: "21"
+        MARKETING_VERSION: "2.6.0"
+        CURRENT_PROJECT_VERSION: "22"
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
