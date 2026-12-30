@@ -503,6 +503,13 @@ struct PlayerSurface: View {
     var watchManager: WatchTogetherManager? = nil
     var watchFilmTitle: String = ""
     var watchEpisode: String = ""
+    var watchPic: String = ""
+    var watchYear: String = ""
+    var watchTypeName: String = ""
+    var watchRemarks: String = ""
+    var watchScore: String = ""
+    var watchArea: String = ""
+    var watchActor: String = ""
     var onSyncEpisode: ((String) -> Void)? = nil
     @State private var showSourceDrawer = false
     @State private var showWatchTogether = false
@@ -629,7 +636,10 @@ struct PlayerSurface: View {
     private func wireController() {
         // 一起看上下文持续同步（面板关着切集也要广播新集）
         watchManager?.updateContext(controller: controller, title: watchFilmTitle,
-                                    episode: watchEpisode, onSyncEpisode: onSyncEpisode)
+                                    episode: watchEpisode, pic: watchPic, year: watchYear,
+                                    typeName: watchTypeName, remarks: watchRemarks,
+                                    score: watchScore, area: watchArea, actor: watchActor,
+                                    onSyncEpisode: onSyncEpisode)
         controller.onBackRequest = onBack
         controller.onLinesRequest = {
             withAnimation(.easeInOut(duration: 0.22)) { showSourceDrawer.toggle() }
@@ -990,6 +1000,9 @@ struct PlayPageView: View {
             watchManager: watchManager,
             watchFilmTitle: shown.name,
             watchEpisode: currentEpisode?.name ?? "",
+            watchPic: shown.pic, watchYear: shown.year, watchTypeName: shown.typeName,
+            watchRemarks: shown.remarks, watchScore: shown.score, watchArea: shown.area,
+            watchActor: shown.actor,
             onSyncEpisode: { episodeName in syncEpisode(named: episodeName) })
     }
 

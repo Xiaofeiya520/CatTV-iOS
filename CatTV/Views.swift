@@ -433,7 +433,7 @@ struct ContentView: View {
 
     /// 一起看影视同步：自动打开房主影片（按片名在源里找），进度由房间状态继续对齐
     private func openWatchFilm(title: String, episode: String) {
-        let item = VodItem(id: "watch|" + title, name: title, pic: "", remarks: "",
+        let item = VodItem(id: "watch|" + title, name: title, pic: watchManager.hostPic, remarks: "",
                            year: "", area: "", actor: "", director: "", content: "",
                            typeName: "", playFrom: "", playURL: "")
         if let current = watchPlayItem, current.name != title {

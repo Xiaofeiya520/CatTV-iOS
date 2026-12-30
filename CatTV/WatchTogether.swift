@@ -28,6 +28,13 @@ private struct WatchPayload: Codable {
     var text: String?
     var title: String?
     var episode: String?
+    var pic: String?
+    var year: String?
+    var typeName: String?
+    var remarks: String?
+    var score: String?
+    var area: String?
+    var actor: String?
     var position: Double?
     var duration: Double?
     var playing: Bool?
@@ -253,6 +260,13 @@ final class WatchTogetherManager: ObservableObject {
     @Published var hostPosition: Double = 0
     @Published var hostDuration: Double = 0
     @Published var hostPlaying = false
+    @Published var hostPic = ""
+    @Published var hostYear = ""
+    @Published var hostTypeName = ""
+    @Published var hostRemarks = ""
+    @Published var hostScore = ""
+    @Published var hostArea = ""
+    @Published var hostActor = ""
     @Published var autoOpenTitle: String? // 待自动打开的房主影片，ContentView 消费
     var autoOpenEpisode = ""
     @Published var nickname: String {
@@ -262,6 +276,13 @@ final class WatchTogetherManager: ObservableObject {
     weak var controller: PlayerController?
     var title = ""
     var episode = ""
+    var pic = ""
+    var year = ""
+    var typeName = ""
+    var remarks = ""
+    var score = ""
+    var area = ""
+    var actor = ""
     var onSyncEpisode: ((String) -> Void)?
 
     private let client = MQTTWSClient()
@@ -340,6 +361,8 @@ final class WatchTogetherManager: ObservableObject {
         notice = ""
         hostTitle = ""; hostEpisode = ""
         hostPosition = 0; hostDuration = 0; hostPlaying = false
+        hostPic = ""; hostYear = ""; hostTypeName = ""; hostRemarks = ""
+        hostScore = ""; hostArea = ""; hostActor = ""
         autoOpenTitle = nil; autoOpenEpisode = ""
         lastHostTitle = ""
         autoOpenArmed = !asHost // 观众进房后自动打开房主影片并同步进度
@@ -374,6 +397,8 @@ final class WatchTogetherManager: ObservableObject {
         floatingChats = []
         hostTitle = ""; hostEpisode = ""
         hostPosition = 0; hostDuration = 0; hostPlaying = false
+        hostPic = ""; hostYear = ""; hostTypeName = ""; hostRemarks = ""
+        hostScore = ""; hostArea = ""; hostActor = ""
         autoOpenTitle = nil; autoOpenEpisode = ""
         autoOpenArmed = false; lastHostTitle = ""
         claimedHost = false; hostSeenAt = nil
@@ -497,6 +522,10 @@ final class WatchTogetherManager: ObservableObject {
         var payload = makePayload(kind: "state")
         payload.title = title
         payload.episode = episode
+        payload.pic = pic; payload.year = year; payload.typeName = typeName
+        payload.remarks = remarks; payload.score = score; payload.area = area; payload.actor = actor
+        hostPic = pic; hostYear = year; hostTypeName = typeName; hostRemarks = remarks
+        hostScore = score; hostArea = area; hostActor = actor
         payload.position = controller.current
         payload.duration = controller.duration
         payload.playing = controller.isPlaying
@@ -510,6 +539,8 @@ final class WatchTogetherManager: ObservableObject {
     private func makePayload(kind: String, text: String? = nil) -> WatchPayload {
         WatchPayload(id: UUID().uuidString, sender: senderID, name: nickname,
                      kind: kind, text: text, title: nil, episode: nil,
+                     pic: nil, year: nil, typeName: nil, remarks: nil,
+                     score: nil, area: nil, actor: nil,
                      position: nil, duration: nil, playing: nil, rate: nil,
                      host: isHost, claimed: claimedHost,
                      ts: Date().timeIntervalSince1970)
@@ -601,11 +632,16 @@ final class WatchTogetherManager: ObservableObject {
 
     /// 播放页持续同步上下文；房主打开/切换影片时立即广播，加入者马上自动跟随
     func updateContext(controller: PlayerController, title: String,
-                       episode: String, onSyncEpisode: ((String) -> Void)?) {
-        let changed = self.title != title || self.episode != episode
+                       episode: String, pic: String = "", year: String = "",
+                       typeName: String = "", remarks: String = "", score: String = "",
+                       area: String = "", actor: String = "",
+                       onSyncEpisode: ((String) -> Void)?) {
+        let changed = self.title != title || self.episode != episode || self.pic != pic
         self.controller = controller
         self.title = title
         self.episode = episode
+        self.pic = pic; self.year = year; self.typeName = typeName
+        self.remarks = remarks; self.score = score; self.area = area; self.actor = actor
         self.onSyncEpisode = onSyncEpisode
         if isHost, changed { broadcastState(force: true) }
     }
@@ -624,6 +660,13 @@ final class WatchTogetherManager: ObservableObject {
             hostTitle = film
             hostEpisode = payload.episode ?? ""
         }
+        if let pic = payload.pic { hostPic = pic }
+        if let year = payload.year { hostYear = year }
+        if let typeName = payload.typeName { hostTypeName = typeName }
+        if let remarks = payload.remarks { hostRemarks = remarks }
+        if let score = payload.score { hostScore = score }
+        if let area = payload.area { hostArea = area }
+        if let actor = payload.actor { hostActor = actor }
         if let position = payload.position { hostPosition = position }
         if let duration = payload.duration { hostDuration = duration }
         if let playing = payload.playing { hostPlaying = playing }
@@ -1027,21 +1070,36 @@ struct WatchTogetherEntryView: View {
     private var hostFilmCard: some View {
         Button { manager.requestAutoOpen() } label: {
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
-                    Image(systemName: "play.circle.fill")
-                        .font(.title3).foregroundColor(Theme.text)
-                    VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .top, spacing: 12) {
+                    PosterImage(urlString: manager.hostPic)
+                        .frame(width: 72, height: 100)
+                        .clipped().cornerRadius(10)
+                        .overlay(RoundedRectangle(cornerRadius: 10)
+                            .stroke(Color.white.opacity(0.25), lineWidth: 1))
+                    VStack(alignment: .leading, spacing: 4) {
                         Text("房主正在看").font(.caption2).foregroundColor(Theme.secondary)
-                        Text(manager.hostTitle).font(.headline).foregroundColor(Theme.text).lineLimit(1)
-                        if !manager.hostEpisode.isEmpty {
-                            Text(manager.hostEpisode).font(.caption).foregroundColor(Theme.secondary)
+                        Text(manager.hostTitle).font(.headline).foregroundColor(Theme.text).lineLimit(2)
+                        let detail = [manager.hostScore.isEmpty || manager.hostScore == "0" ? "" : "评分 \(manager.hostScore)",
+                                      manager.hostYear, manager.hostArea, manager.hostTypeName,
+                                      manager.hostRemarks, manager.hostEpisode]
+                            .filter { !$0.isEmpty }.joined(separator: " · ")
+                        if !detail.isEmpty {
+                            Text(detail).font(.caption).foregroundColor(Theme.secondary).lineLimit(2)
                         }
-                    }
-                    Spacer()
-                    Text(manager.isHost ? "正在观看" : "点击观看")
-                        .font(.caption).fontWeight(.bold).foregroundColor(Theme.text)
+                        if !manager.hostActor.isEmpty {
+                            Text("主演：\(manager.hostActor)").font(.caption)
+                                .foregroundColor(Theme.secondary).lineLimit(2)
+                        }
+                        Spacer(minLength: 0)
+                        HStack(spacing: 6) {
+                            Image(systemName: "play.circle.fill").foregroundColor(Theme.text)
+                            Text(manager.isHost ? "正在观看" : "点击观看并同步进度")
+                                .font(.caption).fontWeight(.bold).foregroundColor(Theme.text)
+                        }
                         .padding(.horizontal, 12).padding(.vertical, 7)
                         .liquidGlass(cornerRadius: 10)
+                    }
+                    Spacer(minLength: 0)
                 }
                 ProgressView(value: manager.hostDuration > 0
                              ? min(1, max(0, manager.hostPosition / manager.hostDuration)) : 0)
