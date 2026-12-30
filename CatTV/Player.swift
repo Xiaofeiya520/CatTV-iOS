@@ -39,6 +39,7 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
     var onProgress: ((Double, Double) -> Void)?
     var onBackRequest: (() -> Void)?
     var onLinesRequest: (() -> Void)?
+    var onFullscreenRequest: (() -> Void)?
     var onDanmakuToggle: ((Bool) -> Void)?
     var title: String = ""
     var showBack: Bool = false
@@ -239,6 +240,8 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
                 self.onBackRequest?()
             case "lines":
                 self.onLinesRequest?()
+            case "fullscreen":
+                self.onFullscreenRequest?()
             case "danmaku":
                 if let on = body["on"] as? Bool {
                     self.danmakuOn = on
@@ -641,6 +644,9 @@ struct PlayerSurface: View {
                                     score: watchScore, area: watchArea, actor: watchActor,
                                     onSyncEpisode: onSyncEpisode)
         controller.onBackRequest = onBack
+        // 全屏走原生 fullScreenCover（带一起看/投屏），不走系统视频全屏
+        controller.onFullscreenRequest = onFullscreen
+        if isFullscreen { controller.controlsVisible = true }
         controller.onLinesRequest = {
             withAnimation(.easeInOut(duration: 0.22)) { showSourceDrawer.toggle() }
         }
@@ -1844,8 +1850,7 @@ document.getElementById('pip').onclick=function(){
   if(v.webkitSetPresentationMode)v.webkitSetPresentationMode('picture-in-picture');
 };
 document.getElementById('full').onclick=function(){
-  if(v.webkitEnterFullscreen)v.webkitEnterFullscreen();
-  else if(wrap.requestFullscreen)wrap.requestFullscreen();
+  post('fullscreen');
 };
 function syncDanmakuBtn(){
   danmakuBtn.classList.toggle('off',!danmakuOn);
@@ -2033,7 +2038,7 @@ window.__setDanmaku=function(on){
   danmakuOn=!!on;syncDanmakuBtn();
 };
 window.__fullscreen=function(){
-  if(v.webkitEnterFullscreen)v.webkitEnterFullscreen();
+  post('fullscreen');
 };
 window.__pip=function(){
   if(v.webkitSetPresentationMode)v.webkitSetPresentationMode('picture-in-picture');
