@@ -258,7 +258,7 @@ final class WatchTogetherManager: ObservableObject {
 
     var inRoom: Bool { !roomCode.isEmpty }
 
-    init(controller: PlayerController) {
+    init(controller: PlayerController? = nil) {
         self.controller = controller
         if let saved = UserDefaults.standard.string(forKey: "cattv.watch.nickname"), !saved.isEmpty {
             nickname = saved
@@ -463,23 +463,14 @@ final class WatchTogetherManager: ObservableObject {
 // MARK: - 一起看界面（播放页详情栏内）
 
 struct WatchTogetherSection: View {
+    @ObservedObject var manager: WatchTogetherManager
     @ObservedObject var controller: PlayerController
     var title: String
     var episode: String
     var onSyncEpisode: (String) -> Void
-    @StateObject private var manager: WatchTogetherManager
     @State private var joinCode = ""
     @State private var chatText = ""
     @State private var copied = false
-
-    init(controller: PlayerController, title: String, episode: String,
-         onSyncEpisode: @escaping (String) -> Void) {
-        self.controller = controller
-        self.title = title
-        self.episode = episode
-        self.onSyncEpisode = onSyncEpisode
-        _manager = StateObject(wrappedValue: WatchTogetherManager(controller: controller))
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {

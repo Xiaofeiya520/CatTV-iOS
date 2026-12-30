@@ -500,7 +500,12 @@ struct PlayerSurface: View {
     var onSelectSource: ((PlayerSourceOption) -> Void)? = nil
     var onAutoSource: (() -> Void)? = nil
     var onRetry: (() -> Void)? = nil
+    var watchManager: WatchTogetherManager? = nil
+    var watchFilmTitle: String = ""
+    var watchEpisode: String = ""
+    var onSyncEpisode: ((String) -> Void)? = nil
     @State private var showSourceDrawer = false
+    @State private var showWatchTogether = false
 
     var body: some View {
         ZStack {
@@ -548,10 +553,23 @@ struct PlayerSurface: View {
                 .padding(16).background(Color.black.opacity(0.72)).cornerRadius(12)
                 .padding(.horizontal, 30)
             }
-            // 原生投屏按钮：右上角，与网页控件同步显隐
+            // 右上角：一起看（投屏左边，液态玻璃）+ 原生投屏，与网页控件同步显隐
             VStack {
-                HStack {
+                HStack(spacing: 8) {
                     Spacer()
+                    if watchManager != nil {
+                        Button { showWatchTogether = true } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "person.2.fill")
+                                Text("一起看")
+                            }
+                            .font(.system(size: 15))
+                            .foregroundColor(.white.opacity(0.95))
+                            .padding(.horizontal, 14).padding(.vertical, 9)
+                            .liquidGlass(cornerRadius: 20)
+                        }
+                        .buttonStyle(.plain)
+                    }
                     ZStack(alignment: .trailing) {
                         RoutePicker(tint: .clear)
                             .frame(width: 92, height: 46)
@@ -579,10 +597,38 @@ struct PlayerSurface: View {
         .onAppear { wireController() }
         .onChange(of: title) { _ in wireController() }
         .onChange(of: sourceOptions.count) { _ in wireController() }
+        .onChange(of: watchEpisode) { _ in wireController() }
+        .sheet(isPresented: $showWatchTogether) {
+            if let watchManager = watchManager {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Spacer()
+                        Button { showWatchTogether = false } label: {
+                            Image(systemName: "xmark").font(.subheadline)
+                                .foregroundColor(Theme.text)
+                                .frame(width: 36, height: 36).liquidGlass(cornerRadius: 18)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    WatchTogetherSection(manager: watchManager, controller: controller,
+                                         title: watchFilmTitle, episode: watchEpisode) { name in
+                        onSyncEpisode?(name)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(18)
+                .background(GlassBackground())
+            }
+        }
     }
 
     /// 网页播放器控件（返回/线路/弹幕/倍速/全屏）在 HTML 里，回调接回原生抽屉与返回
     private func wireController() {
+        // 一起看上下文持续同步（面板关着切集也要广播新集）
+        watchManager?.controller = controller
+        watchManager?.title = watchFilmTitle
+        watchManager?.episode = watchEpisode
+        watchManager?.onSyncEpisode = onSyncEpisode
         controller.onBackRequest = onBack
         controller.onLinesRequest = {
             withAnimation(.easeInOut(duration: 0.22)) { showSourceDrawer.toggle() }
@@ -799,6 +845,7 @@ struct PlayPageView: View {
     @Environment(\.presentationMode) var presentationMode
 
     @StateObject private var controller = PlayerController()
+    @StateObject private var watchManager = WatchTogetherManager()
     @State private var detail: VodItem?
     @State private var groupIndex = 0
     @State private var episodeIndex = 0
@@ -931,6 +978,10 @@ struct PlayPageView: View {
             loadingSources: loadingSourceOptions,
             onSelectSource: { option in switchSource(option) },
             onAutoSource: { Task { await autoSelectSource() } },
+            watchManager: watchManager,
+            watchFilmTitle: shown.name,
+            watchEpisode: currentEpisode?.name ?? "",
+            onSyncEpisode: { episodeName in syncEpisode(named: episodeName) },
             onRetry: {
                 triedGroups = []
                 triedSourceURLs = []
@@ -986,10 +1037,6 @@ struct PlayPageView: View {
                     episodeSection(group: group)
                 } else {
                     Text("这个源没有返回可播放地址").foregroundColor(Theme.secondary).font(.subheadline)
-                }
-                WatchTogetherSection(controller: controller, title: shown.name,
-                                     episode: currentEpisode?.name ?? "") { episodeName in
-                    syncEpisode(named: episodeName)
                 }
                 if !shown.actor.isEmpty || !shown.director.isEmpty {
                     castSection

@@ -166,7 +166,7 @@ struct AppIconLogo: View {
                 Image(uiImage: icon).resizable().scaledToFill()
                     .frame(width: size, height: size).clipped().cornerRadius(size * 0.22)
             } else {
-                Text("🐱").font(.system(size: size * 0.85))
+                Image(systemName: "play.tv.fill").font(.system(size: size * 0.7)).foregroundColor(Theme.accent)
             }
         }
         .id(iconRevision)
@@ -340,8 +340,6 @@ struct ContentView: View {
                            let icon = CurrentAppIcon.image {
                             Image(uiImage: icon).resizable().scaledToFit()
                                 .frame(width: 200, height: 200).cornerRadius(40)
-                        } else {
-                            Text("🐱").font(.system(size: 90))
                         }
                         Text(UserDefaults.standard.string(forKey: "cattv.splash.text") ?? "CatTV")
                             .font(.title2.bold()).foregroundColor(Theme.text)
