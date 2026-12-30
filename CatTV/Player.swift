@@ -902,7 +902,7 @@ struct PlayPageView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(alignment: .top) {
-                    Text(shown.name).font(.title3.bold()).foregroundColor(.white)
+                    Text(shown.name).font(.title3.bold()).foregroundColor(Theme.text)
                     Spacer()
                     Button {
                         favorites.toggle(FavoriteItem(
@@ -915,7 +915,7 @@ struct PlayPageView: View {
                               systemImage: favorites.contains(id: favoriteID)
                                   ? "bookmark.fill" : "bookmark")
                             .font(.caption)
-                            .foregroundColor(favorites.contains(id: favoriteID) ? Theme.accent : .white)
+                            .foregroundColor(favorites.contains(id: favoriteID) ? Theme.accent : Theme.text)
                             .padding(.horizontal, 10).padding(.vertical, 6)
                             .background(.thinMaterial).cornerRadius(16)
                     }
@@ -976,7 +976,7 @@ struct PlayPageView: View {
         let slice = Array(group.episodes[start..<min(start + pageSize, group.episodes.count)])
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Text("选集").font(.headline).foregroundColor(.white)
+                Text("选集").font(.headline).foregroundColor(Theme.text)
                     .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                 Text("共\(group.episodes.count)集").font(.caption).foregroundColor(Theme.secondary)
                     .lineLimit(1).fixedSize(horizontal: true, vertical: false)
@@ -989,7 +989,7 @@ struct PlayPageView: View {
                 // 延迟后面显示当前选取的源
                 let currentSourceName = effectiveSource?.name ?? shown.sourceName
                 if !currentSourceName.isEmpty {
-                    Text(currentSourceName).font(.caption2.bold()).foregroundColor(.white)
+                    Text(currentSourceName).font(.caption2.bold()).foregroundColor(Theme.text)
                         .lineLimit(1)
                         .padding(.horizontal, 8).padding(.vertical, 4)
                         .liquidGlass(cornerRadius: 8)
@@ -1000,7 +1000,7 @@ struct PlayPageView: View {
                         episodePage = max(0, page - 1)
                     } label: {
                         Image(systemName: "chevron.left")
-                            .font(.caption.bold())
+                            .font(.caption.bold()).foregroundColor(Theme.text)
                             .frame(width: 30, height: 26)
                             .liquidGlass(cornerRadius: 8)
                     }
@@ -1013,7 +1013,7 @@ struct PlayPageView: View {
                         episodePage = min(pageCount - 1, page + 1)
                     } label: {
                         Image(systemName: "chevron.right")
-                            .font(.caption.bold())
+                            .font(.caption.bold()).foregroundColor(Theme.text)
                             .frame(width: 30, height: 26)
                             .liquidGlass(cornerRadius: 8)
                     }
@@ -1035,7 +1035,7 @@ struct PlayPageView: View {
                                         Text(label).font(.caption2.bold())
                                     }
                                 }
-                                .foregroundColor(.white)
+                                .foregroundColor(Theme.text)
                                 .padding(.horizontal, 10).padding(.vertical, 6)
                                 .background(index == groupIndex ? Theme.accent.opacity(0.45) : Color.clear)
                                 .liquidGlass(cornerRadius: 9)
@@ -1054,7 +1054,7 @@ struct PlayPageView: View {
                         Text(episodeShortName(ep.name, index: index))
                             .font(index == episodeIndex ? .subheadline.bold() : .subheadline)
                             .lineLimit(1).minimumScaleFactor(0.7)
-                            .foregroundColor(.white)
+                            .foregroundColor(Theme.text)
                             .frame(maxWidth: .infinity).padding(.vertical, 11)
                             .background(index == episodeIndex ? Theme.accent.opacity(0.45) : Color.clear)
                             .liquidGlass(cornerRadius: 9)
@@ -1074,7 +1074,7 @@ struct PlayPageView: View {
 
     private var castSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("演职员").font(.headline).foregroundColor(.white)
+            Text("演职员").font(.headline).foregroundColor(Theme.text)
             let names = (shown.director + "," + shown.actor)
                 .components(separatedBy: CharacterSet(charactersIn: ",，/、"))
                 .map { $0.trimmingCharacters(in: .whitespaces) }
@@ -1084,9 +1084,9 @@ struct PlayPageView: View {
                     VStack(spacing: 5) {
                         ZStack {
                             Circle().fill(Theme.cardLight).frame(width: 52, height: 52)
-                            Text(String(name.prefix(1))).foregroundColor(.white).font(.headline)
+                            Text(String(name.prefix(1))).foregroundColor(Theme.text).font(.headline)
                         }
-                        Text(name).font(.caption).foregroundColor(.white).lineLimit(1)
+                        Text(name).font(.caption).foregroundColor(Theme.text).lineLimit(1)
                     }
                 }
             }
@@ -1095,7 +1095,7 @@ struct PlayPageView: View {
 
     private var relatedSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("相关推荐").font(.headline).foregroundColor(.white)
+            Text("相关推荐").font(.headline).foregroundColor(Theme.text)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: 12) {
                     ForEach(related.prefix(10)) { rel in
