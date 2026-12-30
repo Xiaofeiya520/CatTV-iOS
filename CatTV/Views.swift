@@ -1169,7 +1169,7 @@ struct HomeView: View {
                 Text("\(history.records.count) 部").font(.caption).foregroundColor(Theme.secondary)
                 Spacer()
                 if history.records.count > 1 {
-                    Text("左右拉动 · 点当前播放")
+                    Text(onExpand != nil ? "左右拉动 · 点击散开" : "左右拉动 · 点当前播放")
                         .font(.caption).foregroundColor(Theme.secondary)
                 }
             }
@@ -1878,6 +1878,10 @@ struct MineView: View {
     @State private var favoritesIndex = 0
     @State private var historyIndex = 0
     @State private var mineDragX: CGFloat = 0
+    // 叠摞点击散开展开全部，收起回叠摞
+    @State private var libraryExpanded = false
+    @State private var favoritesExpanded = false
+    @State private var historyExpanded = false
     @State private var playEntry: LibraryEntry?
     @State private var libraryKeyword = ""
     @State private var libraryFilter = 0
@@ -2031,11 +2035,16 @@ struct MineView: View {
                     if filteredLibrary.isEmpty {
                         Text("没有找到").foregroundColor(Theme.secondary)
                             .frame(maxWidth: .infinity).padding(.top, 30)
+                    } else if libraryExpanded {
+                        expandedEntries(title: "片库", entries: filteredLibrary) {
+                            libraryExpanded = false
+                        }
                     } else {
                         stackedEntries(title: "片库", entries: filteredLibrary,
                                        index: $libraryIndex,
                                        cardWidth: Theme.posterCellWidth,
-                                       cardHeight: Theme.posterCellWidth * 1.5 + 36) { entry in
+                                       cardHeight: Theme.posterCellWidth * 1.5 + 36,
+                                       onExpand: { libraryExpanded = true }) { entry in
                             libraryCard(entry)
                         }
                     }
@@ -2127,6 +2136,7 @@ struct MineView: View {
     private func stackedEntries<Content: View>(
         title: String, entries: [LibraryEntry], index: Binding<Int>,
         cardWidth: CGFloat, cardHeight: CGFloat,
+        onExpand: (() -> Void)? = nil,
         @ViewBuilder card: @escaping (LibraryEntry) -> Content
     ) -> some View {
         let current = entries.isEmpty ? 0 : min(max(index.wrappedValue, 0), entries.count - 1)
@@ -2164,7 +2174,13 @@ struct MineView: View {
             .frame(maxWidth: .infinity, alignment: .center)
             .contentShape(Rectangle())
             .onTapGesture {
-                if abs(mineDragX) < 8, let entry = ordered.first {
+                guard abs(mineDragX) < 8 else { return }
+                if let onExpand = onExpand {
+                    // 点击散开展开全部
+                    withAnimation(.spring(response: 0.5, dampingFraction: 0.82)) {
+                        onExpand()
+                    }
+                } else if let entry = ordered.first {
                     playEntry = entry
                 }
             }
@@ -2231,6 +2247,48 @@ struct MineView: View {
         .onChange(of: entries.count) { count in
             if index.wrappedValue >= count { index.wrappedValue = max(0, count - 1) }
             mineDragX = 0
+        }
+    }
+
+    /// 散开展开：全部海报网格（液态玻璃卡），点海报播放，收起回叠摞
+    private func expandedEntries(title: String, entries: [LibraryEntry],
+                                 onCollapse: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("\(title) · \(entries.count) 部")
+                    .font(.headline).foregroundColor(Theme.text)
+                Spacer()
+                Button {
+                    withAnimation(.spring(response: 0.5, dampingFraction: 0.82)) {
+                        onCollapse()
+                    }
+                } label: {
+                    Label("收起", systemImage: "chevron.up")
+                        .font(.subheadline).foregroundColor(Theme.secondary)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .liquidGlass(cornerRadius: 18)
+                }
+                .buttonStyle(.plain)
+            }
+            LazyVGrid(columns: Theme.posterGrid, spacing: 18) {
+                ForEach(Array(entries.enumerated()), id: \.element.id) { offset, entry in
+                    NavigationLink(destination: playDestination(entry)) {
+                        libraryCard(entry)
+                    }
+                    .buttonStyle(.plain)
+                    .transition(.scale(scale: 0.6).combined(with: .opacity))
+                    .animation(.spring(response: 0.5, dampingFraction: 0.8)
+                        .delay(Double(min(offset, 12)) * 0.03), value: entries.count)
+                    .contextMenu {
+                        Button(role: .destructive) {
+                            if let fav = entry.fav { favorites.remove(fav) }
+                            if let record = entry.record { history.remove(record) }
+                        } label: {
+                            Label("删除", systemImage: "trash")
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -2303,11 +2361,50 @@ struct MineView: View {
                         .pickerStyle(.segmented)
                         .frame(width: 150)
                     }
-                    if favoritesStyle == "ticket" {
+                    if favoritesExpanded && favoritesStyle != "ticket" {
+                        expandedEntries(title: "收藏", entries: favoriteEntries) {
+                            favoritesExpanded = false
+                        }
+                    } else if favoritesExpanded {
+                        HStack {
+                            Text("收藏 · \(favorites.items.count) 部")
+                                .font(.headline).foregroundColor(Theme.text)
+                            Spacer()
+                            Button {
+                                withAnimation(.spring(response: 0.5, dampingFraction: 0.82)) {
+                                    favoritesExpanded = false
+                                }
+                            } label: {
+                                Label("收起", systemImage: "chevron.up")
+                                    .font(.subheadline).foregroundColor(Theme.secondary)
+                                    .padding(.horizontal, 14).padding(.vertical, 8)
+                                    .liquidGlass(cornerRadius: 18)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        LazyVStack(spacing: 14) {
+                            ForEach(favorites.items) { fav in
+                                NavigationLink(destination: playDestination(
+                                    LibraryEntry(id: fav.id, name: fav.name, pic: fav.pic,
+                                                 subtitle: "", badge: "收藏",
+                                                 date: fav.addedAt, fav: fav, record: nil))) {
+                                    favoriteTicket(fav)
+                                }
+                                .buttonStyle(.plain)
+                                .transition(.scale(scale: 0.7).combined(with: .opacity))
+                                .contextMenu {
+                                    Button(role: .destructive) { favorites.remove(fav) } label: {
+                                        Label("取消收藏", systemImage: "trash")
+                                    }
+                                }
+                            }
+                        }
+                    } else if favoritesStyle == "ticket" {
                         stackedEntries(title: "收藏", entries: favoriteEntries,
                                        index: $favoritesIndex,
                                        cardWidth: min(460, UIScreen.main.bounds.width - 110),
-                                       cardHeight: 122) { entry in
+                                       cardHeight: 122,
+                                       onExpand: { favoritesExpanded = true }) { entry in
                             if let fav = entry.fav {
                                 favoriteTicket(fav)
                             } else {
@@ -2318,7 +2415,8 @@ struct MineView: View {
                         stackedEntries(title: "收藏", entries: favoriteEntries,
                                        index: $favoritesIndex,
                                        cardWidth: Theme.posterCellWidth,
-                                       cardHeight: Theme.posterCellWidth * 1.5 + 36) { entry in
+                                       cardHeight: Theme.posterCellWidth * 1.5 + 36,
+                                       onExpand: { favoritesExpanded = true }) { entry in
                             libraryCard(entry)
                         }
                     }
@@ -2359,11 +2457,20 @@ struct MineView: View {
         } else {
             // 历史叠加成一摞往后拉，不展开全部；显示观看日期
             ScrollView {
-                stackedEntries(title: "历史播放", entries: historyEntries,
-                               index: $historyIndex,
-                               cardWidth: Theme.posterCellWidth,
-                               cardHeight: Theme.posterCellWidth * 1.5 + 36) { entry in
-                    libraryCard(entry)
+                Group {
+                    if historyExpanded {
+                        expandedEntries(title: "历史播放", entries: historyEntries) {
+                            historyExpanded = false
+                        }
+                    } else {
+                        stackedEntries(title: "历史播放", entries: historyEntries,
+                                       index: $historyIndex,
+                                       cardWidth: Theme.posterCellWidth,
+                                       cardHeight: Theme.posterCellWidth * 1.5 + 36,
+                                       onExpand: { historyExpanded = true }) { entry in
+                            libraryCard(entry)
+                        }
+                    }
                 }
                 .padding(16).padding(.bottom, 150)
             }
