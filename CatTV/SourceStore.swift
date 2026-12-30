@@ -305,3 +305,26 @@ final class SourceStore: ObservableObject {
         }
     }
 }
+
+// MARK: - 收藏（恢复：只删本地下载，收藏保留）
+final class FavoriteStore: ObservableObject {
+    @Published var items: [FavoriteItem] = [] { didSet { save() } }
+    private let key = "cattv.favorites.v1"
+    init() {
+        if let data = UserDefaults.standard.data(forKey: key),
+           let decoded = try? JSONDecoder().decode([FavoriteItem].self, from: data) {
+            items = decoded.sorted { $0.addedAt > $1.addedAt }
+        }
+    }
+    func contains(id: String) -> Bool { items.contains { $0.id == id } }
+    func toggle(_ item: FavoriteItem) {
+        if contains(id: item.id) { items.removeAll { $0.id == item.id } }
+        else { items.insert(item, at: 0) }
+    }
+    func remove(_ item: FavoriteItem) { items.removeAll { $0.id == item.id } }
+    private func save() {
+        if let data = try? JSONEncoder().encode(items) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+}

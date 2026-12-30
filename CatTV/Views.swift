@@ -91,6 +91,7 @@ enum AppTab: String, CaseIterable, Identifiable {
     case home = "首页"
     case search = "搜索"
     case live = "直播"
+    case mine = "我的"
     case settings = "设置"
     var id: String { rawValue }
     var icon: String {
@@ -98,6 +99,7 @@ enum AppTab: String, CaseIterable, Identifiable {
         case .home: return "house.fill"
         case .search: return "magnifyingglass"
         case .live: return "tv.fill"
+        case .mine: return "person.fill"
         case .settings: return "gearshape.fill"
         }
     }
@@ -171,7 +173,7 @@ struct ContentView: View {
             Button { tab = .home } label: { CowLogo(size: 40) }
                 .buttonStyle(.plain).padding(.vertical, 12)
                 .accessibilityLabel("返回首页")
-            ForEach([AppTab.home, .search, .live]) { t in
+            ForEach([AppTab.home, .search, .live, .mine]) { t in
                 sidebarButton(t)
             }
             Spacer()
@@ -264,6 +266,7 @@ struct ContentView: View {
         case .home: HomeView()
         case .search: SearchView()
         case .live: LiveView()
+        case .mine: MineView()
         case .settings: SettingsView()
         }
     }
@@ -1235,6 +1238,130 @@ struct SearchView: View {
     }
 }
 
+
+// MARK: - 我的（收藏 + 历史播放；本地下载已删除）
+
+struct MineView: View {
+    @EnvironmentObject var history: HistoryStore
+    @EnvironmentObject var favorites: FavoriteStore
+    @State private var segment = 0
+
+    var body: some View {
+        NavigationView {
+            VStack(spacing: 0) {
+                Picker("", selection: $segment) {
+                    Text("收藏").tag(0)
+                    Text("历史播放").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .padding(14)
+                if segment == 0 {
+                    favoritesList
+                } else {
+                    historyList
+                }
+            }
+            .background(GlassBackground())
+            .navigationTitle("我的")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    if segment == 1 && !history.records.isEmpty {
+                        Button("清空") { history.clear() }.foregroundColor(Theme.secondary)
+                    }
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
+
+    @ViewBuilder
+    private var favoritesList: some View {
+        if favorites.items.isEmpty {
+            VStack(spacing: 12) {
+                CowLogo(size: 72)
+                Text("还没有收藏").foregroundColor(Theme.secondary)
+                Text("在播放页点「收藏」，影片会出现在这里")
+                    .font(.footnote).foregroundColor(Theme.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollView {
+                LazyVGrid(columns: Theme.posterGrid, spacing: 18) {
+                    ForEach(favorites.items) { fav in
+                        NavigationLink(destination: ResolvedPlayView(
+                            item: VodItem(id: fav.vodID, name: fav.name, pic: fav.pic,
+                                          remarks: fav.remarks, year: fav.year, area: "",
+                                          actor: "", director: "", content: "",
+                                          typeName: fav.typeName, playFrom: "", playURL: ""),
+                            fallbackSource: fav.sourceURL.isEmpty ? nil
+                                : MediaSource(name: fav.sourceName, url: fav.sourceURL, type: .cms))) {
+                            VodCell(item: VodItem(id: fav.vodID, name: fav.name, pic: fav.pic,
+                                                  remarks: fav.remarks, year: fav.year, area: "",
+                                                  actor: "", director: "", content: "",
+                                                  typeName: fav.typeName, playFrom: "", playURL: ""))
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button(role: .destructive) { favorites.remove(fav) } label: {
+                                Label("取消收藏", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+                .padding(16).padding(.bottom, 150)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var historyList: some View {
+        if history.records.isEmpty {
+            VStack(spacing: 12) {
+                CowLogo(size: 72)
+                Text("还没有观看记录").foregroundColor(Theme.secondary)
+                Text("播放过的影片会出现在这里，首页也能继续观看")
+                    .font(.footnote).foregroundColor(Theme.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            List {
+                ForEach(history.records) { record in
+                    NavigationLink(destination: ResolvedPlayView(
+                        item: VodItem(id: record.vodID, name: record.name, pic: record.pic,
+                                      remarks: record.remarks, year: "", area: "", actor: "",
+                                      director: "", content: "", typeName: "",
+                                      playFrom: "", playURL: ""),
+                        fallbackSource: record.sourceURL.isEmpty ? nil
+                            : MediaSource(name: record.sourceName, url: record.sourceURL, type: .cms),
+                        initialEpisodeURL: record.episodeURL,
+                        initialEpisodeName: record.episodeName)) {
+                        HStack(spacing: 12) {
+                            PosterImage(urlString: record.pic)
+                                .frame(width: 52, height: 72).clipped().cornerRadius(6)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(record.name).foregroundColor(Theme.text).lineLimit(1)
+                                Text(record.episodeName)
+                                    .font(.caption).foregroundColor(Theme.secondary).lineLimit(1)
+                                if record.duration > 0 {
+                                    ProgressView(value: min(max(record.position / record.duration, 0), 1))
+                                        .accentColor(Theme.accent)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .listRowBackground(Theme.card)
+                }
+                .onDelete { offsets in
+                    for index in offsets { history.remove(history.records[index]) }
+                }
+            }
+            .listStyle(.plain)
+            .padding(.bottom, 96)
+        }
+    }
+}
+
 // MARK: - 详情（新播放页）
 
 struct DetailView: View {
@@ -1601,6 +1728,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .vod: return "film.fill"
         case .live: return "tv.fill"
+        case .mine: return "person.fill"
         case .danmaku: return "text.bubble.fill"
         case .cloud: return "icloud.fill"
         case .playback: return "play.circle.fill"

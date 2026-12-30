@@ -112,6 +112,19 @@ struct WatchRecord: Identifiable, Codable, Equatable {
     var updatedAt: Date
 }
 
+struct FavoriteItem: Identifiable, Codable, Equatable {
+    var id: String
+    var vodID: String
+    var name: String
+    var pic: String
+    var remarks: String
+    var year: String
+    var typeName: String
+    var sourceName: String
+    var sourceURL: String
+    var addedAt: Date
+}
+
 struct DanmakuItem: Identifiable, Equatable {
     var id = UUID()
     var time: Double

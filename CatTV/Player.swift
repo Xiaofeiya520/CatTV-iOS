@@ -709,6 +709,7 @@ struct PlayPageView: View {
 
     @EnvironmentObject var store: SourceStore
     @EnvironmentObject var history: HistoryStore
+    @EnvironmentObject var favorites: FavoriteStore
     @Environment(\.horizontalSizeClass) var sizeClass
     @Environment(\.presentationMode) var presentationMode
 
@@ -732,6 +733,7 @@ struct PlayPageView: View {
     @State private var triedSourceURLs: Set<String> = []
 
     private var shown: VodItem { detail ?? item }
+    private var favoriteID: String { (source?.url ?? shown.sourceURL) + "|" + shown.id }
     private var effectiveSource: MediaSource? { activeSource ?? source }
     private var groups: [PlayGroup] { CMSService.playGroups(from: shown) }
     private var currentGroup: PlayGroup? {
@@ -823,7 +825,26 @@ struct PlayPageView: View {
     private var detailPanel: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text(shown.name).font(.title3.bold()).foregroundColor(.white)
+                HStack(alignment: .top) {
+                    Text(shown.name).font(.title3.bold()).foregroundColor(.white)
+                    Spacer()
+                    Button {
+                        favorites.toggle(FavoriteItem(
+                            id: favoriteID, vodID: shown.id, name: shown.name, pic: shown.pic,
+                            remarks: shown.remarks, year: shown.year, typeName: shown.typeName,
+                            sourceName: source?.name ?? shown.sourceName,
+                            sourceURL: source?.url ?? shown.sourceURL, addedAt: Date()))
+                    } label: {
+                        Label(favorites.contains(id: favoriteID) ? "已收藏" : "收藏",
+                              systemImage: favorites.contains(id: favoriteID)
+                                  ? "bookmark.fill" : "bookmark")
+                            .font(.caption)
+                            .foregroundColor(favorites.contains(id: favoriteID) ? Theme.accent : .white)
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(.thinMaterial).cornerRadius(16)
+                    }
+                    .buttonStyle(.plain)
+                }
                 HStack(spacing: 8) {
                     if !shown.score.isEmpty && shown.score != "0" && shown.score != "0.0" {
                         Text(shown.score).foregroundColor(Theme.score).fontWeight(.bold)
