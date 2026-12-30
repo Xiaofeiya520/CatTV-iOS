@@ -1208,6 +1208,9 @@ struct HomeView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        // 与左上展开按键对称：同为 32pt 圆/44pt 点击区，
+        // 左键距卡边 8(卡内边距)+2+6=16，右键补 10 边距后同为 16
+        .padding(10)
         .accessibilityLabel("删除继续观看")
     }
 
