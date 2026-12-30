@@ -6,7 +6,7 @@
 
 **独立实现的 SwiftUI 影视播放器 · 液态玻璃界面 · 自备源，自由看**
 
-![Version](https://img.shields.io/badge/version-4.4.0-blue?style=flat-square)
+![Version](https://img.shields.io/badge/version-4.5.0-blue?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-iPhone%20%7C%20iPad-lightgrey?style=flat-square)
 ![iOS](https://img.shields.io/badge/iOS-15%2B-black?style=flat-square&logo=apple)
 ![SwiftUI](https://img.shields.io/badge/SwiftUI-native-orange?style=flat-square&logo=swift)
@@ -58,7 +58,7 @@
 - 🌐 **网页播放器**（WKWebView + HTML5 video + 原生 HLS），iPad 左播放器右详情栏、手机上下布局
 - 🔀 **失败自动换源**：直链优先，自动过滤分享页 / 网页地址；当前源不能播放时，自动逐个加载源列表的源检查同一集可播性，试到能播的自动切换并**自动播放**，成功后不再继续加载后面的源
 - 🎬 **选集网格液态玻璃**（多集自动分页），线路芯片显示分辨率与延迟（分开两个标签），延迟后显示当前选取的源；源 / 线路抽屉手动切换
-- 👤 **演职员头像**：按演员名拉取（豆瓣影人优先、维基百科兜底，带缓存），拉不到显示首字圆圈；相关推荐海报可展开预览、滑动返回
+- 👤 **演职员头像**：按演员名拉取（豆瓣影人优先、维基百科兜底，带缓存），拉不到显示首字圆圈；海报可展开预览、滑动返回，预览卡底部液态玻璃「立即观看」点开播放
 - 👆 **手势与控制**：单击暂停、双击快进 / 快退、长按倍速（横滑换挡、上滑锁定，3× 自适应防卡）、滑动调进度 / 亮度 / 音量、自动下一集、进度同步与续播
 - 💬 弹幕（自备弹幕 API 地址，设置中填写）、字幕、AirPlay、后台播放与锁屏控制、画中画；播放器主题色可选
 
@@ -98,4 +98,4 @@ Made with ❤️ by **FeiXiaofei**
 
 </div>
 
-<!-- v4.4 -->
+<!-- v4.5 -->

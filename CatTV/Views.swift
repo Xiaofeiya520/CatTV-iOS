@@ -126,6 +126,7 @@ struct PosterPreviewData: Identifiable, Equatable {
     var year: String
     var typeName: String
     var score: String
+    var item: VodItem? = nil
 }
 
 /// 当前应用图标对应的图片：换图标后资源加载占位图/开机图/Logo 跟着换
@@ -282,6 +283,7 @@ struct ContentView: View {
     @State private var posterPreview: PosterPreviewData?
     @State private var previewDragY: CGFloat = 0
     @State private var previewClosing = false
+    @State private var previewPlayItem: VodItem?
     // 启动自动检查新版本：有新版才弹窗，没有/失败都不提示
     @State private var availableUpdate: AppUpdateInfo?
     @State private var didAutoCheckUpdate = false
@@ -302,10 +304,22 @@ struct ContentView: View {
             guard let info = note.userInfo as? [String: String] else { return }
             previewDragY = 0; previewClosing = false
             withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
+                let playItem = VodItem(
+                    id: info["id"] ?? "", name: info["name"] ?? "",
+                    pic: info["pic"] ?? "", remarks: info["remarks"] ?? "",
+                    year: info["year"] ?? "", area: info["area"] ?? "",
+                    actor: info["actor"] ?? "", director: info["director"] ?? "",
+                    content: info["content"] ?? "", typeName: info["typeName"] ?? "",
+                    playFrom: info["playFrom"] ?? "", playURL: info["playURL"] ?? "",
+                    score: info["score"] ?? "", lang: info["lang"] ?? "",
+                    duration: info["duration"] ?? "",
+                    sourceName: info["sourceName"] ?? "",
+                    sourceURL: info["sourceURL"] ?? "")
                 posterPreview = PosterPreviewData(
-                    name: info["name"] ?? "", pic: info["pic"] ?? "",
-                    remarks: info["remarks"] ?? "", year: info["year"] ?? "",
-                    typeName: info["typeName"] ?? "", score: info["score"] ?? "")
+                    name: playItem.name, pic: playItem.pic,
+                    remarks: playItem.remarks, year: playItem.year,
+                    typeName: playItem.typeName, score: playItem.score,
+                    item: playItem)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
@@ -341,6 +355,18 @@ struct ContentView: View {
                 posterPreviewView(preview)
                     .transition(.opacity)
             }
+        }
+        .fullScreenCover(item: $previewPlayItem) { playItem in
+            NavigationView {
+                if !playItem.sourceURL.isEmpty || !playItem.playURL.isEmpty {
+                    DetailView(item: playItem,
+                               source: sourceForItem(playItem, fallback: store.currentCMS))
+                } else {
+                    ResolvedPlayView(item: playItem, fallbackSource: store.currentCMS)
+                }
+            }
+            .navigationViewStyle(.stack)
+            .environmentObject(appearance)
         }
         .task {
             try? await Task.sleep(nanoseconds: 1_200_000_000)
@@ -398,6 +424,31 @@ struct ContentView: View {
                       preview.score.isEmpty || preview.score == "0" ? "" : "评分 \(preview.score)"]
                     .filter { !$0.isEmpty }.joined(separator: " · "))
                     .font(.subheadline).foregroundColor(.white.opacity(0.75))
+                Button {
+                    guard let playItem = preview.item else { return }
+                    posterPreview = nil
+                    previewDragY = 0
+                    previewClosing = false
+                    previewPlayItem = playItem
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "play.fill").font(.headline)
+                        Text("立即观看").font(.headline)
+                    }
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 34).padding(.vertical, 13)
+                    .background(.ultraThinMaterial)
+                    .background(Color.white.opacity(0.18))
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(
+                        LinearGradient(colors: [Color.white.opacity(0.75),
+                                                Color.white.opacity(0.15)],
+                                       startPoint: .topLeading,
+                                       endPoint: .bottomTrailing), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("立即观看")
                 Label("上下滑动滑回原位", systemImage: "chevron.up.chevron.down")
                     .font(.caption).foregroundColor(.white.opacity(0.6))
             }
@@ -1808,9 +1859,15 @@ struct VodCell: View {
                 Button {
                     NotificationCenter.default.post(
                         name: Notification.Name("cattv.posterPreview"), object: nil,
-                        userInfo: ["name": item.name, "pic": item.pic,
+                        userInfo: ["id": item.id, "name": item.name, "pic": item.pic,
                                    "remarks": item.remarks, "year": item.year,
-                                   "typeName": item.typeName, "score": item.score])
+                                   "area": item.area, "actor": item.actor,
+                                   "director": item.director, "content": item.content,
+                                   "typeName": item.typeName, "playFrom": item.playFrom,
+                                   "playURL": item.playURL, "score": item.score,
+                                   "lang": item.lang, "duration": item.duration,
+                                   "sourceName": item.sourceName,
+                                   "sourceURL": item.sourceURL])
                 } label: {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
                         .font(.system(size: 13, weight: .semibold))
