@@ -922,7 +922,7 @@ struct HomeView: View {
                     .font(.subheadline).foregroundColor(Theme.secondary)
                     .multilineTextAlignment(.center)
                 Button("选取源") { showSourcePicker = true }
-                    .font(.subheadline).fontWeight(.bold).foregroundColor(.black)
+                    .font(Font.subheadline.weight(.bold)).foregroundColor(.black)
                     .padding(.horizontal, 28).padding(.vertical, 12)
                     .background(Theme.accent).clipShape(Capsule())
             }
