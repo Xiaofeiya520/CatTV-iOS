@@ -101,7 +101,7 @@ extension View {
             .overlay(RoundedRectangle(cornerRadius: cornerRadius)
                 .stroke(LinearGradient(colors: [Color.white.opacity(0.55), Color.white.opacity(0.08)],
                                        startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1))
-            .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
+            // 不加 shadow：海报墙几百张卡带阴影向下滚动必卡，液态玻璃靠毛玻璃+高光边
     }
 }
 
@@ -649,7 +649,11 @@ struct EmptySourceView: View {
 }
 
 final class PosterCache {
-    static let shared = NSCache<NSString, UIImage>()
+    static let shared: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 400
+        return cache
+    }()
     /// 常见图床小图地址升级高清：TMDB w500→original、豆瓣 s_ratio→l_ratio、
     /// 查询参数宽度放大；升级地址失败时回退原地址，不会没图
     static func hdCandidates(_ urlString: String) -> [String] {
@@ -672,7 +676,7 @@ final class PosterCache {
         }
         return upgraded == urlString ? [urlString] : [upgraded, urlString]
     }
-    static func load(_ urlString: String, maxPixel: Int = 480) async -> UIImage? {
+    static func load(_ urlString: String, maxPixel: Int = 360) async -> UIImage? {
         // 高清/普通分开缓存：横幅大图不能被海报墙 480px 版本污染变模糊
         let key = "\(urlString)#\(maxPixel)" as NSString
         if let cached = shared.object(forKey: key) { return cached }
@@ -720,7 +724,7 @@ final class PosterCache {
 
 struct PosterImage: View {
     var urlString: String
-    var maxPixel: Int = 480
+    var maxPixel: Int = 360
     @State private var image: UIImage?
     var body: some View {
         // 固定容器裁剪：scaledToFill 的图片不能撑大/溢出海报格压住标题
@@ -932,7 +936,8 @@ struct HomeView: View {
     // 推荐主页：横幅 + 继续观看（原位置）+ 热播剧集 + 分类横排
     private var homeContent: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
+            // LazyVStack：分区滚到才建，向下滚动不一次性建全部海报卡
+            LazyVStack(alignment: .leading, spacing: 26) {
                 if let errorText = errorText, !recommend.isEmpty {
                     HStack(spacing: 10) {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange)
@@ -1718,7 +1723,6 @@ struct VodCell: View {
         }
         .padding(8)
         .liquidGlass(cornerRadius: 20)
-        .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
         .contentShape(Rectangle())
         .opacity(appeared ? 1 : 0)
         .scaleEffect(appeared ? 1 : entranceScale)
@@ -1742,7 +1746,7 @@ struct VodCell: View {
                 animation = .spring(response: 0.42, dampingFraction: 0.9)
                     .delay(entranceDelay * 1.6)
             default: // gravity 重力掉落
-                animation = .spring(response: 0.55, dampingFraction: 0.58)
+                animation = .spring(response: 0.38, dampingFraction: 0.85)
                     .delay(entranceDelay)
             }
             withAnimation(animation) { appeared = true }
@@ -1762,7 +1766,7 @@ extension VodCell {
         switch Theme.posterEntrance {
         case "blackhole": return seed % 2 == 0 ? 170 : -170
         case "blocks": return 0
-        default: return seed % 2 == 0 ? -7 : 7
+        default: return seed % 2 == 0 ? -2 : 2
         }
     }
     var entranceOffset: CGSize {
@@ -1776,7 +1780,7 @@ extension VodCell {
             return CGSize(width: 0, height: 96)
         default:
             // 重力掉落：从上方掉下来带回弹
-            return CGSize(width: 0, height: -280)
+            return CGSize(width: 0, height: -56)
         }
     }
 }
