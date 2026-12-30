@@ -1248,6 +1248,7 @@ struct MineView: View {
     @EnvironmentObject var favorites: FavoriteStore
     @State private var segment = 0
     @State private var favoritesExpanded = false
+    @State private var historyExpanded = false
 
     var body: some View {
         NavigationView {
@@ -1372,6 +1373,24 @@ struct MineView: View {
         }
     }
 
+
+    /// 观看日期：今天/昨天带时间，更早显示具体日期
+    private func watchDateText(_ date: Date) -> String {
+        let cal = Calendar.current
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "zh_CN")
+        if cal.isDateInToday(date) {
+            fmt.dateFormat = "今天 HH:mm"
+        } else if cal.isDateInYesterday(date) {
+            fmt.dateFormat = "昨天 HH:mm"
+        } else if cal.component(.year, from: date) == cal.component(.year, from: Date()) {
+            fmt.dateFormat = "M月d日 HH:mm"
+        } else {
+            fmt.dateFormat = "yyyy年M月d日"
+        }
+        return fmt.string(from: date)
+    }
+
     @ViewBuilder
     private var historyList: some View {
         if history.records.isEmpty {
@@ -1382,41 +1401,102 @@ struct MineView: View {
                     .font(.footnote).foregroundColor(Theme.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            List {
-                ForEach(history.records) { record in
-                    NavigationLink(destination: ResolvedPlayView(
-                        item: VodItem(id: record.vodID, name: record.name, pic: record.pic,
-                                      remarks: record.remarks, year: "", area: "", actor: "",
-                                      director: "", content: "", typeName: "",
-                                      playFrom: "", playURL: ""),
-                        fallbackSource: record.sourceURL.isEmpty ? nil
-                            : MediaSource(name: record.sourceName, url: record.sourceURL, type: .cms),
-                        initialEpisodeURL: record.episodeURL,
-                        initialEpisodeName: record.episodeName)) {
-                        HStack(spacing: 12) {
-                            PosterImage(urlString: record.pic)
-                                .frame(width: 52, height: 72).clipped().cornerRadius(6)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(record.name).foregroundColor(Theme.text).lineLimit(1)
-                                Text(record.episodeName)
-                                    .font(.caption).foregroundColor(Theme.secondary).lineLimit(1)
-                                if record.duration > 0 {
-                                    ProgressView(value: min(max(record.position / record.duration, 0), 1))
-                                        .accentColor(Theme.accent)
-                                }
+        } else if !historyExpanded {
+            // 跟收藏一样图书叠加式：海报叠成一摞，点击一下全部展开
+            VStack(spacing: 22) {
+                Spacer()
+                Button {
+                    withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
+                        historyExpanded = true
+                    }
+                } label: {
+                    VStack(spacing: 22) {
+                        ZStack {
+                            ForEach(Array(history.records.prefix(4).enumerated().reversed()),
+                                    id: \.element.id) { index, record in
+                                PosterImage(urlString: record.pic)
+                                    .frame(width: 168, height: 236)
+                                    .clipped().cornerRadius(16)
+                                    .overlay(RoundedRectangle(cornerRadius: 16)
+                                        .stroke(Color.white.opacity(0.35), lineWidth: 1))
+                                    .shadow(color: .black.opacity(0.35), radius: 12, y: 6)
+                                    .rotationEffect(.degrees(Double(index - 1) * 5))
+                                    .offset(x: CGFloat(index - 1) * 22,
+                                            y: CGFloat(index) * 4)
                             }
                         }
-                        .padding(.vertical, 4)
+                        .frame(width: 260, height: 270)
+                        VStack(spacing: 6) {
+                            Text("历史播放 · \(history.records.count) 部")
+                                .font(.headline).foregroundColor(Theme.text)
+                            if let latest = history.records.first {
+                                Text("最近观看：\(watchDateText(latest.updatedAt))")
+                                    .font(.caption).foregroundColor(Theme.secondary)
+                            }
+                            Label("点击展开全部", systemImage: "chevron.down")
+                                .font(.subheadline).foregroundColor(Theme.secondary)
+                        }
                     }
-                    .listRowBackground(Theme.card)
+                    .contentShape(Rectangle())
                 }
-                .onDelete { offsets in
-                    for index in offsets { history.remove(history.records[index]) }
-                }
+                .buttonStyle(.plain)
+                Spacer()
             }
-            .listStyle(.plain)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.bottom, 96)
+        } else {
+            // 展开：海报大小与收藏/主页统一，显示观看日期
+            ScrollView {
+                HStack {
+                    Text("历史播放 · \(history.records.count) 部")
+                        .font(.headline).foregroundColor(Theme.text)
+                    Spacer()
+                    Button {
+                        withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
+                            historyExpanded = false
+                        }
+                    } label: {
+                        Label("收起", systemImage: "chevron.up")
+                            .font(.subheadline).foregroundColor(Theme.secondary)
+                            .padding(.horizontal, 14).padding(.vertical, 8)
+                            .background(.ultraThinMaterial).clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 16).padding(.top, 16)
+                LazyVGrid(columns: Theme.posterGrid, spacing: 18) {
+                    ForEach(history.records) { record in
+                        NavigationLink(destination: ResolvedPlayView(
+                            item: VodItem(id: record.vodID, name: record.name, pic: record.pic,
+                                          remarks: record.remarks, year: "", area: "",
+                                          actor: "", director: "", content: "",
+                                          typeName: record.episodeName, playFrom: "", playURL: ""),
+                            fallbackSource: record.sourceURL.isEmpty ? nil
+                                : MediaSource(name: record.sourceName, url: record.sourceURL, type: .cms),
+                            initialEpisodeURL: record.episodeURL,
+                            initialEpisodeName: record.episodeName)) {
+                            VStack(spacing: 6) {
+                                VodCell(item: VodItem(id: record.vodID, name: record.name,
+                                                      pic: record.pic, remarks: record.remarks,
+                                                      year: "", area: "", actor: "",
+                                                      director: "", content: "",
+                                                      typeName: record.episodeName,
+                                                      playFrom: "", playURL: ""))
+                                Label(watchDateText(record.updatedAt), systemImage: "clock")
+                                    .font(.caption2).foregroundColor(Theme.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button(role: .destructive) { history.remove(record) } label: {
+                                Label("删除记录", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+                .padding(16).padding(.bottom, 150)
+            }
         }
     }
 }
