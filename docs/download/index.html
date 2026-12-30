@@ -9,13 +9,13 @@
   body {
     font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
     min-height: 100vh;
-    display: flex; align-items: center; justify-content: center;
+    display: flex; align-items: flex-start; justify-content: center;
     padding: 24px 16px;
     background: linear-gradient(160deg, #1b2a4a 0%, #0d1526 55%, #101a30 100%);
     color: #f2f5fb;
   }
   .card {
-    width: 100%; max-width: 420px;
+    width: 100%; max-width: 460px;
     padding: 36px 28px 28px;
     text-align: center;
     background: rgba(255,255,255,.08);
@@ -48,9 +48,9 @@
     -webkit-backdrop-filter: blur(12px) saturate(160%);
   }
   .install:active { transform: scale(.98); }
-  .hint { font-size: 13px; color: rgba(242,245,251,.6); }
+  .hint { font-size: 13px; color: rgba(242,245,251,.6); line-height: 1.7; }
   .steps {
-    margin-top: 26px; padding: 18px;
+    margin-top: 22px; padding: 18px;
     text-align: left; font-size: 14px; line-height: 1.9;
     background: rgba(255,255,255,.06);
     border: 1px solid rgba(255,255,255,.12);
@@ -58,29 +58,46 @@
   }
   .steps b { color: #fff; }
   .steps ol { padding-left: 20px; }
-  .direct { display: inline-block; margin-top: 20px; font-size: 13px; color: rgba(242,245,251,.55); }
+  .steps a { color: #8fc1ff; }
 </style>
 </head>
 <body>
   <main class="card">
     <div class="icon">Cat</div>
     <h1>CatTV</h1>
-    <p class="version">iOS / iPadOS 15+ · 版本 <!--VERSION-->4.9.0<!--/VERSION--></p>
+    <p class="version">iOS / iPadOS 15+ · 版本 <!--VERSION-->4.9.0<!--/VERSION--> · 未签名 IPA</p>
 
-    <a class="install" href="itms-services://?action=download-manifest&amp;url=https%3A%2F%2Fxiaofeiya520.github.io%2FCatTV-iOS%2Fdownload%2Fmanifest.plist">点此安装</a>
-    <p class="hint">请用 Safari 打开本页再点安装</p>
+    <a class="install" href="https://github.com/Xiaofeiya520/CatTV-iOS/releases/download/ipa-159/CatTV-iOS-unsigned.ipa">下载 IPA</a>
+    <p class="hint">这是未签名包，不能点一下直接安装。<br>下载后用 AltStore 或 SideStore 用自己的 Apple ID 自签安装，免费。</p>
 
     <div class="steps">
-      <b>安装步骤</b>
+      <b>方法一：AltStore（需要电脑）</b>
       <ol>
-        <li>点上面的「点此安装」，弹窗选「安装」</li>
-        <li>回到桌面等 CatTV 下载完成</li>
-        <li>第一次打开若提示未受信任：打开 <b>设置 → 通用 → VPN 与设备管理</b>，点企业开发者名称，再点「信任」</li>
-        <li>装过自签版的，先删掉旧版再装（收藏和历史会一起删掉）</li>
+        <li>电脑装 <a href="https://altstore.io">AltServer</a>，手机装 AltStore（官网有教程）</li>
+        <li>手机和电脑连同一个 Wi-Fi</li>
+        <li>打开 AltStore → My Apps → 左上角「+」</li>
+        <li>选刚下载的 CatTV IPA，输入自己的 Apple ID 签名安装</li>
       </ol>
     </div>
 
-    <a class="direct" href="https://github.com/Xiaofeiya520/CatTV-iOS/releases/download/enterprise-latest/CatTV-enterprise.ipa">直接下载 IPA 文件</a>
+    <div class="steps">
+      <b>方法二：SideStore（不用电脑常开）</b>
+      <ol>
+        <li>按 <a href="https://sidestore.io">sidestore.io</a> 教程装好 SideStore 和配对文件</li>
+        <li>打开 SideStore → My Apps → 左上角「+」</li>
+        <li>选刚下载的 CatTV IPA，输入自己的 Apple ID 签名安装</li>
+      </ol>
+    </div>
+
+    <div class="steps">
+      <b>注意</b>
+      <ol>
+        <li>免费 Apple ID 签名有效期 7 天，到期前在 AltStore / SideStore 里点刷新续签，不用重装</li>
+        <li>iOS 16+ 第一次打开若提示开发者模式：设置 → 隐私与安全性 → 开发者模式 → 打开并重启</li>
+        <li>更新新版：下载新 IPA，用同一个 Apple ID 覆盖签名安装，收藏和历史保留</li>
+        <li>Apple ID 只填在 AltStore / SideStore 里，不要发给任何人</li>
+      </ol>
+    </div>
   </main>
 </body>
 </html>
