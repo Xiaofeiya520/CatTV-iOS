@@ -1233,11 +1233,16 @@ struct HomeView: View {
                 .lineLimit(1).fixedSize(horizontal: false, vertical: true)
             Spacer()
             if moreCategory != nil {
-                Button("刷新") {
+                Button {
                     if let onRefresh = onRefresh { onRefresh() }
                     else { Task { await reloadHome(force: true, page: nextRefreshPage()) } }
+                } label: {
+                    Text("刷新").font(.subheadline).foregroundColor(Theme.accent)
+                        .padding(.horizontal, 16).padding(.vertical, 8)
+                        .liquidGlass(cornerRadius: 18)
+                        .contentShape(Capsule())
                 }
-                    .font(.subheadline).foregroundColor(Theme.accent)
+                .buttonStyle(.plain)
             }
         }
     }

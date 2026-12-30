@@ -30,7 +30,13 @@ struct CloudBrowseView: View {
                 if path != "/" {
                     Button("上一级") { goUp() }.font(.caption).foregroundColor(Theme.accent)
                 }
-                Button("刷新") { Task { await load() } }.font(.caption).foregroundColor(Theme.accent)
+                Button { Task { await load() } } label: {
+                    Text("刷新").font(.caption).foregroundColor(Theme.accent)
+                        .padding(.horizontal, 14).padding(.vertical, 7)
+                        .liquidGlass(cornerRadius: 16)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
             }
             Text(path).font(.caption2).foregroundColor(Theme.secondary).lineLimit(1)
             if source.note == "aliyun" || source.note == "quark" {
@@ -131,7 +137,13 @@ struct DoubanHotView: View {
             HStack {
                 Text("豆瓣热门").font(.headline).foregroundColor(Theme.text)
                 Spacer()
-                Button("刷新") { Task { await load() } }.font(.caption).foregroundColor(Theme.accent)
+                Button { Task { await load() } } label: {
+                    Text("刷新").font(.caption).foregroundColor(Theme.accent)
+                        .padding(.horizontal, 14).padding(.vertical, 7)
+                        .liquidGlass(cornerRadius: 16)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
             }
             if loading { ProgressView().tint(Theme.accent) }
             if movies.isEmpty && tvs.isEmpty && !loading {
