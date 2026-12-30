@@ -49,28 +49,18 @@ final class SourceStore: ObservableObject {
         } else if let id = selectedCMSID {
             selectedCMSIDs = [id]
         }
-        seedPandaBuiltin()
+        purgeRemovedBuiltin()
     }
 
-    /// Panda 内置源：首次自动添加并选取（不用加源就有源）；用户删掉后不再加回
-    private func seedPandaBuiltin() {
-        let flag = "cattv.builtinSeeded.v22"
-        guard !UserDefaults.standard.bool(forKey: flag) else { return }
-        UserDefaults.standard.set(true, forKey: flag)
-        var added: [UUID] = []
-        for builtin in PandaBuiltin.all {
-            let url = "drpy://" + builtin.key
-            if let existing = sources.first(where: { $0.url == url }) {
-                added.append(existing.id)
-            } else {
-                let source = MediaSource(name: builtin.name, url: url, type: .cms)
-                sources.append(source)
-                added.append(source.id)
-            }
-        }
-        if !added.isEmpty {
-            selectedCMSIDs.formUnion(added)
-            if selectedCMSID == nil { selectedCMSID = added.first }
+    /// 内置源已删除：清理之前自动添加的爱看/懂片帝/厂长资源，不再自动添加
+    private func purgeRemovedBuiltin() {
+        UserDefaults.standard.removeObject(forKey: "cattv.builtinSeeded.v22")
+        let removedIDs = Set(sources.filter { $0.url.hasPrefix("drpy://") }.map { $0.id })
+        guard !removedIDs.isEmpty else { return }
+        sources.removeAll { removedIDs.contains($0.id) }
+        selectedCMSIDs.subtract(removedIDs)
+        if let id = selectedCMSID, removedIDs.contains(id) {
+            selectedCMSID = sources.first(where: { $0.type == .cms })?.id
         }
     }
 
