@@ -824,18 +824,9 @@ struct HomeView: View {
         }
     }
 
-    // 顶部：固定分类（推荐/电影/电视剧/动漫/综艺/短剧）+ 多源选择；搜索在单独导航。顶部是推荐，只有主页海报墙叫热播剧集
-    private let homeTabs = ["推荐", "电影", "电视剧", "动漫", "综艺", "短剧"]
+    // 顶部：已删除顶部分类行，只保留多源选择；搜索在单独导航
     private var topBar: some View {
         HStack(spacing: 14) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 22) {
-                    ForEach(homeTabs, id: \.self) { name in
-                        topTab(name: name, id: name == "推荐" ? nil : name)
-                    }
-                }
-                .padding(.horizontal, 4)
-            }
             Spacer()
             Button { showSourcePicker = true } label: {
                 HStack(spacing: 5) {
@@ -859,29 +850,6 @@ struct HomeView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .background(.ultraThinMaterial)
-    }
-
-    private func topTab(name: String, id: String?) -> some View {
-        let selected = !searching && selectedCategory == id
-        return Button {
-            searching = false; keyword = ""
-            // 点电影/电视剧/动漫/综艺/短剧：直接在主页内选取该分类显示（已删除频道页）
-            selectedCategory = id
-            if id != nil { Task { await reloadList() } }
-        } label: {
-            VStack(spacing: 5) {
-                Text(name)
-                    .font(selected ? .headline : .body)
-                    .foregroundColor(selected ? Theme.accent : Theme.text.opacity(0.85))
-                    .lineLimit(1)
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(selected ? Theme.accent : Color.clear)
-                    .frame(width: 22, height: 3)
-            }
-            .padding(.vertical, 8).padding(.horizontal, 4)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 
     @ViewBuilder
@@ -3145,7 +3113,7 @@ struct SettingsView: View {
                             Text("开发者：FeiXiaofei").font(.caption).foregroundColor(Theme.secondary)
                         }
                         Spacer()
-                        Text("3.1.0").foregroundColor(Theme.secondary)
+                        Text("3.2.0").foregroundColor(Theme.secondary)
                     }
                     Link(destination: URL(string: "https://github.com/Xiaofeiya520")!) {
                         HStack(spacing: 8) {
