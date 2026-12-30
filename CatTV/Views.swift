@@ -197,6 +197,76 @@ enum AppTab: String, CaseIterable, Identifiable {
     }
 }
 
+/// GitHub 新版本信息（启动自动检查与关于页手动检查共用）
+struct AppUpdateInfo: Identifiable {
+    let localVersion: String
+    let remoteVersion: String
+    let downloadURL: URL
+    var id: String { remoteVersion }
+}
+
+enum AppUpdateChecker {
+    static var localVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
+    }
+
+    private static func versionParts(_ version: String) -> [Int] {
+        version.split(separator: ".").map { Int($0.filter { $0.isNumber }) ?? 0 }
+    }
+
+    private static func isNewerVersion(_ remote: String, than local: String) -> Bool {
+        let r = versionParts(remote), l = versionParts(local)
+        for i in 0..<max(r.count, l.count) {
+            let rv = i < r.count ? r[i] : 0
+            let lv = i < l.count ? l[i] : 0
+            if rv != lv { return rv > lv }
+        }
+        return false
+    }
+
+    /// 有新版返回更新信息；已是最新返回 nil；网络/解析失败抛错（自动检查时静默忽略）。
+    static func fetchLatestUpdate() async throws -> AppUpdateInfo? {
+        let local = localVersion
+        // 最新版本号写在仓库 project.yml；下载链接取最新 Release 的 IPA
+        let ymlURL = URL(string: "https://raw.githubusercontent.com/Xiaofeiya520/CatTV-iOS/main/project.yml")!
+        var req = URLRequest(url: ymlURL)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.timeoutInterval = 15
+        let (data, _) = try await URLSession.shared.data(for: req)
+        let text = String(decoding: data, as: UTF8.self)
+        var remoteVersion: String?
+        for line in text.split(separator: "\n") where line.contains("MARKETING_VERSION") {
+            let parts = line.split(separator: "\"")
+            if parts.count >= 2 { remoteVersion = String(parts[1]) }
+        }
+        guard let remote = remoteVersion, !remote.isEmpty else {
+            throw NSError(domain: "CatTVUpdate", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "没读到最新版本号，请稍后再试。"])
+        }
+        guard isNewerVersion(remote, than: local) else { return nil }
+
+        var downloadURL = URL(string: "https://github.com/Xiaofeiya520/CatTV-iOS/releases/latest")!
+        if let apiURL = URL(string: "https://api.github.com/repos/Xiaofeiya520/CatTV-iOS/releases/latest") {
+            var apiReq = URLRequest(url: apiURL)
+            apiReq.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            apiReq.timeoutInterval = 15
+            if let (apiData, _) = try? await URLSession.shared.data(for: apiReq),
+               let obj = try? JSONSerialization.jsonObject(with: apiData) as? [String: Any],
+               let assets = obj["assets"] as? [[String: Any]] {
+                for asset in assets {
+                    if let name = asset["name"] as? String, name.hasSuffix(".ipa"),
+                       let link = asset["browser_download_url"] as? String,
+                       let url = URL(string: link) {
+                        downloadURL = url
+                        break
+                    }
+                }
+            }
+        }
+        return AppUpdateInfo(localVersion: local, remoteVersion: remote, downloadURL: downloadURL)
+    }
+}
+
 struct ContentView: View {
     @Environment(\.horizontalSizeClass) var sizeClass
     @Environment(\.scenePhase) var scenePhase
@@ -212,6 +282,9 @@ struct ContentView: View {
     @State private var posterPreview: PosterPreviewData?
     @State private var previewDragY: CGFloat = 0
     @State private var previewClosing = false
+    // 启动自动检查新版本：有新版才弹窗，没有/失败都不提示
+    @State private var availableUpdate: AppUpdateInfo?
+    @State private var didAutoCheckUpdate = false
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -273,12 +346,36 @@ struct ContentView: View {
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             withAnimation { showSplash = false }
         }
+        .alert(item: $availableUpdate) { update in
+            Alert(
+                title: Text("发现新版本"),
+                message: Text("CatTV v\(update.remoteVersion) 已发布（当前 v\(update.localVersion)）。下载的是未签名 IPA，需要自签安装。"),
+                primaryButton: .default(Text("下载")) {
+                    UIApplication.shared.open(update.downloadURL)
+                },
+                secondaryButton: .cancel(Text("稍后")))
+        }
+        .task { await autoCheckForUpdate() }
         .environmentObject(appearance) // 不用 .id 重建：观察 appearance 的页面当帧刷新文字颜色，保留页面与滚动
         .background(GlassBackground())
         .preferredColorScheme(Theme.mode == "light" ? .light : (Theme.mode == "system" ? nil : .dark))
         .task { store.autoRefreshSubscriptions() }
         .onChange(of: scenePhase) { phase in
             if phase == .active { store.autoRefreshSubscriptions() }
+        }
+    }
+
+    /// 启动后自动检查一次：等开机画面结束再查，有新版弹窗；已最新或检查失败都不打扰
+    private func autoCheckForUpdate() async {
+        guard !didAutoCheckUpdate else { return }
+        didAutoCheckUpdate = true
+        try? await Task.sleep(nanoseconds: 1_600_000_000)
+        do {
+            if let update = try await AppUpdateChecker.fetchLatestUpdate() {
+                availableUpdate = update
+            }
+        } catch {
+            // 自动检查失败静默，不弹窗
         }
     }
 
@@ -3347,23 +3444,9 @@ struct SettingsView: View {
     }
 
     private var currentVersionText: String {
-        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "4.2.0"
+        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "4.3.0"
         let b = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
         return b.isEmpty ? v : "\(v) (\(b))"
-    }
-
-    private func versionParts(_ v: String) -> [Int] {
-        v.split(separator: ".").map { Int($0.filter { $0.isNumber }) ?? 0 }
-    }
-
-    private func isNewerVersion(_ remote: String, than local: String) -> Bool {
-        let r = versionParts(remote), l = versionParts(local)
-        for i in 0..<max(r.count, l.count) {
-            let rv = i < r.count ? r[i] : 0
-            let lv = i < l.count ? l[i] : 0
-            if rv != lv { return rv > lv }
-        }
-        return false
     }
 
     private func checkForUpdate() async {
@@ -3371,47 +3454,12 @@ struct SettingsView: View {
         updateMessage = nil
         updateURL = nil
         defer { checkingUpdate = false }
-        let local = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
         do {
-            // 最新版本号写在仓库 project.yml；下载链接取最新 Release 的 IPA
-            let ymlURL = URL(string: "https://raw.githubusercontent.com/Xiaofeiya520/CatTV-iOS/main/project.yml")!
-            var req = URLRequest(url: ymlURL)
-            req.cachePolicy = .reloadIgnoringLocalCacheData
-            req.timeoutInterval = 15
-            let (data, _) = try await URLSession.shared.data(for: req)
-            let text = String(decoding: data, as: UTF8.self)
-            var remoteVersion: String?
-            for line in text.split(separator: "\n") where line.contains("MARKETING_VERSION") {
-                let parts = line.split(separator: "\"")
-                if parts.count >= 2 { remoteVersion = String(parts[1]) }
-            }
-            guard let remote = remoteVersion, !remote.isEmpty else {
-                updateMessage = "检查失败：没读到最新版本号，请稍后再试。"
-                return
-            }
-            if isNewerVersion(remote, than: local) {
-                updateMessage = "发现新版本 v\(remote)（当前 v\(local)），点下面下载。"
-                // 取最新 Release 的 IPA 直链，失败则给 Release 页
-                updateURL = URL(string: "https://github.com/Xiaofeiya520/CatTV-iOS/releases/latest")
-                if let apiURL = URL(string: "https://api.github.com/repos/Xiaofeiya520/CatTV-iOS/releases/latest") {
-                    var apiReq = URLRequest(url: apiURL)
-                    apiReq.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-                    apiReq.timeoutInterval = 15
-                    if let (apiData, _) = try? await URLSession.shared.data(for: apiReq),
-                       let obj = try? JSONSerialization.jsonObject(with: apiData) as? [String: Any],
-                       let assets = obj["assets"] as? [[String: Any]] {
-                        for asset in assets {
-                            if let name = asset["name"] as? String, name.hasSuffix(".ipa"),
-                               let link = asset["browser_download_url"] as? String,
-                               let url = URL(string: link) {
-                                updateURL = url
-                                break
-                            }
-                        }
-                    }
-                }
+            if let update = try await AppUpdateChecker.fetchLatestUpdate() {
+                updateMessage = "发现新版本 v\(update.remoteVersion)（当前 v\(update.localVersion)），点下面下载。"
+                updateURL = update.downloadURL
             } else {
-                updateMessage = "已是最新版本 v\(local)。"
+                updateMessage = "已是最新版本 v\(AppUpdateChecker.localVersion)。"
             }
         } catch {
             updateMessage = "检查失败：\(error.localizedDescription)"

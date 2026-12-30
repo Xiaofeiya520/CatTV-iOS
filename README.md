@@ -6,7 +6,7 @@
 
 **独立实现的 SwiftUI 影视播放器 · 液态玻璃界面 · 自备源，自由看**
 
-![Version](https://img.shields.io/badge/version-4.2.0-blue?style=flat-square)
+![Version](https://img.shields.io/badge/version-4.3.0-blue?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-iPhone%20%7C%20iPad-lightgrey?style=flat-square)
 ![iOS](https://img.shields.io/badge/iOS-15%2B-black?style=flat-square&logo=apple)
 ![SwiftUI](https://img.shields.io/badge/SwiftUI-native-orange?style=flat-square&logo=swift)
@@ -27,7 +27,7 @@
 | 🔍 搜索与片库 | 聚合搜索、语音搜索；片库合并收藏与历史，叠加散开、票根样式 |
 | ▶️ 播放器 | 网页播放器、失败自动逐个试源并自动播放、选集液态玻璃、演职员头像 |
 | 📺 直播 | M3U 频道分组搜索、多线路去重、点播才播、直播小窗 |
-| 🎨 外观 | 全局液态玻璃、月亮按钮切换浅深色、可换应用图标、检查版本更新 |
+| 🎨 外观 | 全局液态玻璃、月亮按钮切换浅深色、可换应用图标、启动自动检查新版本并弹窗提示、关于页检查版本更新 |
 
 ## 🏠 首页
 
@@ -73,7 +73,7 @@
 - 🌈 主题色、刷新指示色、海报圆角与大小可调
 - 🐱 应用图标可选（蓝色猫咪为主图标，另有青蛙 / 马 / 橘猫 / 羊驼 / 奶牛等备用图标），设置里点缩略图直接更换桌面图标；启动画面与占位图跟随所选图标
 - ☁️ 网盘源单独分类：WebDAV / AList 浏览播放，阿里 / 夸克为分享链接转存（受登录限制）
-- ⚙️ 设置分类导航；关于页显示开发者 **FeiXiaofei** 与 GitHub 链接，并可「检查版本更新」（有新版给出下载链接）
+- ⚙️ 设置分类导航；关于页显示开发者 **FeiXiaofei** 与 GitHub 链接；启动时自动检查新版本（有新版弹窗提示下载，没有不提示），也可手动「检查版本更新」
 
 ## 🔨 构建
 
