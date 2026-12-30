@@ -61,7 +61,7 @@ enum Theme {
         UserDefaults.standard.string(forKey: "cattv.appearance.posterEntrance") ?? "gravity"
     }
     static let score = Color(red: 1.0, green: 0.72, blue: 0.25)
-    static var secondary: Color { text.opacity(0.55) }
+    static var secondary: Color { text.opacity(0.68) } // 浅色深字、深色白字，海报下方小字也看得清
     static var posterRadius: CGFloat { 16 } // 大圆角海报卡，柔和不棱角突出
     static var gridMin: CGFloat {
         let v = UserDefaults.standard.double(forKey: "cattv.appearance.gridMin3")
@@ -273,8 +273,7 @@ struct ContentView: View {
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             withAnimation { showSplash = false }
         }
-        .id(appearance.revision)
-        .environmentObject(appearance)
+        .environmentObject(appearance) // 不用 .id 重建：观察 appearance 的页面当帧刷新文字颜色，保留页面与滚动
         .background(GlassBackground())
         .preferredColorScheme(Theme.mode == "light" ? .light : (Theme.mode == "system" ? nil : .dark))
         .task { store.autoRefreshSubscriptions() }
@@ -446,6 +445,7 @@ struct ContentView: View {
               let newMode = Theme.isLight ? "dark" : "light"
               UserDefaults.standard.set(newMode, forKey: "cattv.appearance.mode")
               appearanceMode = newMode
+              appearance.bump() // 通知各页面/海报卡当帧按新主题刷新全部文字
           } label: {
               Image(systemName: Theme.isLight ? "moon.fill" : "sun.max.fill")
                   .font(.system(size: 17, weight: .medium))
@@ -493,6 +493,7 @@ struct ContentView: View {
 // MARK: - 拉取源选择面板（参考 CatTV 源切换界面思路，独立实现：分组/搜索/锁定/点选重拉）
 
 struct SourcePickerView: View {
+    @EnvironmentObject var appearance: AppearanceStore
     @EnvironmentObject var store: SourceStore
     @Environment(\.presentationMode) var presentationMode
     @State private var keyword = ""
@@ -755,6 +756,7 @@ func sourceForItem(_ item: VodItem, fallback: MediaSource?) -> MediaSource? {
 // MARK: - 首页
 
 struct HomeView: View {
+    @EnvironmentObject var appearance: AppearanceStore
     @EnvironmentObject var store: SourceStore
     @EnvironmentObject var history: HistoryStore
     @Environment(\.horizontalSizeClass) var sizeClass
@@ -1556,6 +1558,7 @@ struct HomeView: View {
 }
 
 struct VodCell: View {
+    @EnvironmentObject var appearance: AppearanceStore // 海报下方文字跟随主题当帧刷新
     var item: VodItem
     @State private var appeared = false
     /// 入场动画种子：同一部片方向/延迟固定，不乱跳
@@ -1611,7 +1614,7 @@ struct VodCell: View {
                 .accessibilityLabel("展开海报")
             }
             Text(item.name).font(.subheadline).lineLimit(1).truncationMode(.tail)
-                .foregroundColor(Theme.isLight ? Color(red: 0.12, green: 0.14, blue: 0.18) : Theme.text)
+                .foregroundColor(Theme.text) // 全部文字跟随主题：浅色深字、深色白字
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity, minHeight: 20, alignment: .center)
             // 不显示源的名字；固定行高，卡片高度一致不跳动
@@ -1689,6 +1692,7 @@ extension VodCell {
 
 struct SearchView: View {
     var onBack: (() -> Void)? = nil
+    @EnvironmentObject var appearance: AppearanceStore
     @EnvironmentObject var store: SourceStore
     @State private var keyword = ""
     @State private var results: [VodItem] = []
@@ -1787,6 +1791,7 @@ struct SearchView: View {
 // MARK: - 我的（收藏 + 历史播放；本地下载已删除）
 
 struct MineView: View {
+    @EnvironmentObject var appearance: AppearanceStore
     @EnvironmentObject var history: HistoryStore
     @EnvironmentObject var favorites: FavoriteStore
     @State private var segment = 0
@@ -2488,6 +2493,7 @@ struct ResolvedPlayView: View {
 // MARK: - 直播（M3U）
 
 struct LiveView: View {
+    @EnvironmentObject var appearance: AppearanceStore
     @EnvironmentObject var store: SourceStore
     @Environment(\.horizontalSizeClass) var sizeClass
     @State private var channels: [LiveChannel] = []
@@ -3007,7 +3013,7 @@ struct SettingsView: View {
                         Spacer()
                         Picker("", selection: Binding(
                             get: { appearanceMode },
-                            set: { v in withAnimation(.easeInOut(duration: 0.45)) { appearanceMode = v } })) {
+                            set: { v in UserDefaults.standard.set(v, forKey: "cattv.appearance.mode"); appearanceMode = v; appearance.bump() })) {
                             Text("深色").tag("dark")
                             Text("浅色").tag("light")
                             Text("跟随系统").tag("system")

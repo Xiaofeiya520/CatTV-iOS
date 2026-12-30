@@ -758,6 +758,7 @@ struct PlayPageView: View {
     var initialEpisodeURL: String? = nil
     var initialEpisodeName: String = ""
 
+    @EnvironmentObject var appearance: AppearanceStore
     @EnvironmentObject var store: SourceStore
     @EnvironmentObject var history: HistoryStore
     @EnvironmentObject var favorites: FavoriteStore
