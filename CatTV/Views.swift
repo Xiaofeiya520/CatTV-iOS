@@ -2966,7 +2966,7 @@ struct SettingsView: View {
                         Spacer()
                         Picker("", selection: Binding(
                             get: { appearanceMode },
-                            set: { withAnimation(.easeInOut(duration: 0.45)) { appearanceMode = $0 } })) {
+                            set: { v in withAnimation(.easeInOut(duration: 0.45)) { appearanceMode = v } })) {
                             Text("深色").tag("dark")
                             Text("浅色").tag("light")
                             Text("跟随系统").tag("system")
