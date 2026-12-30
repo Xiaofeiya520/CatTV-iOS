@@ -12,7 +12,16 @@ import WebKit
 // 左上返回+片名集数、右上投屏、底部进度条/暂停/时间、右下倍速/线路/弹幕/全屏，
 // 线路抽屉仍是原生右侧抽屉。进度/结束/错误经 JS 桥回传 Swift。
 
-final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler {
+final class WeakScriptHandler: NSObject, WKScriptMessageHandler {
+    weak var target: WKScriptMessageHandler?
+    init(_ target: WKScriptMessageHandler) { self.target = target }
+    func userContentController(_ userContentController: WKUserContentController,
+                               didReceive message: WKScriptMessage) {
+        target?.userContentController(userContentController, didReceive: message)
+    }
+}
+
+final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler, WKNavigationDelegate {
     @Published var isPlaying = false
     @Published var current: Double = 0
     @Published var duration: Double = 0
@@ -48,12 +57,13 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
-        config.userContentController.add(self, name: "player")
+        config.userContentController.add(WeakScriptHandler(self), name: "player")
         let view = WKWebView(frame: .zero, configuration: config)
         view.backgroundColor = .black
         view.isOpaque = false
         view.scrollView.isScrollEnabled = false
         view.customUserAgent = Net.ua
+        view.navigationDelegate = self
         return view
     }()
 
@@ -68,14 +78,22 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
         let base = referer.flatMap { URL(string: $0) }
         pageReady = false
         webView.loadHTMLString(Self.playerHTML, baseURL: base)
-        // loadHTMLString 无完成回调轮询，延迟执行 pending
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-            guard let self = self else { return }
+        // 兜底：导航回调没来时延迟执行 pending
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self = self, !self.pageReady else { return }
             self.pageReady = true
             let pending = self.pendingLoad
             self.pendingLoad = nil
             pending?()
         }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard !pageReady else { return }
+        pageReady = true
+        let pending = pendingLoad
+        pendingLoad = nil
+        pending?()
     }
 
     private func js(_ script: String) {
