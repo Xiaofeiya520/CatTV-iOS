@@ -652,29 +652,23 @@ struct ContentView: View {
               showWatchTogether = true
           } label: {
               ZStack(alignment: .topTrailing) {
-                  // 液态玻璃一起看图标：渐变双人 + 玻璃高光环
+                  // 无色透明液态玻璃一起看图标：不带任何颜色
                   ZStack {
+                      Circle().fill(.ultraThinMaterial)
                       Circle()
                           .fill(LinearGradient(
-                              colors: [Theme.accent.opacity(0.55),
-                                       Color(red: 0.25, green: 0.62, blue: 1.0).opacity(0.45)],
-                              startPoint: .topLeading, endPoint: .bottomTrailing))
-                      Circle()
-                          .fill(LinearGradient(
-                              colors: [Color.white.opacity(0.55), Color.white.opacity(0.05)],
+                              colors: [Color.white.opacity(0.35), Color.white.opacity(0.02)],
                               startPoint: .top, endPoint: .center))
                       Image(systemName: "person.2.fill")
                           .font(.system(size: 19, weight: .semibold))
-                          .foregroundColor(.white)
-                          .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                          .foregroundColor(Theme.text)
                   }
                   .frame(width: 46, height: 46)
-                  .overlay(Circle().stroke(Color.white.opacity(0.65), lineWidth: 1))
-                  .shadow(color: Theme.accent.opacity(watchManager.inRoom ? 0.55 : 0.25),
-                          radius: 8, y: 3)
+                  .overlay(Circle().stroke(Theme.isLight ? Color.black.opacity(0.12) : Color.white.opacity(0.45), lineWidth: 1))
+                  .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
                   .frame(width: 68, height: 62)
                   if watchManager.inRoom {
-                      Circle().fill(Color.green).frame(width: 10, height: 10)
+                      Circle().fill(Theme.text).frame(width: 10, height: 10)
                           .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
                           .offset(x: -10, y: 8)
                   }
@@ -683,10 +677,9 @@ struct ContentView: View {
           }
           .buttonStyle(.plain)
           .background(.ultraThinMaterial)
-          .background(Theme.isLight ? Color.white.opacity(0.85) : Color.black.opacity(0.72))
           .clipShape(Capsule())
           .overlay(Capsule().stroke(Theme.isLight ? Color.black.opacity(0.08) : Color.white.opacity(0.28), lineWidth: 1))
-          .shadow(color: .black.opacity(0.25), radius: 16, y: 6)
+          .shadow(color: .black.opacity(0.18), radius: 16, y: 6)
           .accessibilityLabel("一起看")
         }
         .animation(.spring(response: 0.42, dampingFraction: 0.82), value: tab)

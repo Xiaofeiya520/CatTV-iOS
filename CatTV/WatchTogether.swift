@@ -29,6 +29,7 @@ private struct WatchPayload: Codable {
     var title: String?
     var episode: String?
     var position: Double?
+    var duration: Double?
     var playing: Bool?
     var rate: Double?
     var host: Bool?
@@ -249,6 +250,9 @@ final class WatchTogetherManager: ObservableObject {
     @Published var notice = ""
     @Published var hostTitle = ""      // 房主正在看的影片（影视同步）
     @Published var hostEpisode = ""
+    @Published var hostPosition: Double = 0
+    @Published var hostDuration: Double = 0
+    @Published var hostPlaying = false
     @Published var autoOpenTitle: String? // 待自动打开的房主影片，ContentView 消费
     var autoOpenEpisode = ""
     @Published var nickname: String {
@@ -335,6 +339,7 @@ final class WatchTogetherManager: ObservableObject {
         memberCount = 1
         notice = ""
         hostTitle = ""; hostEpisode = ""
+        hostPosition = 0; hostDuration = 0; hostPlaying = false
         autoOpenTitle = nil; autoOpenEpisode = ""
         lastHostTitle = ""
         autoOpenArmed = !asHost // 观众进房后自动打开房主影片并同步进度
@@ -368,6 +373,7 @@ final class WatchTogetherManager: ObservableObject {
         pendingRequest = nil
         floatingChats = []
         hostTitle = ""; hostEpisode = ""
+        hostPosition = 0; hostDuration = 0; hostPlaying = false
         autoOpenTitle = nil; autoOpenEpisode = ""
         autoOpenArmed = false; lastHostTitle = ""
         claimedHost = false; hostSeenAt = nil
@@ -428,6 +434,9 @@ final class WatchTogetherManager: ObservableObject {
         floatingChats = floatingChats.filter { now.timeIntervalSince($0.date) < 6 }
         guard connected else { return }
         if !isHost {
+            if hostPlaying, !hostTitle.isEmpty {
+                hostPosition = hostDuration > 0 ? min(hostDuration, hostPosition + 1) : hostPosition + 1
+            }
             // 还没同步到房主影片：周期性请求房主广播，避免错过进房那一刻的状态
             if (hostTitle.isEmpty || title != hostTitle),
                now.timeIntervalSince(lastSyncRequestAt) >= 3 {
@@ -464,6 +473,9 @@ final class WatchTogetherManager: ObservableObject {
         }
         guard let controller = controller else { return }
         if isHost {
+            hostTitle = title; hostEpisode = episode
+            hostPosition = controller.current; hostDuration = controller.duration
+            hostPlaying = controller.isPlaying
             let playingChanged = lastPlaying != nil && lastPlaying != controller.isPlaying
             let seeked = controller.isPlaying
                 ? abs(controller.current - (lastPosition + 1)) > 2.5
@@ -486,7 +498,11 @@ final class WatchTogetherManager: ObservableObject {
         payload.title = title
         payload.episode = episode
         payload.position = controller.current
+        payload.duration = controller.duration
         payload.playing = controller.isPlaying
+        hostTitle = title; hostEpisode = episode
+        hostPosition = controller.current; hostDuration = controller.duration
+        hostPlaying = controller.isPlaying
         payload.rate = Double(controller.rate)
         publish(payload)
     }
@@ -494,7 +510,7 @@ final class WatchTogetherManager: ObservableObject {
     private func makePayload(kind: String, text: String? = nil) -> WatchPayload {
         WatchPayload(id: UUID().uuidString, sender: senderID, name: nickname,
                      kind: kind, text: text, title: nil, episode: nil,
-                     position: nil, playing: nil, rate: nil,
+                     position: nil, duration: nil, playing: nil, rate: nil,
                      host: isHost, claimed: claimedHost,
                      ts: Date().timeIntervalSince1970)
     }
@@ -561,6 +577,21 @@ final class WatchTogetherManager: ObservableObject {
         autoOpenTitle = nil
     }
 
+    /// 面板里点击房主影视：打开同一部片并同步进度条
+    func requestAutoOpen() {
+        guard !isHost, !hostTitle.isEmpty else { return }
+        autoOpenArmed = true
+        autoOpenAttempts = 0
+        autoOpenAttemptAt = nil
+        autoOpenEpisode = hostEpisode
+        notice = "正在打开房主影片《\(hostTitle)》并同步进度…"
+        if autoOpenTitle == hostTitle { autoOpenTitle = nil }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.autoOpenTitle = self.hostTitle
+        }
+    }
+
     func confirmAutoOpened() {
         autoOpenArmed = false
         autoOpenTitle = nil
@@ -593,6 +624,9 @@ final class WatchTogetherManager: ObservableObject {
             hostTitle = film
             hostEpisode = payload.episode ?? ""
         }
+        if let position = payload.position { hostPosition = position }
+        if let duration = payload.duration { hostDuration = duration }
+        if let playing = payload.playing { hostPlaying = playing }
         // 还没打开影片（设置里进房）或打开的不是房主那部：自动打开房主影片
         if controller == nil || (!hostTitle.isEmpty && hostTitle != title) {
             if autoOpenArmed, !hostTitle.isEmpty {
@@ -971,6 +1005,7 @@ struct WatchTogetherEntryView: View {
             if !manager.notice.isEmpty {
                 Text(manager.notice).font(.caption).foregroundColor(.orange)
             }
+            if !manager.hostTitle.isEmpty { hostFilmCard }
             if !manager.memberNames.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
@@ -987,6 +1022,52 @@ struct WatchTogetherEntryView: View {
             }
             chatView
         }
+    }
+
+    private var hostFilmCard: some View {
+        Button { manager.requestAutoOpen() } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: "play.circle.fill")
+                        .font(.title3).foregroundColor(Theme.text)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("房主正在看").font(.caption2).foregroundColor(Theme.secondary)
+                        Text(manager.hostTitle).font(.headline).foregroundColor(Theme.text).lineLimit(1)
+                        if !manager.hostEpisode.isEmpty {
+                            Text(manager.hostEpisode).font(.caption).foregroundColor(Theme.secondary)
+                        }
+                    }
+                    Spacer()
+                    Text(manager.isHost ? "正在观看" : "点击观看")
+                        .font(.caption).fontWeight(.bold).foregroundColor(Theme.text)
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .liquidGlass(cornerRadius: 10)
+                }
+                ProgressView(value: manager.hostDuration > 0
+                             ? min(1, max(0, manager.hostPosition / manager.hostDuration)) : 0)
+                    .progressViewStyle(.linear)
+                    .tint(Theme.text)
+                HStack {
+                    Text(timeText(manager.hostPosition))
+                    Spacer()
+                    Text(manager.hostPlaying ? "播放中" : "已暂停")
+                    Spacer()
+                    Text(timeText(manager.hostDuration))
+                }
+                .font(.caption2).foregroundColor(Theme.secondary)
+            }
+            .padding(12)
+            .liquidGlass(cornerRadius: 16)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(manager.isHost)
+    }
+
+    private func timeText(_ seconds: Double) -> String {
+        guard seconds.isFinite, seconds > 0 else { return "00:00" }
+        let total = Int(seconds)
+        return String(format: "%02d:%02d", total / 60, total % 60)
     }
 
     private var chatView: some View {
