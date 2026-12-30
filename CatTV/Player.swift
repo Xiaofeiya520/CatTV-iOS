@@ -1891,7 +1891,7 @@ function applyRate(){
       if(eff<1)eff=1;
     }
   }
-  try{v.preservesPitch=eff<=1.5;}catch(e){}
+  try{v.preservesPitch=true;v.webkitPreservesPitch=true;}catch(e){} // 快进/倍速保持原声调，声音不变
   if(Math.abs(v.playbackRate-eff)>0.01)v.playbackRate=eff;
 }
 setInterval(applyRate,1000);
