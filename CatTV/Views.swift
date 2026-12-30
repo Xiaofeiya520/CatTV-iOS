@@ -2935,6 +2935,9 @@ struct SettingsView: View {
     @AppStorage("cattv.splash.style") private var splashStyle = "icon"
     @State private var currentIconName: String? = CurrentAppIcon.savedName
     @State private var iconMessage: String?
+    @State private var checkingUpdate = false
+    @State private var updateMessage: String?
+    @State private var updateURL: URL?
     @State private var cloudKind = "webdav"
     @State private var cloudName = ""
     @State private var cloudURL = ""
@@ -3283,7 +3286,7 @@ struct SettingsView: View {
                             Text("开发者：FeiXiaofei").font(.caption).foregroundColor(Theme.secondary)
                         }
                         Spacer()
-                        Text("3.2.0").foregroundColor(Theme.secondary)
+                        Text(currentVersionText).foregroundColor(Theme.secondary)
                     }
                     Link(destination: URL(string: "https://github.com/Xiaofeiya520")!) {
                         HStack(spacing: 8) {
@@ -3305,9 +3308,114 @@ struct SettingsView: View {
                         .foregroundColor(Theme.accent)
                         .padding(12).background(.thinMaterial).cornerRadius(10)
                     }
+                    Button {
+                        Task { await checkForUpdate() }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if checkingUpdate {
+                                ProgressView()
+                            } else {
+                                Image(systemName: "arrow.triangle.2.circlepath")
+                            }
+                            Text(checkingUpdate ? "正在检查更新…" : "检查版本更新")
+                            Spacer()
+                            Text("当前 \(currentVersionText)").font(.caption)
+                        }
+                        .foregroundColor(Theme.accent)
+                        .padding(12).liquidGlass(cornerRadius: 10)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(checkingUpdate)
+                    if let updateMessage = updateMessage {
+                        Text(updateMessage).font(.caption).foregroundColor(Theme.secondary)
+                    }
+                    if let updateURL = updateURL {
+                        Link(destination: updateURL) {
+                            HStack(spacing: 8) {
+                                Image(systemName: "arrow.down.circle.fill")
+                                Text("下载新版 IPA（未签名，需自签）")
+                                Spacer()
+                                Image(systemName: "arrow.up.right")
+                            }
+                            .foregroundColor(Theme.accent)
+                            .padding(12).background(.thinMaterial).cornerRadius(10)
+                        }
+                    }
                     Text("CatTV iOS 版不内置任何片源，所有内容来自你自己添加的源。请只添加你有权使用的源。")
                         .font(.caption).foregroundColor(Theme.secondary)
                 }
+    }
+
+    private var currentVersionText: String {
+        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "4.2.0"
+        let b = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
+        return b.isEmpty ? v : "\(v) (\(b))"
+    }
+
+    private func versionParts(_ v: String) -> [Int] {
+        v.split(separator: ".").map { Int($0.filter { $0.isNumber }) ?? 0 }
+    }
+
+    private func isNewerVersion(_ remote: String, than local: String) -> Bool {
+        let r = versionParts(remote), l = versionParts(local)
+        for i in 0..<max(r.count, l.count) {
+            let rv = i < r.count ? r[i] : 0
+            let lv = i < l.count ? l[i] : 0
+            if rv != lv { return rv > lv }
+        }
+        return false
+    }
+
+    private func checkForUpdate() async {
+        checkingUpdate = true
+        updateMessage = nil
+        updateURL = nil
+        defer { checkingUpdate = false }
+        let local = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
+        do {
+            // 最新版本号写在仓库 project.yml；下载链接取最新 Release 的 IPA
+            let ymlURL = URL(string: "https://raw.githubusercontent.com/Xiaofeiya520/CatTV-iOS/main/project.yml")!
+            var req = URLRequest(url: ymlURL)
+            req.cachePolicy = .reloadIgnoringLocalCacheData
+            req.timeoutInterval = 15
+            let (data, _) = try await URLSession.shared.data(for: req)
+            let text = String(decoding: data, as: UTF8.self)
+            var remoteVersion: String?
+            for line in text.split(separator: "\n") where line.contains("MARKETING_VERSION") {
+                let parts = line.split(separator: "\"")
+                if parts.count >= 2 { remoteVersion = String(parts[1]) }
+            }
+            guard let remote = remoteVersion, !remote.isEmpty else {
+                updateMessage = "检查失败：没读到最新版本号，请稍后再试。"
+                return
+            }
+            if isNewerVersion(remote, than: local) {
+                updateMessage = "发现新版本 v\(remote)（当前 v\(local)），点下面下载。"
+                // 取最新 Release 的 IPA 直链，失败则给 Release 页
+                updateURL = URL(string: "https://github.com/Xiaofeiya520/CatTV-iOS/releases/latest")
+                if let apiURL = URL(string: "https://api.github.com/repos/Xiaofeiya520/CatTV-iOS/releases/latest") {
+                    var apiReq = URLRequest(url: apiURL)
+                    apiReq.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+                    apiReq.timeoutInterval = 15
+                    if let (apiData, _) = try? await URLSession.shared.data(for: apiReq),
+                       let obj = try? JSONSerialization.jsonObject(with: apiData) as? [String: Any],
+                       let assets = obj["assets"] as? [[String: Any]] {
+                        for asset in assets {
+                            if let name = asset["name"] as? String, name.hasSuffix(".ipa"),
+                               let link = asset["browser_download_url"] as? String,
+                               let url = URL(string: link) {
+                                updateURL = url
+                                break
+                            }
+                        }
+                    }
+                }
+            } else {
+                updateMessage = "已是最新版本 v\(local)。"
+            }
+        } catch {
+            updateMessage = "检查失败：\(error.localizedDescription)"
+        }
     }
 
     private var cloudSection: some View {
