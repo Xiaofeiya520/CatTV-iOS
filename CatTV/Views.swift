@@ -439,7 +439,8 @@ struct ContentView: View {
           .clipShape(Capsule())
           .overlay(Capsule().stroke(Theme.isLight ? Color.black.opacity(0.08) : Color.white.opacity(0.28), lineWidth: 1))
           .shadow(color: .black.opacity(0.25), radius: 16, y: 6)
-          // 日夜原地换肤：不重建页面，保留当前页与滚动位置
+          // 月亮/太阳点击切换浅色/深色：原地换肤不重建页面，保留当前页与滚动位置；
+          // 整个胶囊都是点击区（frame 含外圈），点哪都生效
           Button {
               withAnimation(.easeInOut(duration: 0.45)) {
                   appearanceMode = Theme.isLight ? "dark" : "light"
@@ -447,13 +448,11 @@ struct ContentView: View {
           } label: {
               Image(systemName: Theme.isLight ? "moon.fill" : "sun.max.fill")
                   .font(.system(size: 17, weight: .medium))
-                  .rotationEffect(.degrees(Theme.isLight ? 0 : 180))
                   .foregroundColor(Theme.isLight ? Color.black.opacity(0.78) : Color.white.opacity(0.88))
-                  .frame(width: 50, height: 50)
+                  .frame(width: 62, height: 62)
                   .contentShape(Capsule())
           }
           .buttonStyle(.plain)
-          .padding(6)
           .background(.ultraThinMaterial)
           .background(Theme.isLight ? Color.white.opacity(0.85) : Color.black.opacity(0.72))
           .clipShape(Capsule())
