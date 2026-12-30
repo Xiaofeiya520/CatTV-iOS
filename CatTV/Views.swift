@@ -204,9 +204,6 @@ struct ContentView: View {
     @Namespace private var navPill
     @State private var showSplash = UserDefaults.standard.string(forKey: "cattv.splash.style") != "off"
     @AppStorage("cattv.appearance.mode") private var appearanceMode = "dark"
-    // 底栏上滑快捷菜单：上滑打开、横滑选、松手选中
-    @State private var quickMenuVisible = false
-    @State private var quickHighlight = 0
     // 海报展开预览：滑回原位关闭
     @State private var posterPreview: PosterPreviewData?
     @State private var previewDragY: CGFloat = 0
@@ -215,23 +212,16 @@ struct ContentView: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             tabContent
-            // 只显示一个导航：快捷菜单打开时胶囊导航隐藏（保留手势源防菜单卡住）
-            if quickMenuVisible && !keyboardVisible && !playerPresented {
-                quickMenu
-                    .padding(.bottom, 14)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
+            // 只保留一个导航栏
             if !keyboardVisible && !playerPresented {
                 capsuleNav
                     .padding(.bottom, 14)
-                    .opacity(quickMenuVisible ? 0 : 1)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .animation(.easeInOut(duration: 0.22), value: keyboardVisible)
         .animation(.easeInOut(duration: 0.22), value: playerPresented)
         .animation(.easeInOut(duration: 0.45), value: appearanceMode)
-        .animation(.spring(response: 0.38, dampingFraction: 0.85), value: quickMenuVisible)
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("cattv.posterPreview"))) { note in
             guard let info = note.userInfo as? [String: String] else { return }
             previewDragY = 0; previewClosing = false
@@ -288,33 +278,6 @@ struct ContentView: View {
         .onChange(of: scenePhase) { phase in
             if phase == .active { store.autoRefreshSubscriptions() }
         }
-    }
-
-    /// 底栏上滑快捷菜单：上滑打开、横滑移动高亮、松手选中
-    private var quickMenu: some View {
-        HStack(spacing: 6) {
-            ForEach(Array(AppTab.allCases.enumerated()), id: \.element.id) { index, t in
-                let highlighted = index == quickHighlight
-                VStack(spacing: 4) {
-                    Image(systemName: t.icon).font(.system(size: 19))
-                    Text(t.label).font(.caption2)
-                }
-                .foregroundColor(highlighted ? .white : Theme.text)
-                .frame(width: 62, height: 58)
-                .background(highlighted ? Theme.accent : Color.clear)
-                .cornerRadius(16)
-                .scaleEffect(highlighted ? 1.08 : 1)
-            }
-        }
-        .padding(8)
-        .background(.ultraThinMaterial)
-        .background(Theme.isLight ? Color.white.opacity(0.88) : Color.black.opacity(0.78))
-        .cornerRadius(24)
-        .overlay(RoundedRectangle(cornerRadius: 24)
-            .stroke(Color.white.opacity(Theme.isLight ? 0.4 : 0.22), lineWidth: 1))
-        .shadow(color: .black.opacity(0.3), radius: 18, y: 8)
-        .animation(.spring(response: 0.3, dampingFraction: 0.8), value: quickHighlight)
-        .allowsHitTesting(false)
     }
 
     /// 海报展开预览：海报放大居中，上下滑动松手滑回原位关闭，点背景也关闭
@@ -495,31 +458,6 @@ struct ContentView: View {
           .accessibilityLabel(Theme.isLight ? "切换深色" : "切换浅色")
         }
         .animation(.spring(response: 0.42, dampingFraction: 0.82), value: tab)
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 14)
-                .onChanged { value in
-                    // 底栏上滑打开快捷菜单，横滑移动高亮
-                    if value.translation.height < -28 {
-                        if !quickMenuVisible {
-                            quickHighlight = AppTab.allCases.firstIndex(of: tab) ?? 0
-                            quickMenuVisible = true
-                        }
-                        let base = AppTab.allCases.firstIndex(of: tab) ?? 0
-                        let shift = Int((value.translation.width / 64).rounded())
-                        quickHighlight = min(max(base + shift, 0), AppTab.allCases.count - 1)
-                    }
-                }
-                .onEnded { value in
-                    // 松手选中高亮项
-                    if quickMenuVisible && value.translation.height < -28 {
-                        let target = AppTab.allCases[quickHighlight]
-                        withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
-                            tab = target
-                        }
-                    }
-                    quickMenuVisible = false
-                }
-        )
     }
 
     @ViewBuilder
@@ -837,7 +775,6 @@ struct HomeView: View {
     private var bannerItems: [VodItem] {
         Array(recommend.filter { !$0.pic.isEmpty }.prefix(5))
     }
-    private var rankItems: [VodItem] { Array(recommend.prefix(5)) }
 
     var body: some View {
         NavigationView {
@@ -975,7 +912,7 @@ struct HomeView: View {
         }
     }
 
-    // 推荐主页：横幅 + 排行榜 + 继续观看（原位置）+ 热播剧集 + 分类横排
+    // 推荐主页：横幅 + 继续观看（原位置）+ 热播剧集 + 分类横排
     private var homeContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 26) {
@@ -998,11 +935,9 @@ struct HomeView: View {
                 }
                 .frame(height: 18, alignment: .leading)
                 if !bannerItems.isEmpty {
-                    // 大海报占上半屏全幅，热播榜在横幅下方
                     banner
-                    if !rankItems.isEmpty { rankCard }
                 }
-                // 继续观看固定在原来的位置：横幅/热播榜下方、热播剧集和分类行之前，不被顶走
+                // 继续观看固定在原来的位置：横幅下方、热播剧集和分类行之前，不被顶走
                 if !history.records.isEmpty {
                     continueWatching
                 }
@@ -1033,7 +968,7 @@ struct HomeView: View {
 
     private var banner: some View {
         // MarcoMovie 式独立实现：大海报占上半屏全幅、片名居中、
-        // 蓝色「立即观看」按钮、底部轮播点
+        // 液态玻璃「立即观看」按钮（点击播放）、底部轮播点
         let bannerHeight: CGFloat = sizeClass == .regular ? 540 : 440
         return ZStack(alignment: .bottom) {
             TabView(selection: $bannerIndex) {
@@ -1069,8 +1004,10 @@ struct HomeView: View {
                                 }
                                 .foregroundColor(.white)
                                 .padding(.horizontal, 34).padding(.vertical, 13)
-                                .background(Color(red: 0.10, green: 0.42, blue: 0.95))
+                                .background(.ultraThinMaterial)
+                                .background(Color.white.opacity(0.18))
                                 .clipShape(Capsule())
+                                .overlay(Capsule().stroke(LinearGradient(colors: [Color.white.opacity(0.75), Color.white.opacity(0.15)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1))
                                 .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
                             }
                             .frame(maxWidth: .infinity)
@@ -1107,42 +1044,6 @@ struct HomeView: View {
             guard bannerItems.count > 1 else { return }
             withAnimation { bannerIndex = (bannerIndex + 1) % bannerItems.count }
         }
-    }
-
-    private var rankCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("热播榜").font(.headline).foregroundColor(Theme.text)
-                Spacer()
-                Button("刷新") { Task { await refreshHotDrama() } }
-                    .font(.subheadline).foregroundColor(Theme.accent)
-            }
-            ForEach(Array(rankItems.enumerated()), id: \.element.id) { index, item in
-                NavigationLink(destination: DetailView(item: item, source: sourceForItem(item, fallback: source))) {
-                    HStack(spacing: 10) {
-                        Text("\(index + 1)")
-                            .font(.headline)
-                            .foregroundColor(index < 3 ? Theme.score : Theme.secondary)
-                            .frame(width: 18)
-                        PosterImage(urlString: item.pic, maxPixel: 720)
-                            .frame(width: 44, height: 60).clipped().cornerRadius(7)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(item.name).foregroundColor(Theme.text).lineLimit(1)
-                            Text([item.typeName, item.year].filter { !$0.isEmpty }
-                                .joined(separator: " · "))
-                                .font(.caption).foregroundColor(Theme.secondary).lineLimit(1)
-                        }
-                        Spacer()
-                        if !item.score.isEmpty && item.score != "0" && item.score != "0.0" {
-                            Text(item.score).foregroundColor(Theme.score).font(.subheadline)
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(16)
-        .liquidGlass(cornerRadius: 16)
     }
 
     /// 继续观看当前下标（删除/记录变化后钳制在范围内）
@@ -3244,7 +3145,7 @@ struct SettingsView: View {
                             Text("开发者：FeiXiaofei").font(.caption).foregroundColor(Theme.secondary)
                         }
                         Spacer()
-                        Text("3.0.0").foregroundColor(Theme.secondary)
+                        Text("3.1.0").foregroundColor(Theme.secondary)
                     }
                     Link(destination: URL(string: "https://github.com/Xiaofeiya520")!) {
                         HStack(spacing: 8) {
