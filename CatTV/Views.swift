@@ -3,7 +3,7 @@ import AVKit
 import UIKit
 import ImageIO
 
-// MARK: - 主题 / 外观
+// MARK: - 主题 / 外观（v2.8）
 
 enum Theme {
     static var mode: String { UserDefaults.standard.string(forKey: "cattv.appearance.mode") ?? "dark" }
