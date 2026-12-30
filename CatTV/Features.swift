@@ -18,10 +18,10 @@ enum Net {
         return req
     }
     /// 测速：请求 m3u8 清单计时，返回毫秒；失败 nil
-    static func speedMs(urlString: String) async -> Int? {
+    static func speedMs(urlString: String, timeout: Double = 10) async -> Int? {
         guard let url = URL(string: urlString) else { return nil }
         let start = Date()
-        guard let (data, response) = try? await URLSession.shared.data(for: request(url, timeout: 10)),
+        guard let (data, response) = try? await URLSession.shared.data(for: request(url, timeout: timeout)),
               let http = response as? HTTPURLResponse, http.statusCode < 400, !data.isEmpty else { return nil }
         return Int(Date().timeIntervalSince(start) * 1000)
     }

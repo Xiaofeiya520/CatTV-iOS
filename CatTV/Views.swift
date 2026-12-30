@@ -225,7 +225,6 @@ struct ContentView: View {
         }
         .animation(.easeInOut(duration: 0.22), value: keyboardVisible)
         .animation(.easeInOut(duration: 0.22), value: playerPresented)
-        .animation(.easeInOut(duration: 0.45), value: appearanceMode)
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("cattv.posterPreview"))) { note in
             guard let info = note.userInfo as? [String: String] else { return }
             previewDragY = 0; previewClosing = false
@@ -442,15 +441,17 @@ struct ContentView: View {
           // 月亮/太阳点击切换浅色/深色：原地换肤不重建页面，保留当前页与滚动位置；
           // 整个胶囊都是点击区（frame 含外圈），点哪都生效
           Button {
-              withAnimation(.easeInOut(duration: 0.45)) {
-                  appearanceMode = Theme.isLight ? "dark" : "light"
-              }
+              // 立即响应：先写 UserDefaults 再改状态，Theme 当帧读到新值；
+              // 不带动画，避免点了像没反应（v3.4）
+              let newMode = Theme.isLight ? "dark" : "light"
+              UserDefaults.standard.set(newMode, forKey: "cattv.appearance.mode")
+              appearanceMode = newMode
           } label: {
               Image(systemName: Theme.isLight ? "moon.fill" : "sun.max.fill")
                   .font(.system(size: 17, weight: .medium))
                   .foregroundColor(Theme.isLight ? Color.black.opacity(0.78) : Color.white.opacity(0.88))
-                  .frame(width: 62, height: 62)
-                  .contentShape(Capsule())
+                  .frame(width: 68, height: 62)
+                  .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
           .background(.ultraThinMaterial)

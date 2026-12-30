@@ -170,11 +170,9 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
                         + "\(self.showBack), \(self.showLines), \(self.danmakuOn));"
                         + "window.__setAccent && window.__setAccent(\(Self.jsString(Theme.playerAccentHex)))")
             } else {
-                // 非直链（解析页）：整页加载，用户可在网页内播放
-                var request = URLRequest(url: url)
-                request.setValue(Net.ua, forHTTPHeaderField: "User-Agent")
-                self.webView.load(request)
-                self.isLoading = false
+                // 非直链（分享页/腾讯芒果网页等）不能用：直接报失败，
+                // 由上层自动换线路/逐个试源列表的源，不再停在广告页（v3.4）
+                self.fail("当前地址不是可播放直链")
             }
         }
         isPlaying = true
@@ -187,13 +185,13 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
             }
         }
         watchdog = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 25, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: work)
     }
 
     private func fail(_ message: String) {
         guard !stopped else { return }
         if !triedWithoutReferer, !lastURLString.isEmpty,
-           !lastURLString.hasPrefix("drpyplay://") {
+           CMSService.isDirectMedia(lastURLString) {
             triedWithoutReferer = true
             isLoading = true
             loadResolved(urlString: lastURLString, resumeAt: lastResumeAt, referer: nil)
@@ -479,7 +477,8 @@ struct PlayerSurface: View {
     @ObservedObject var controller: PlayerController
     var title: String
     var lineNames: [String] = []
-    var lineLabels: [String: String] = [:]
+    var resolutionLabels: [String: String] = [:]
+    var speedLabels: [String: String] = [:]
     var selectedLine: Int = 0
     var onSelectLine: ((Int) -> Void)? = nil
     var onBack: (() -> Void)? = nil
@@ -687,8 +686,11 @@ struct PlayerSurface: View {
         return "自动选择"
     }
     private func lineTitle(_ name: String) -> String {
-        if let label = lineLabels[name], !label.isEmpty { return "\(name) / \(label)" }
-        return name
+        // 分辨率与延迟分开显示（v3.4）：线路 · 2K · 0ms
+        var parts = [name]
+        if let r = resolutionLabels[name], !r.isEmpty { parts.append(r) }
+        if let m = speedLabels[name], !m.isEmpty { parts.append(m) }
+        return parts.joined(separator: " · ")
     }
 }
 
@@ -766,7 +768,7 @@ struct PlayPageView: View {
     @State private var detail: VodItem?
     @State private var groupIndex = 0
     @State private var episodeIndex = 0
-    @State private var lineLabels: [String: String] = [:]
+    @State private var resolutionLabels: [String: String] = [:]
     @State private var related: [VodItem] = []
     @State private var expandedIntro = false
     @State private var episodePage = 0
@@ -780,6 +782,10 @@ struct PlayPageView: View {
     @State private var autoSource = true
     @State private var loadingSourceOptions = false
     @State private var triedSourceURLs: Set<String> = []
+    // v3.4 失败自动逐个试源：候选队列只在失败时建，成功就不继续加载
+    @State private var autoCandidateQueue: [MediaSource] = []
+    @State private var autoQueueBuilt = false
+    @State private var autoSwitching = false
 
     private var shown: VodItem { detail ?? item }
     private var favoriteID: String { (source?.url ?? shown.sourceURL) + "|" + shown.id }
@@ -875,7 +881,8 @@ struct PlayPageView: View {
             controller: controller,
             title: "\(shown.name) \(currentEpisode?.name ?? "")",
             lineNames: groups.map { $0.name },
-            lineLabels: lineLabels,
+            resolutionLabels: resolutionLabels,
+            speedLabels: speedLabels,
             selectedLine: groupIndex,
             onSelectLine: { index in selectGroup(index) },
             onBack: {
@@ -893,6 +900,8 @@ struct PlayPageView: View {
             onRetry: {
                 triedGroups = []
                 triedSourceURLs = []
+                autoCandidateQueue = []
+                autoQueueBuilt = false
                 toolMessage = "正在重试…"
                 playCurrent(resume: false)
             })
@@ -980,8 +989,15 @@ struct PlayPageView: View {
                     .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                 Text("共\(group.episodes.count)集").font(.caption).foregroundColor(Theme.secondary)
                     .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                if let label = lineLabels[group.name] {
-                    Text(label).font(.caption2.bold()).foregroundColor(Theme.accent)
+                // 分辨率和延迟分开两个标签显示（v3.4）
+                if let resolution = resolutionLabels[group.name] {
+                    Text(resolution).font(.caption2.bold()).foregroundColor(Theme.accent)
+                        .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .liquidGlass(cornerRadius: 8)
+                }
+                if let latency = speedLabels[group.name] {
+                    Text(latency).font(.caption2.bold()).foregroundColor(Theme.accent)
                         .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 8).padding(.vertical, 4)
                         .liquidGlass(cornerRadius: 8)
@@ -1031,8 +1047,11 @@ struct PlayPageView: View {
                             } label: {
                                 HStack(spacing: 4) {
                                     Text(g.name).font(.caption)
-                                    if let label = lineLabels[g.name] {
-                                        Text(label).font(.caption2.bold())
+                                    if let resolution = resolutionLabels[g.name] {
+                                        Text(resolution).font(.caption2.bold())
+                                    }
+                                    if let latency = speedLabels[g.name] {
+                                        Text(latency).font(.caption2.bold())
                                     }
                                 }
                                 .foregroundColor(Theme.text)
@@ -1174,40 +1193,50 @@ struct PlayPageView: View {
         }
         probeAllLines()
         loadRelated()
-        Task { await loadSourceOptions() }
+        // v3.4：成功就不加载源列表；只有播放失败（或手动点自动选择）才加载源
+        if groups.isEmpty {
+            await autoSwitchToPlayableSource(message: "当前源没有可播放地址")
+        }
     }
 
-    /// 在已选取的源里找同一部影片，生成播放器内可切换的源列表
+    /// 在单个源里找同一部影片（失败逐个试源时一次只加载一个源，成功就不加载后面的）
+    private static func fetchOption(from src: MediaSource, title: String) async -> PlayerSourceOption? {
+        guard let page = try? await CMSService.fetch(base: src.url, page: 1,
+                                                     categoryID: nil, keyword: title),
+              var hit = page.items.first(where: { $0.name == title })
+                  ?? page.items.first(where: { $0.name.contains(title) }) else { return nil }
+        if hit.playURL.isEmpty,
+           let full = try? await CMSService.fetchDetail(base: src.url, id: hit.id) {
+            hit = full
+        }
+        let groups = CMSService.playGroups(from: hit)
+        guard !groups.isEmpty else { return nil }
+        hit.sourceName = src.name
+        hit.sourceURL = src.url
+        let episodes = groups.map { $0.episodes.count }.max() ?? 0
+        return PlayerSourceOption(source: src, item: hit,
+                                  lineCount: groups.count, episodeCount: episodes)
+    }
+
+    /// 源列表顺序：已选取的源在前，其余源列表的源在后，同一地址只出现一次
+    private func orderedCandidateSources() -> [MediaSource] {
+        var seenURLs = Set<String>()
+        return (store.selectedCMSSources + store.cmsSources)
+            .filter { seenURLs.insert($0.url).inserted }
+    }
+
+    /// 手动点「自动选择」时才加载源列表找同一部影片（播放成功时不预加载，v3.4）
     private func loadSourceOptions() async {
         guard !loadingSourceOptions else { return }
         loadingSourceOptions = true
         let title = shown.name
-        var sources = store.selectedCMSSources
+        var sources = orderedCandidateSources()
         if let current = effectiveSource, !sources.contains(where: { $0.url == current.url }) {
             sources.append(current)
         }
-        // 同一源地址只查一次，线路列表不重复出现同一源
-        var seenURLs = Set<String>()
-        sources = sources.filter { seenURLs.insert($0.url).inserted }
         let options: [PlayerSourceOption] = await withTaskGroup(of: PlayerSourceOption?.self) { group in
             for src in sources {
-                group.addTask {
-                    guard let page = try? await CMSService.fetch(base: src.url, page: 1,
-                                                                 categoryID: nil, keyword: title),
-                          var hit = page.items.first(where: { $0.name == title })
-                              ?? page.items.first(where: { $0.name.contains(title) }) else { return nil }
-                    if hit.playURL.isEmpty,
-                       let full = try? await CMSService.fetchDetail(base: src.url, id: hit.id) {
-                        hit = full
-                    }
-                    let groups = CMSService.playGroups(from: hit)
-                    guard !groups.isEmpty else { return nil }
-                    hit.sourceName = src.name
-                    hit.sourceURL = src.url
-                    let episodes = groups.map { $0.episodes.count }.max() ?? 0
-                    return PlayerSourceOption(source: src, item: hit,
-                                              lineCount: groups.count, episodeCount: episodes)
-                }
+                group.addTask { await Self.fetchOption(from: src, title: title) }
             }
             var collected: [PlayerSourceOption] = []
             for await option in group {
@@ -1246,7 +1275,8 @@ struct PlayPageView: View {
         activeSource = option.source
         autoSource = false
         triedGroups = []
-        lineLabels = [:]
+        resolutionLabels = [:]
+        speedLabels = [:]
         // 在新源里定位同一集：集名/集数优先，其次同序号
         var locatedGroup = 0
         var locatedEpisode = min(oldIndex, max(0, (groups.first?.episodes.count ?? 1) - 1))
@@ -1324,27 +1354,54 @@ struct PlayPageView: View {
         }
     }
 
-    /// 当前源不能播放：自动加载其他源、检测可播的、切换实现播放；
-    /// 切换后还失败会继续检测下一个，直到全部试完
+    /// 当前源不能播放/加载不出来/地址不能用：自动逐个加载源列表的源，
+    /// 一个一个试（查同一部片 -> 探测同一集直链能不能通），
+    /// 试到能播的就切换并自动播放、停止加载后面的源（成功就不加载）；
+    /// 切换后播放再失败，会接着队列继续试下一个，直到源列表全部试完（v3.4）
     private func autoSwitchToPlayableSource(message: String) async {
+        guard !autoSwitching else { return }
+        autoSwitching = true
+        defer { autoSwitching = false; loadingSourceOptions = false }
         let currentURL = effectiveSource?.url ?? shown.sourceURL
         triedSourceURLs.insert(currentURL)
-        toolMessage = "\(message)，正在检测可播放的源…"
-        if sourceOptions.isEmpty { await loadSourceOptions() }
-        let untried = sourceOptions.filter {
-            $0.source.url != currentURL && !triedSourceURLs.contains($0.source.url)
+        if !autoQueueBuilt {
+            autoQueueBuilt = true
+            autoCandidateQueue = orderedCandidateSources()
+                .filter { !triedSourceURLs.contains($0.url) }
         }
-        guard !untried.isEmpty else {
-            toolMessage = message + "（所有源都试过了，点播放器里的换线路/换源）"
+        let title = shown.name
+        while !autoCandidateQueue.isEmpty {
+            let src = autoCandidateQueue.removeFirst()
+            if triedSourceURLs.contains(src.url) { continue }
+            loadingSourceOptions = true
+            toolMessage = "\(message)，正在试源：\(src.name)…"
+            guard let option = await Self.fetchOption(from: src, title: title),
+                  let target = episodeURL(for: option) else {
+                triedSourceURLs.insert(src.url)
+                continue
+            }
+            // 不能用的地址直接跳过：非直链（分享页/网页）不试；
+            // 直链先探测能不能通，通了才切换，避免切过去又黑屏等超时
+            if CMSService.isDirectMedia(target) {
+                guard await Net.speedMs(urlString: target, timeout: 6) != nil else {
+                    triedSourceURLs.insert(src.url)
+                    continue
+                }
+            } else if !target.hasPrefix("drpyplay://") {
+                triedSourceURLs.insert(src.url)
+                continue
+            }
+            // 找到能播的源：切换并自动播放，停止加载后面的源
+            if !sourceOptions.contains(where: { $0.source.url == src.url }) {
+                sourceOptions.append(option)
+            }
+            loadingSourceOptions = false
+            switchSource(option)
+            autoSource = true
+            toolMessage = "\(message)，已自动切换到源：\(src.name)，自动播放"
             return
         }
-        // 先检测可播源选最快的；测速都没响应时按顺序逐个试
-        let target = await fastestPlayableOption(excluding: triedSourceURLs) ?? untried.first
-        if let target = target {
-            toolMessage = "\(message)，自动切换到可播源：\(target.source.name)"
-            switchSource(target)
-            autoSource = true
-        }
+        toolMessage = message + "（源列表的源都试过了，点播放器里的换线路/换源重试）"
     }
 
     private func playCurrent(resume: Bool, resumeAtOverride: Double? = nil) {
@@ -1443,17 +1500,17 @@ struct PlayPageView: View {
     /// 所有线路并行探测分辨率（取每条线路第一集 m3u8 清单）
     private func probeAllLines() {
         for group in groups {
-            guard let first = group.episodes.first, lineLabels[group.name] == nil else { continue }
+            guard let first = group.episodes.first,
+                  resolutionLabels[group.name] == nil && speedLabels[group.name] == nil
+            else { continue }
             let name = group.name
             Task {
                 async let label = ResolutionProbe.probe(urlString: first.url)
                 async let ms = Net.speedMs(urlString: first.url)
                 let (l, m) = await (label, ms)
                 await MainActor.run {
-                    var parts: [String] = []
-                    if let l = l { parts.append(l) }
-                    if let m = m { parts.append("\(m)ms") }
-                    if !parts.isEmpty { lineLabels[name] = parts.joined(separator: " ") }
+                    // 分辨率与延迟分开存、分开显示（v3.4）
+                    if let l = l { resolutionLabels[name] = l }
                     if let m = m { speedLabels[name] = "\(m)ms" }
                 }
             }
