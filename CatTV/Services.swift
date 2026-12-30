@@ -11,6 +11,16 @@ enum ServiceError: LocalizedError {
     }
 }
 
+/// 链接里带中文/空格（如 单仓聚合.json）时先编码，否则 URL(string:) 为 nil 加载不出来
+func normalizedURLString(_ raw: String) -> String {
+    var t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !t.contains("://") { t = "https://" + t }
+    if URL(string: t) != nil { return t }
+    var allowed = CharacterSet.urlQueryAllowed
+    allowed.insert(charactersIn: ":/?#[]@!$&'()*+,;=%")
+    return t.addingPercentEncoding(withAllowedCharacters: allowed) ?? t
+}
+
 private func stringValue(_ value: Any?) -> String {
     if let s = value as? String { return s }
     if let n = value as? NSNumber { return n.stringValue }
@@ -139,8 +149,7 @@ enum CMSService {
     }
 
     private static func request(base: String, query: [String: String]) async throws -> [String: Any] {
-        var trimmed = base.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.contains("://") { trimmed = "https://" + trimmed }
+        let trimmed = normalizedURLString(base)
         guard var components = URLComponents(string: trimmed) else { throw ServiceError.badURL }
         var items = components.queryItems ?? []
         for (k, v) in query { items.append(URLQueryItem(name: k, value: v)) }
@@ -365,18 +374,29 @@ enum TVBoxService {
             guard let data = trimmed.data(using: .utf8) else { throw ServiceError.badData }
             return try parse(data: data, baseURL: nil)
         }
-        var urlString = trimmed
-        if !urlString.contains("://") { urlString = "https://" + urlString }
-        guard let url = URL(string: urlString) else { throw ServiceError.badURL }
-        var req = URLRequest(url: url)
-        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
-        req.timeoutInterval = 25
-        let (data, _) = try await URLSession.shared.data(for: req)
-        return try parse(data: data, baseURL: url)
+        guard let url = URL(string: normalizedURLString(trimmed)) else { throw ServiceError.badURL }
+        var lastError: Error = ServiceError.badData
+        for attempt in 0..<2 {
+            do {
+                var req = URLRequest(url: url)
+                req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
+                req.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
+                req.timeoutInterval = 25
+                req.cachePolicy = attempt == 0 ? .reloadIgnoringLocalCacheData : .useProtocolCachePolicy
+                let (data, _) = try await URLSession.shared.data(for: req)
+                return try parse(data: data, baseURL: url)
+            } catch { lastError = error }
+        }
+        throw lastError
     }
 
     static func parse(data: Data, baseURL: URL?) throws -> TVBoxImportResult {
         var text = String(data: data, encoding: .utf8) ?? ""
+        text = text.trimmingCharacters(in: CharacterSet(charactersIn: "\u{FEFF} \t\r\n"))
+        // 配置被网页外壳包住时，截取第一个 { 到最后一个 }
+        if !text.hasPrefix("{"), let first = text.firstIndex(of: "{"), let last = text.lastIndex(of: "}") {
+            text = String(text[first...last])
+        }
         // 去掉整行 // 注释（部分 TVBox 配置带注释）
         text = text.components(separatedBy: .newlines)
             .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }

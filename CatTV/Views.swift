@@ -473,7 +473,7 @@ struct ContentView: View {
                 .onTapGesture { closePosterPreview() }
             VStack(spacing: 14) {
                 PosterImage(urlString: preview.pic)
-                    .frame(width: 280, height: 392)
+                    .frame(width: min(280, UIScreen.main.bounds.width - 72), height: min(280, UIScreen.main.bounds.width - 72) * 1.4)
                     .clipped().cornerRadius(22)
                     .overlay(RoundedRectangle(cornerRadius: 22)
                         .stroke(Color.white.opacity(0.35), lineWidth: 1))
@@ -585,7 +585,8 @@ struct ContentView: View {
 
     // 伸缩标签胶囊导航：未选中只有灰图标，选中撑开黑色胶囊露出图标+文字
     private var capsuleNav: some View {
-        HStack(spacing: 10) {
+        let compact = sizeClass != .regular
+        return HStack(spacing: compact ? 6 : 10) {
           HStack(spacing: 4) {
             ForEach(AppTab.allCases.filter { $0 != .search }) { t in
                 let selected = tab == t
@@ -601,7 +602,7 @@ struct ContentView: View {
                         }
                     }
                     .foregroundColor(selected ? (Theme.isLight ? .white : .black) : (Theme.isLight ? Color.black.opacity(0.78) : Color.white.opacity(0.88)))
-                    .frame(width: selected ? 104 : 48, height: 50)
+                    .frame(width: selected ? (compact ? 82 : 104) : (compact ? 40 : 48), height: 50)
                     .background {
                         if selected {
                             Capsule().fill(Theme.isLight ? Color.black : Color.white)
@@ -629,7 +630,7 @@ struct ContentView: View {
                   if tab == .search { Text("搜索").font(.subheadline.bold()).transition(.opacity.combined(with: .move(edge: .leading))) }
               }
               .foregroundColor(tab == .search ? (Theme.isLight ? .white : .black) : (Theme.isLight ? Color.black.opacity(0.78) : Color.white.opacity(0.88)))
-              .frame(width: tab == .search ? 104 : 62, height: 50)
+              .frame(width: tab == .search ? (compact ? 82 : 104) : (compact ? 48 : 62), height: 50)
               .background {
                   if tab == .search {
                       Capsule().fill(Theme.isLight ? Color.black : Color.white)
@@ -664,7 +665,7 @@ struct ContentView: View {
                   .frame(width: 46, height: 46)
                   .overlay(Circle().stroke(Theme.isLight ? Color.black.opacity(0.12) : Color.white.opacity(0.45), lineWidth: 1))
                   .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
-                  .frame(width: 68, height: 62)
+                  .frame(width: compact ? 56 : 68, height: 62)
                   if watchManager.inRoom {
                       Circle().fill(Theme.text).frame(width: 10, height: 10)
                           .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
@@ -1221,7 +1222,7 @@ struct HomeView: View {
     private var banner: some View {
         // MarcoMovie 式独立实现：大海报占上半屏全幅、片名居中、
         // 液态玻璃「立即观看」按钮（点击播放）、底部轮播点
-        let bannerHeight: CGFloat = sizeClass == .regular ? 540 : 440
+        let bannerHeight: CGFloat = sizeClass == .regular ? 540 : min(440, UIScreen.main.bounds.width * 1.12)
         return ZStack(alignment: .bottom) {
             TabView(selection: $bannerIndex) {
                 ForEach(Array(bannerItems.enumerated()), id: \.element.id) { index, item in
@@ -1686,32 +1687,42 @@ struct HomeView: View {
                              onPartial: (([VodItem]) -> Void)? = nil)
         async -> (items: [VodItem], pageCount: Int, anySuccess: Bool) {
         let sources = store.selectedCMSSources
-        return await withTaskGroup(
-            of: (index: Int, items: [VodItem], pageCount: Int, ok: Bool, categories: [CMSCategory]).self
-        ) { group in
-            for (index, src) in sources.enumerated() {
-                group.addTask {
-                    await self.fetchOneSourceTimed(index: index, src: src, page: page, tab: tab)
+        // 限制并发：全部源时几十个源×6分区同时拉，iPhone 网络/内存会被打满全部超时
+        var lists: [(Int, [VodItem])] = []
+        var maxPage = 1; var anySuccess = false
+        let chunkSize = 6
+        var start = 0
+        while start < sources.count {
+            let chunk = Array(sources[start..<min(start + chunkSize, sources.count)])
+            let chunkStart = start
+            let results = await withTaskGroup(
+                of: (index: Int, items: [VodItem], pageCount: Int, ok: Bool, categories: [CMSCategory]).self
+            ) { group in
+                for (offset, src) in chunk.enumerated() {
+                    group.addTask {
+                        await self.fetchOneSourceTimed(index: chunkStart + offset, src: src, page: page, tab: tab)
+                    }
                 }
+                var collected: [(index: Int, items: [VodItem], pageCount: Int, ok: Bool, categories: [CMSCategory])] = []
+                for await result in group { collected.append(result) }
+                return collected
             }
-            var lists: [(Int, [VodItem])] = []
-            var maxPage = 1; var anySuccess = false
-            for await result in group {
+            for result in results {
                 lists.append((result.index, result.items))
                 maxPage = max(maxPage, result.pageCount)
                 if result.ok { anySuccess = true }
                 if !result.categories.isEmpty {
                     sourceCategories[sources[result.index].url] = result.categories
                 }
-                if let onPartial = onPartial {
-                    let ordered = lists.sorted { $0.0 < $1.0 }.map { $0.1 }
-                    let mergedNow = mergeVodItems(ordered)
-                    if !mergedNow.isEmpty { onPartial(mergedNow) }
-                }
             }
-            let ordered = lists.sorted { $0.0 < $1.0 }.map { $0.1 }
-            return (mergeVodItems(ordered), maxPage, anySuccess)
+            if let onPartial = onPartial {
+                let mergedNow = mergeVodItems(lists.sorted { $0.0 < $1.0 }.map { $0.1 })
+                if !mergedNow.isEmpty { onPartial(mergedNow) }
+            }
+            start += chunkSize
         }
+        let ordered = lists.sorted { $0.0 < $1.0 }.map { $0.1 }
+        return (mergeVodItems(ordered), maxPage, anySuccess)
     }
 
     private func nextRefreshPage(for section: String) -> Int {
