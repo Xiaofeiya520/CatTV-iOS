@@ -1728,7 +1728,6 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .vod: return "film.fill"
         case .live: return "tv.fill"
-        case .mine: return "person.fill"
         case .danmaku: return "text.bubble.fill"
         case .cloud: return "icloud.fill"
         case .playback: return "play.circle.fill"

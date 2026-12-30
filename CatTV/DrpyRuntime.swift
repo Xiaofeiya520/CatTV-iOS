@@ -167,7 +167,6 @@ final class DrpyRuntime: NSObject, WKScriptMessageHandler {
             var request = URLRequest(url: url)
             request.httpMethod = method
             request.timeoutInterval = 20
-            request.httpShouldSetCookies = false // Cookie 由脚本自己管理（会话逻辑在脚本里）
             for (name, value) in headers {
                 request.setValue(String(describing: value), forHTTPHeaderField: name)
             }
