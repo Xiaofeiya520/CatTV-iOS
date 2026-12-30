@@ -149,6 +149,7 @@ struct ContentView: View {
     @State private var tab: AppTab = .home
     @State private var keyboardVisible = false
     @State private var playerPresented = false
+    @Namespace private var navPill
     @State private var showSplash = UserDefaults.standard.string(forKey: "cattv.splash.style") != "off"
 
     var body: some View {
@@ -244,17 +245,24 @@ struct ContentView: View {
             ForEach(AppTab.allCases.filter { $0 != .search }) { t in
                 let selected = tab == t
                 Button {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { tab = t }
+                    withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) { tab = t }
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: t.icon).font(.system(size: 17, weight: .medium))
+                            .scaleEffect(selected ? 1.08 : 1)
                         if selected {
                             Text(t.rawValue).font(.subheadline.bold()).lineLimit(1).fixedSize()
+                                .transition(.opacity.combined(with: .move(edge: .leading)))
                         }
                     }
                     .foregroundColor(selected ? (Theme.isLight ? .white : .black) : (Theme.isLight ? Color.black.opacity(0.78) : Color.white.opacity(0.88)))
                     .frame(width: selected ? 104 : 48, height: 50)
-                    .background(selected ? (Theme.isLight ? Color.black : Color.white) : Color.clear)
+                    .background {
+                        if selected {
+                            Capsule().fill(Theme.isLight ? Color.black : Color.white)
+                                .matchedGeometryEffect(id: "navPill", in: navPill)
+                        }
+                    }
                     .clipShape(Capsule())
                     .contentShape(Capsule())
                 }
@@ -269,15 +277,20 @@ struct ContentView: View {
           .shadow(color: .black.opacity(0.25), radius: 16, y: 6)
           // 搜索单独一个胶囊导航
           Button {
-              withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { tab = .search }
+              withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) { tab = .search }
           } label: {
               HStack(spacing: 6) {
                   Image(systemName: "magnifyingglass").font(.system(size: 17, weight: .medium))
-                  if tab == .search { Text("搜索").font(.subheadline.bold()) }
+                  if tab == .search { Text("搜索").font(.subheadline.bold()).transition(.opacity.combined(with: .move(edge: .leading))) }
               }
               .foregroundColor(tab == .search ? (Theme.isLight ? .white : .black) : (Theme.isLight ? Color.black.opacity(0.78) : Color.white.opacity(0.88)))
               .frame(width: tab == .search ? 104 : 62, height: 50)
-              .background(tab == .search ? (Theme.isLight ? Color.black : Color.white) : Color.clear)
+              .background {
+                  if tab == .search {
+                      Capsule().fill(Theme.isLight ? Color.black : Color.white)
+                          .matchedGeometryEffect(id: "searchPill", in: navPill)
+                  }
+              }
               .clipShape(Capsule()).contentShape(Capsule())
           }
           .buttonStyle(.plain)
@@ -288,7 +301,7 @@ struct ContentView: View {
           .overlay(Capsule().stroke(Theme.isLight ? Color.black.opacity(0.08) : Color.white.opacity(0.28), lineWidth: 1))
           .shadow(color: .black.opacity(0.25), radius: 16, y: 6)
         }
-        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: tab)
+        .animation(.spring(response: 0.42, dampingFraction: 0.82), value: tab)
     }
 
     @ViewBuilder
