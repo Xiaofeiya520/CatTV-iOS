@@ -1116,6 +1116,9 @@ struct PlayPageView: View {
         if let current = effectiveSource, !sources.contains(where: { $0.url == current.url }) {
             sources.append(current)
         }
+        // 同一源地址只查一次，线路列表不重复出现同一源
+        var seenURLs = Set<String>()
+        sources = sources.filter { seenURLs.insert($0.url).inserted }
         let options: [PlayerSourceOption] = await withTaskGroup(of: PlayerSourceOption?.self) { group in
             for src in sources {
                 group.addTask {
@@ -1143,7 +1146,13 @@ struct PlayPageView: View {
             return collected
         }
         let currentURL = effectiveSource?.url ?? ""
-        sourceOptions = options.sorted {
+        var bestByURL: [String: PlayerSourceOption] = [:]
+        for option in options {
+            if let old = bestByURL[option.source.url],
+               old.episodeCount >= option.episodeCount { continue }
+            bestByURL[option.source.url] = option
+        }
+        sourceOptions = Array(bestByURL.values).sorted {
             if ($0.source.url == currentURL) != ($1.source.url == currentURL) {
                 return $0.source.url == currentURL
             }
@@ -1238,7 +1247,7 @@ struct PlayPageView: View {
     private func playCurrent(resume: Bool, resumeAtOverride: Double? = nil) {
         guard let ep = currentEpisode else { return }
         var resumeAt: Double = resumeAtOverride ?? 0
-        let recordID = (effectiveSource?.url ?? shown.sourceURL) + "|" + shown.id + "|" + ep.url
+        let recordID = "title|" + HistoryStore.titleKey(shown.name)
         if resume {
             // 同源记录优先；换源后按片名+集数找回上次进度续播
             let epDigits = ep.name.filter { $0.isNumber }
@@ -1314,7 +1323,7 @@ struct PlayPageView: View {
 
     private func saveProgress() {
         guard let ep = currentEpisode else { return }
-        let recordID = (effectiveSource?.url ?? shown.sourceURL) + "|" + shown.id + "|" + ep.url
+        let recordID = "title|" + HistoryStore.titleKey(shown.name)
         if controller.current > 0 {
             history.updateProgress(id: recordID, position: controller.current, duration: controller.duration)
         }
@@ -1361,7 +1370,10 @@ struct PlayPageView: View {
         Task {
             if let page = try? await CMSService.fetch(base: source.url, page: 1, categoryID: nil, keyword: nil) {
                 await MainActor.run {
-                    related = page.items.filter { $0.id != shown.id }
+                    var seenTitles = Set<String>([HistoryStore.titleKey(shown.name)])
+                    related = page.items.filter {
+                        seenTitles.insert(HistoryStore.titleKey($0.name)).inserted
+                    }
                 }
             }
         }
