@@ -750,7 +750,7 @@ struct PosterImage: View {
                     if let image = image {
                         Image(uiImage: image).resizable().interpolation(.high).antialiased(true).scaledToFill()
                     } else {
-                        Theme.cardLight.overlay(AppIconLogo(size: 34))
+                        Color.clear.liquidGlass(cornerRadius: 12).overlay(AppIconLogo(size: 34))
                     }
                 }
             )
@@ -1138,8 +1138,7 @@ struct HomeView: View {
             }
         }
         .padding(16)
-        .background(.ultraThinMaterial)
-        .cornerRadius(16)
+        .liquidGlass(cornerRadius: 16)
     }
 
     /// 继续观看当前下标（删除/记录变化后钳制在范围内）
@@ -1280,10 +1279,12 @@ struct HomeView: View {
                         continueDragX = 0
                         history.remove(record)
                     } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 30))
-                            .foregroundColor(.white)
-                            .shadow(color: .black.opacity(0.6), radius: 3, y: 1)
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundColor(Theme.isLight ? .black.opacity(0.75) : .white)
+                            .frame(width: 36, height: 36)
+                            .liquidGlass(cornerRadius: 18)
+                            .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
                             .frame(width: 48, height: 48)
                             .contentShape(Rectangle())
                     }
@@ -1681,8 +1682,7 @@ struct VodCell: View {
                         .font(.system(size: 8, weight: .bold))
                         .foregroundColor(.white.opacity(0.9))
                         .frame(width: 20, height: 20)
-                        .background(Color.black.opacity(0.32))
-                        .clipShape(Circle())
+                        .liquidGlass(cornerRadius: 10)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
@@ -1701,11 +1701,7 @@ struct VodCell: View {
                 .frame(maxWidth: .infinity, minHeight: 16, alignment: .center)
         }
         .padding(8)
-        .background(Theme.isLight ? Color.white : Color.white.opacity(0.10))
-        .background(.ultraThinMaterial)
-        .cornerRadius(20)
-        .overlay(RoundedRectangle(cornerRadius: 20)
-            .stroke(Color.white.opacity(Theme.isLight ? 0.5 : 0.16), lineWidth: 1))
+        .liquidGlass(cornerRadius: 20)
         .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
         .contentShape(Rectangle())
         .opacity(appeared ? 1 : 0)
@@ -2200,10 +2196,12 @@ struct MineView: View {
                             if let fav = entry.fav { favorites.remove(fav) }
                             if let record = entry.record { history.remove(record) }
                         } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 30))
-                                .foregroundColor(.white)
-                                .shadow(color: .black.opacity(0.6), radius: 3, y: 1)
+                            Image(systemName: "xmark")
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundColor(Theme.isLight ? .black.opacity(0.75) : .white)
+                                .frame(width: 36, height: 36)
+                                .liquidGlass(cornerRadius: 18)
+                                .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
                                 .frame(width: 48, height: 48)
                                 .contentShape(Rectangle())
                         }
@@ -2273,11 +2271,7 @@ struct MineView: View {
             .padding(.vertical, 10)
         }
         .frame(height: 122)
-        .background(Theme.isLight ? Color.white : Color.white.opacity(0.10))
-        .background(.ultraThinMaterial)
-        .cornerRadius(16)
-        .overlay(RoundedRectangle(cornerRadius: 16)
-            .stroke(Color.white.opacity(Theme.isLight ? 0.5 : 0.16), lineWidth: 1))
+        .liquidGlass(cornerRadius: 16)
         .shadow(color: .black.opacity(0.16), radius: 8, y: 3)
         .contentShape(Rectangle())
     }
