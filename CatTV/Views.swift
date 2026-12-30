@@ -779,10 +779,12 @@ struct HomeView: View {
                 // 热播剧集常驻显示：加载出来后不消失，分类行回来也不顶掉它
                 if !recommend.isEmpty {
                     posterRow(title: "热播剧集", items: recommend,
-                              moreCategory: CMSCategory(id: "热播剧集", name: "热播剧集"))
+                              moreCategory: CMSCategory(id: "热播剧集", name: "热播剧集"),
+                              onRefresh: { Task { await refreshHotDrama() } })
                 } else if loading {
                     sectionHeader(title: "热播剧集",
-                                  moreCategory: CMSCategory(id: "热播剧集", name: "热播剧集"))
+                                  moreCategory: CMSCategory(id: "热播剧集", name: "热播剧集"),
+                                  onRefresh: { Task { await refreshHotDrama() } })
                     HStack(spacing: 8) {
                         ProgressView().scaleEffect(0.8).tint(Theme.accent)
                         Text("热播剧集加载中…").font(.caption).foregroundColor(Theme.secondary)
@@ -861,7 +863,10 @@ struct HomeView: View {
             HStack {
                 Text("热播榜").font(.headline).foregroundColor(Theme.text)
                 Spacer()
-                Button("刷新") { Task { await reloadHome(force: true) } }
+                Button("刷新") {
+                    if let onRefresh = onRefresh { onRefresh() }
+                    else { Task { await reloadHome(force: true) } }
+                }
                     .font(.subheadline).foregroundColor(Theme.accent)
             }
             ForEach(Array(rankItems.enumerated()), id: \.element.id) { index, item in
@@ -966,24 +971,29 @@ struct HomeView: View {
         return parts.joined(separator: " · ")
     }
 
-    private func sectionHeader(title: String, moreCategory: CMSCategory?) -> some View {
+    private func sectionHeader(title: String, moreCategory: CMSCategory?,
+                               onRefresh: (() -> Void)? = nil) -> some View {
         HStack {
             Text(title).font(.title3.bold()).foregroundColor(Theme.text)
                 .lineLimit(1).fixedSize(horizontal: false, vertical: true)
             Spacer()
             if moreCategory != nil {
-                Button("刷新") { Task { await reloadHome(force: true) } }
+                Button("刷新") {
+                    if let onRefresh = onRefresh { onRefresh() }
+                    else { Task { await reloadHome(force: true) } }
+                }
                     .font(.subheadline).foregroundColor(Theme.accent)
             }
         }
     }
 
-    private func posterRow(title: String, items: [VodItem], moreCategory: CMSCategory?) -> some View {
+    private func posterRow(title: String, items: [VodItem], moreCategory: CMSCategory?,
+                           onRefresh: (() -> Void)? = nil) -> some View {
         // 海报墙（图1圈起样式）：多源合并、海报比 v1.9 大一点、不显示源名
         // 手工分行代替 LazyVGrid：行高确定，滚动不跳动
         let columns = Theme.posterColumns
         return VStack(alignment: .leading, spacing: 12) {
-            sectionHeader(title: title, moreCategory: moreCategory)
+            sectionHeader(title: title, moreCategory: moreCategory, onRefresh: onRefresh)
             LazyVGrid(columns: Theme.posterGrid,
                       alignment: .leading, spacing: 18) {
                 ForEach(Array(items.prefix(columns * 3))) { item in
@@ -1236,6 +1246,24 @@ struct HomeView: View {
         }
         saveHomeCache()
         if generation == homeGeneration { loading = false }
+    }
+
+    /// 热播剧集就是拉取选取的源：点刷新只重新加载这一区，新结果直接替换（失败才保留旧的）
+    private func refreshHotDrama() async {
+        guard !store.selectedCMSSources.isEmpty else { return }
+        homeGeneration += 1
+        let generation = homeGeneration
+        loading = true
+        let merged = await fetchMerged(page: 1, tab: nil)
+        guard generation == homeGeneration else { return }
+        if merged.anySuccess && !merged.items.isEmpty {
+            recommend = merged.items
+            errorText = nil
+            saveHomeCache()
+        } else if recommend.isEmpty {
+            errorText = "选取的源加载失败，检查源或换源重试"
+        }
+        loading = false
     }
 
     private func reloadList() async {
