@@ -699,8 +699,9 @@ struct EmptySourceView: View {
 
 final class PosterCache {
     static let shared = NSCache<NSString, UIImage>()
-    static func load(_ urlString: String) async -> UIImage? {
-        let key = urlString as NSString
+    static func load(_ urlString: String, maxPixel: Int = 480) async -> UIImage? {
+        // 高清/普通分开缓存：横幅大图不能被海报墙 480px 版本污染变模糊
+        let key = "\(urlString)#\(maxPixel)" as NSString
         if let cached = shared.object(forKey: key) { return cached }
         let normalized = urlString.hasPrefix("//") ? "https:" + urlString : urlString
         guard let url = URL(string: normalized) else { return nil }
@@ -717,12 +718,12 @@ final class PosterCache {
         guard let (data, response) = try? await FastNet.session.data(for: req),
               (response as? HTTPURLResponse).map({ $0.statusCode < 400 }) ?? true,
               !data.isEmpty else { return nil }
-        // 降采样到 480px，海报墙滚动不卡
+        // 海报墙降采样 480px 滚动不卡；横幅传大尺寸保清晰
         var image: UIImage?
         if let source = CGImageSourceCreateWithData(data as CFData, nil) {
             let options: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceThumbnailMaxPixelSize: 480,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixel,
                 kCGImageSourceCreateThumbnailWithTransform: true
             ]
             if let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
@@ -737,6 +738,7 @@ final class PosterCache {
 
 struct PosterImage: View {
     var urlString: String
+    var maxPixel: Int = 480
     @State private var image: UIImage?
     var body: some View {
         // 固定容器裁剪：scaledToFill 的图片不能撑大/溢出海报格压住标题
@@ -744,18 +746,18 @@ struct PosterImage: View {
             .overlay(
                 Group {
                     if let image = image {
-                        Image(uiImage: image).resizable().scaledToFill()
+                        Image(uiImage: image).resizable().interpolation(.high).antialiased(true).scaledToFill()
                     } else {
                         Theme.cardLight.overlay(AppIconLogo(size: 34))
                     }
                 }
             )
             .clipped()
-        .task(id: urlString) {
-            if let cached = PosterCache.shared.object(forKey: urlString as NSString) {
+        .task(id: "\(urlString)#\(maxPixel)") {
+            if let cached = PosterCache.shared.object(forKey: "\(urlString)#\(maxPixel)" as NSString) {
                 image = cached
             } else {
-                image = await PosterCache.load(urlString)
+                image = await PosterCache.load(urlString, maxPixel: maxPixel)
             }
         }
     }
@@ -996,9 +998,9 @@ struct HomeView: View {
                     if sizeClass == .regular {
                         HStack(alignment: .top, spacing: 16) {
                             banner.frame(maxWidth: .infinity)
-                            if !rankItems.isEmpty { rankCard.frame(width: 320) }
+                            if !rankItems.isEmpty { rankCard.frame(width: 340) }
                         }
-                        .frame(height: 340)
+                        .frame(height: 380)
                     } else {
                         banner
                         if !rankItems.isEmpty { rankCard }
@@ -1038,40 +1040,56 @@ struct HomeView: View {
             TabView(selection: $bannerIndex) {
                 ForEach(Array(bannerItems.enumerated()), id: \.element.id) { index, item in
                     NavigationLink(destination: DetailView(item: item, source: sourceForItem(item, fallback: source))) {
-                        ZStack(alignment: .bottomLeading) {
-                            PosterImage(urlString: item.pic)
+                        // 横幅优化：竖版海报不再拉伸铺满宽幅（模糊变形），
+                        // 背景同图高清模糊压暗 + 右侧原比例清晰海报 + 左侧标题
+                        ZStack {
+                            PosterImage(urlString: item.pic, maxPixel: 1200)
                                 .frame(maxWidth: .infinity)
-                                .frame(height: sizeClass == .regular ? 340 : 215)
+                                .frame(height: sizeClass == .regular ? 380 : 240)
+                                .blur(radius: 26)
                                 .clipped()
-                                .clipped()
-                            LinearGradient(colors: [.black.opacity(0.75), .clear],
-                                           startPoint: .bottom, endPoint: .center)
-                            HStack(alignment: .bottom) {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text(item.name).font(.title2.bold()).foregroundColor(.white).lineLimit(1)
+                            LinearGradient(colors: [.black.opacity(0.82), .black.opacity(0.35), .black.opacity(0.55)],
+                                           startPoint: .leading, endPoint: .trailing)
+                            HStack(alignment: .center, spacing: 18) {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    Spacer()
+                                    Text(item.name).font(.title.bold()).foregroundColor(.white)
+                                        .lineLimit(2)
                                     HStack(spacing: 8) {
                                         if !item.score.isEmpty && item.score != "0" && item.score != "0.0" {
                                             Text(item.score).foregroundColor(Theme.score).fontWeight(.bold)
                                         }
-                                        Text([item.year, item.typeName, item.area]
-                                            .filter { !$0.isEmpty }.joined(separator: " "))
-                                            .foregroundColor(.white.opacity(0.8))
+                                        Text([item.year, item.typeName, item.area, item.remarks]
+                                            .filter { !$0.isEmpty }.joined(separator: " · "))
+                                            .foregroundColor(.white.opacity(0.85)).lineLimit(1)
                                     }.font(.subheadline)
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "play.circle.fill")
+                                            .font(.system(size: 34)).foregroundColor(.white)
+                                        Text("立即播放").font(.headline).foregroundColor(.white)
+                                    }
+                                    Spacer()
                                 }
-                                Spacer()
-                                Image(systemName: "play.circle.fill")
-                                    .font(.system(size: 46))
-                                    .foregroundColor(.white)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                PosterImage(urlString: item.pic, maxPixel: 1200)
+                                    .frame(width: sizeClass == .regular ? 212 : 132,
+                                           height: sizeClass == .regular ? 318 : 198)
+                                    .clipped().cornerRadius(16)
+                                    .overlay(RoundedRectangle(cornerRadius: 16)
+                                        .stroke(Color.white.opacity(0.35), lineWidth: 1))
+                                    .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
                             }
-                            .padding(18)
+                            .padding(.horizontal, 22).padding(.vertical, 16)
                         }
+                        .frame(height: sizeClass == .regular ? 380 : 240)
+                        .clipped()
                     }
                     .buttonStyle(.plain)
                     .tag(index)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
-            .frame(height: sizeClass == .regular ? 340 : 215)
+            .frame(height: sizeClass == .regular ? 380 : 240)
             HStack(spacing: 6) {
                 ForEach(bannerItems.indices, id: \.self) { i in
                     Capsule()
@@ -1081,7 +1099,7 @@ struct HomeView: View {
             }
             .padding(.bottom, 10)
         }
-        .frame(height: sizeClass == .regular ? 340 : 215)
+        .frame(height: sizeClass == .regular ? 380 : 240)
         .clipped()
         .cornerRadius(16)
         .onReceive(Timer.publish(every: 5, on: .main, in: .common).autoconnect()) { _ in
@@ -1105,8 +1123,8 @@ struct HomeView: View {
                             .font(.headline)
                             .foregroundColor(index < 3 ? Theme.score : Theme.secondary)
                             .frame(width: 18)
-                        PosterImage(urlString: item.pic)
-                            .frame(width: 34, height: 44).clipped().cornerRadius(5)
+                        PosterImage(urlString: item.pic, maxPixel: 720)
+                            .frame(width: 44, height: 60).clipped().cornerRadius(7)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(item.name).foregroundColor(Theme.text).lineLimit(1)
                             Text([item.typeName, item.year].filter { !$0.isEmpty }
