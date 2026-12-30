@@ -235,6 +235,10 @@ final class WatchTogetherManager: ObservableObject {
     @Published var statusText = ""
     @Published var messages: [WatchChatMessage] = []
     @Published var memberCount = 0
+    @Published var memberNames: [String] = []
+    @Published var pendingRequest: String? // 房主收到观众申请：pause/play/forward
+    @Published var pendingRequestFrom = ""
+    @Published var floatingChats: [WatchChatMessage] = []
     @Published var notice = ""
     @Published var nickname: String {
         didSet { UserDefaults.standard.set(nickname, forKey: "cattv.watch.nickname") }
@@ -328,6 +332,9 @@ final class WatchTogetherManager: ObservableObject {
         statusText = ""
         notice = ""
         memberCount = 0
+        memberNames = []
+        pendingRequest = nil
+        floatingChats = []
         presence = [:]
     }
 
@@ -339,12 +346,48 @@ final class WatchTogetherManager: ObservableObject {
         appendChat(id: payload.id, sender: senderID, name: nickname, text: payload.text ?? text)
     }
 
+    static func requestLabel(_ action: String) -> String {
+        switch action {
+        case "pause": return "暂停"
+        case "play": return "播放"
+        case "forward": return "快进 10 秒"
+        default: return action
+        }
+    }
+
+    /// 观众申请暂停/播放/快进（参考 ZViewer 房主控制+观众申请的想法，独立实现）
+    func sendRequest(_ action: String) {
+        guard inRoom, !isHost else { return }
+        publish(makePayload(kind: "request", text: action))
+        appendSystem("已向房主申请\(Self.requestLabel(action))")
+    }
+
+    func approveRequest() {
+        guard isHost, let action = pendingRequest, let controller = controller else {
+            pendingRequest = nil
+            return
+        }
+        switch action {
+        case "pause": controller.pause()
+        case "play": controller.play()
+        case "forward": controller.seek(by: 10)
+        default: break
+        }
+        appendSystem("已同意\(pendingRequestFrom)的申请：\(Self.requestLabel(action))")
+        pendingRequest = nil
+        broadcastState(force: true)
+    }
+
+    func dismissRequest() { pendingRequest = nil }
+
     private func tick() {
         guard inRoom else { return }
         let now = Date()
         presence[senderID] = (nickname, now)
         presence = presence.filter { now.timeIntervalSince($0.value.date) < 25 }
         memberCount = max(1, presence.count)
+        memberNames = presence.values.map { $0.name }.sorted()
+        floatingChats = floatingChats.filter { now.timeIntervalSince($0.date) < 6 }
         guard connected, let controller = controller else { return }
         if isHost {
             let playingChanged = lastPlaying != nil && lastPlaying != controller.isPlaying
@@ -397,6 +440,7 @@ final class WatchTogetherManager: ObservableObject {
         let isNew = presence[payload.sender] == nil
         presence[payload.sender] = (payload.name, Date())
         memberCount = max(1, presence.count)
+        memberNames = presence.values.map { $0.name }.sorted()
         switch payload.kind {
         case "hello":
             appendSystem("\(payload.name) 加入了房间")
@@ -404,7 +448,14 @@ final class WatchTogetherManager: ObservableObject {
         case "bye":
             presence.removeValue(forKey: payload.sender)
             memberCount = max(1, presence.count)
+            memberNames = presence.values.map { $0.name }.sorted()
             appendSystem("\(payload.name) 离开了房间")
+        case "request":
+            if isHost, let action = payload.text {
+                pendingRequest = action
+                pendingRequestFrom = payload.name
+                appendSystem("\(payload.name) 申请\(Self.requestLabel(action))")
+            }
         case "chat":
             if let text = payload.text, !text.isEmpty {
                 appendChat(id: payload.id, sender: payload.sender, name: payload.name, text: text)
@@ -448,8 +499,11 @@ final class WatchTogetherManager: ObservableObject {
 
     private func appendChat(id: String, sender: String, name: String, text: String) {
         guard seenChatIDs.insert(id).inserted else { return }
-        messages.append(WatchChatMessage(id: id, sender: sender, name: name,
-                                         text: text, isSystem: false, date: Date()))
+        let message = WatchChatMessage(id: id, sender: sender, name: name,
+                                       text: text, isSystem: false, date: Date())
+        messages.append(message)
+        floatingChats.append(message)
+        if floatingChats.count > 3 { floatingChats.removeFirst(floatingChats.count - 3) }
         if messages.count > 80 { messages.removeFirst(messages.count - 80) }
     }
 
@@ -572,6 +626,50 @@ struct WatchTogetherSection: View {
             if !manager.notice.isEmpty {
                 Text(manager.notice).font(.caption).foregroundColor(.orange)
             }
+            if !manager.memberNames.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(Array(manager.memberNames.enumerated()), id: \.offset) { _, name in
+                            HStack(spacing: 4) {
+                                Circle().fill(Color.green).frame(width: 7, height: 7)
+                                Text(name).font(.caption2).foregroundColor(Theme.text)
+                            }
+                            .padding(.horizontal, 9).padding(.vertical, 5)
+                            .liquidGlass(cornerRadius: 12)
+                        }
+                    }
+                }
+            }
+            if manager.isHost, let request = manager.pendingRequest {
+                HStack(spacing: 8) {
+                    Text("\(manager.pendingRequestFrom) 申请\(WatchTogetherManager.requestLabel(request))")
+                        .font(.caption).foregroundColor(Theme.text)
+                    Spacer()
+                    Button { manager.approveRequest() } label: {
+                        Text("同意").font(.caption).fontWeight(.bold).foregroundColor(Theme.text)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(Theme.accent.opacity(0.45)).liquidGlass(cornerRadius: 9)
+                    }
+                    .buttonStyle(.plain)
+                    Button { manager.dismissRequest() } label: {
+                        Text("忽略").font(.caption).foregroundColor(Theme.secondary)
+                            .padding(.horizontal, 12).padding(.vertical, 6).liquidGlass(cornerRadius: 9)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            if !manager.isHost {
+                HStack(spacing: 8) {
+                    Text("向房主申请").font(.caption2).foregroundColor(Theme.secondary)
+                    ForEach([("pause", "暂停"), ("play", "播放"), ("forward", "快进10秒")], id: \.0) { action, label in
+                        Button { manager.sendRequest(action) } label: {
+                            Text(label).font(.caption).foregroundColor(Theme.text)
+                                .padding(.horizontal, 12).padding(.vertical, 6).liquidGlass(cornerRadius: 9)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
@@ -619,5 +717,30 @@ struct WatchTogetherSection: View {
     private func sendChat() {
         manager.sendChat(chatText)
         chatText = ""
+    }
+}
+
+
+/// 聊天飘屏：面板关着时新聊天以液态玻璃气泡飘在播放器左上（参考 ZViewer 同屏互动想法）
+struct WatchChatOverlay: View {
+    @ObservedObject var manager: WatchTogetherManager
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(manager.floatingChats) { message in
+                HStack(spacing: 6) {
+                    Text(message.name).font(.caption2).fontWeight(.bold)
+                        .foregroundColor(Theme.accent).lineLimit(1)
+                    Text(message.text).font(.caption2).foregroundColor(.white).lineLimit(2)
+                }
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(Color.black.opacity(0.45))
+                .liquidGlass(cornerRadius: 14)
+            }
+            Spacer()
+        }
+        .padding(.top, 56).padding(.leading, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .allowsHitTesting(false)
+        .animation(.easeInOut(duration: 0.25), value: manager.floatingChats.count)
     }
 }

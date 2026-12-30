@@ -512,6 +512,9 @@ struct PlayerSurface: View {
             Color.black
             WebPlayerSurfaceView(controller: controller, onBack: onBack)
             DanmakuOverlay(controller: controller)
+            if let watchManager = watchManager, watchManager.inRoom {
+                WatchChatOverlay(manager: watchManager)
+            }
             VStack {
                 Spacer()
                 if let sub = controller.currentSubtitle {
