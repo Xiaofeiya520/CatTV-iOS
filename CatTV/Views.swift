@@ -79,10 +79,8 @@ enum Theme {
         let cols = CGFloat(posterColumns)
         return max(96, (width - 32 - 14 * (cols - 1)) / cols)
     }
-    /// 叠摞大卡（片库/收藏/历史）：比海报墙格子大一圈，居中叠放
-    static var stackedPosterWidth: CGFloat {
-        min(max(posterCellWidth * 1.55, 210), UIScreen.main.bounds.width - 140)
-    }
+    /// 叠摞卡（片库/收藏/历史/继续观看）：与海报墙格子统一大小，不再放大
+    static var stackedPosterWidth: CGFloat { posterCellWidth }
 }
 
 /// 全局背景：素净纯色（v2.2 去掉粉粉渐变光斑，深浅色都素）
@@ -1315,7 +1313,7 @@ struct HomeView: View {
     private var continueWatching: some View {
         // 继续观看叠加成一摞：当前在最前、后面的露边叠在后面；
         // 左右拉动当前卡片看后面的；点击散开全部，收起回叠加
-        let cardWidth = Theme.posterCellWidth
+        let cardWidth = Theme.stackedPosterWidth
         let cardHeight = cardWidth * 1.5 + 36
         let visible = Array(orderedContinueRecords.prefix(4))
         return VStack(alignment: .leading, spacing: 12) {
