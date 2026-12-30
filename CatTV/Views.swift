@@ -525,7 +525,7 @@ struct SourcePickerView: View {
                     }
                 }
                 .padding(12)
-                .background(.ultraThinMaterial).cornerRadius(12)
+                .liquidGlass(cornerRadius: 14)
                 .padding(.horizontal, 16).padding(.top, 16)
                 HStack(spacing: 12) {
                     Button {
@@ -1679,7 +1679,7 @@ struct SearchView: View {
                     }
                 }
                 .padding(.horizontal, 14).padding(.vertical, 11)
-                .background(.ultraThinMaterial).clipShape(Capsule())
+                .liquidGlass(cornerRadius: 24)
                 .padding(16)
                 if loading {
                     Spacer(); ProgressView("搜索中…").foregroundColor(Theme.secondary); Spacer()
@@ -1891,7 +1891,7 @@ struct MineView: View {
                         }
                     }
                     .padding(.horizontal, 12).padding(.vertical, 9)
-                    .background(.ultraThinMaterial).cornerRadius(12)
+                    .liquidGlass(cornerRadius: 14)
                     HStack(spacing: 8) {
                         ForEach(Array(["全部", "收藏", "历史"].enumerated()), id: \.offset) { index, name in
                             Button { libraryFilter = index } label: {
@@ -2597,7 +2597,7 @@ struct LiveView: View {
                     .foregroundColor(Theme.text).autocapitalization(.none).disableAutocorrection(true)
             }
             .padding(.horizontal, 10).padding(.vertical, 8)
-            .background(.ultraThinMaterial).cornerRadius(10)
+            .liquidGlass(cornerRadius: 12)
             groupChips
             ScrollView {
                 LazyVStack(spacing: 6) {
@@ -2823,7 +2823,7 @@ struct SettingsView: View {
                 }
             }
             .padding(.horizontal, 12).padding(.vertical, 9)
-            .background(.ultraThinMaterial).cornerRadius(12)
+            .liquidGlass(cornerRadius: 14)
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
         .background(.ultraThinMaterial)
@@ -3265,7 +3265,7 @@ struct SettingsView: View {
                 .buttonStyle(.plain)
             }
             .padding(.horizontal, 12).padding(.vertical, 6)
-            .background(Theme.bg).cornerRadius(10)
+            .liquidGlass(cornerRadius: 12)
             if let refreshMessage = refreshMessage {
                 Text(refreshMessage).font(.caption).foregroundColor(Theme.accent)
             }
