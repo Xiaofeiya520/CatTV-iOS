@@ -40,6 +40,7 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
     var onBackRequest: (() -> Void)?
     var onLinesRequest: (() -> Void)?
     var onFullscreenRequest: (() -> Void)?
+    var onEpisodesRequest: (() -> Void)?
     var onDanmakuToggle: ((Bool) -> Void)?
     var title: String = ""
     var showBack: Bool = false
@@ -242,6 +243,8 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
                 self.onLinesRequest?()
             case "fullscreen":
                 self.onFullscreenRequest?()
+            case "episodes":
+                self.onEpisodesRequest?()
             case "danmaku":
                 if let on = body["on"] as? Bool {
                     self.danmakuOn = on
@@ -257,7 +260,7 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
         }
     }
 
-    func syncChrome(title: String, showBack: Bool, showLines: Bool) {
+    func syncChrome(title: String, showBack: Bool, showLines: Bool, showEpisodes: Bool = false) {
         let titleChanged = title != self.title
         let linesChanged = showLines != self.showLines
         self.title = title
@@ -266,6 +269,7 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
         if pageReady {
             if titleChanged { js("window.__setTitle(\(Self.jsString(title)))") }
             if linesChanged { js("window.__setLinesVisible(\(showLines))") }
+            js("window.__setEpisodesVisible && window.__setEpisodesVisible(\(showEpisodes))")
             js("window.__setAccent && window.__setAccent(\(Self.jsString(Theme.playerAccentHex)))")
         }
     }
@@ -514,7 +518,11 @@ struct PlayerSurface: View {
     var watchArea: String = ""
     var watchActor: String = ""
     var onSyncEpisode: ((String) -> Void)? = nil
+    var episodeNames: [String] = []
+    var currentEpisodeIndex: Int = 0
+    var onSelectEpisode: ((Int) -> Void)? = nil
     @State private var showSourceDrawer = false
+    @State private var showEpisodeDrawer = false
     @State private var showWatchTogether = false
 
     var body: some View {
@@ -605,8 +613,13 @@ struct PlayerSurface: View {
                 sourceDrawer
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             }
+            if showEpisodeDrawer {
+                episodeDrawer
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
         }
         .animation(.easeInOut(duration: 0.22), value: showSourceDrawer)
+        .animation(.easeInOut(duration: 0.22), value: showEpisodeDrawer)
         .onAppear { wireController() }
         .onChange(of: title) { _ in wireController() }
         .onChange(of: sourceOptions.count) { _ in wireController() }
@@ -650,8 +663,57 @@ struct PlayerSurface: View {
         controller.onLinesRequest = {
             withAnimation(.easeInOut(duration: 0.22)) { showSourceDrawer.toggle() }
         }
+        controller.onEpisodesRequest = {
+            withAnimation(.easeInOut(duration: 0.22)) { showEpisodeDrawer.toggle() }
+        }
         controller.syncChrome(title: title, showBack: onBack != nil,
-                              showLines: !lineNames.isEmpty || !sourceOptions.isEmpty)
+                              showLines: !lineNames.isEmpty || !sourceOptions.isEmpty,
+                              showEpisodes: !episodeNames.isEmpty)
+    }
+
+
+    /// 全屏选集抽屉：右侧液态玻璃，点集切换
+    private var episodeDrawer: some View {
+        HStack(spacing: 0) {
+            Color.black.opacity(0.25)
+                .onTapGesture {
+                    withAnimation(.easeInOut(duration: 0.22)) { showEpisodeDrawer = false }
+                }
+            VStack(alignment: .leading, spacing: 0) {
+                HStack {
+                    Text("选集").font(.headline).foregroundColor(.white)
+                    Spacer()
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.22)) { showEpisodeDrawer = false }
+                    } label: {
+                        Image(systemName: "xmark").foregroundColor(.white)
+                            .frame(width: 36, height: 36).liquidGlass(cornerRadius: 18)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(14)
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 10)], spacing: 10) {
+                        ForEach(Array(episodeNames.enumerated()), id: \.offset) { index, name in
+                            Button {
+                                onSelectEpisode?(index)
+                                withAnimation(.easeInOut(duration: 0.22)) { showEpisodeDrawer = false }
+                            } label: {
+                                Text(name).font(.subheadline).lineLimit(1)
+                                    .foregroundColor(index == currentEpisodeIndex ? .black : .white)
+                                    .frame(maxWidth: .infinity).padding(.vertical, 10)
+                                    .background(index == currentEpisodeIndex ? Theme.accent : Color.white.opacity(0.14))
+                                    .cornerRadius(10)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 14).padding(.bottom, 18)
+                }
+            }
+            .frame(width: 320)
+            .background(.ultraThinMaterial)
+        }
     }
 
     /// 右侧线路抽屉（照 Panda 参考图独立实现）：标题「线路」+ 关闭，
@@ -1009,7 +1071,10 @@ struct PlayPageView: View {
             watchPic: shown.pic, watchYear: shown.year, watchTypeName: shown.typeName,
             watchRemarks: shown.remarks, watchScore: shown.score, watchArea: shown.area,
             watchActor: shown.actor,
-            onSyncEpisode: { episodeName in syncEpisode(named: episodeName) })
+            onSyncEpisode: { episodeName in syncEpisode(named: episodeName) },
+            episodeNames: currentGroup?.episodes.map { $0.name } ?? [],
+            currentEpisodeIndex: episodeIndex,
+            onSelectEpisode: { index in selectEpisode(index) })
     }
 
     private var detailPanel: some View {
@@ -1755,6 +1820,7 @@ video{width:100%;height:100%;object-fit:contain;background:#000;display:block}
 <video id="v" playsinline webkit-playsinline x-webkit-airplay="allow" preload="auto"></video>
 <div id="spinner"></div>
 <div id="rateTip">2x 快进中</div>
+<div class="btn" id="unlock" style="display:none;position:absolute;left:16px;top:50%;z-index:8;background:rgba(0,0,0,.45);border:1px solid rgba(255,255,255,.35)">解锁</div>
 <div class="bar" id="top">
   <div id="back">&#8249;</div>
   <div id="title"></div>
@@ -1765,6 +1831,9 @@ video{width:100%;height:100%;object-fit:contain;background:#000;display:block}
   <div id="row">
     <div class="btn" id="play">&#10073;&#10073;</div>
     <div id="time">00:00 / 00:00</div>
+    <div class="btn" id="episodes">选集</div>
+    <div class="btn" id="picture">画面</div>
+    <div class="btn" id="lock">锁定</div>
     <div class="btn" id="speed">倍速</div>
     <div class="btn" id="lines">线路</div>
     <div class="btn" id="danmaku"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="2.5" y="5" width="19" height="14" rx="3"/><path d="M6 9.5h7M11 13h7M6 16.5h5"/></svg><span>弹幕</span></div>
@@ -1801,6 +1870,7 @@ function hideControls(){
   speedMenu.style.display='none';post('controls',{visible:false});
 }
 function showControls(){
+  if(locked)return;
   topBar.classList.remove('hidden');bottomBar.classList.remove('hidden');
   post('controls',{visible:true});
   clearTimeout(hideTimer);
@@ -1851,6 +1921,25 @@ document.getElementById('pip').onclick=function(){
 };
 document.getElementById('full').onclick=function(){
   post('fullscreen');
+};
+document.getElementById('episodes').onclick=function(){post('episodes');showControls();};
+var pictureFill=false;
+document.getElementById('picture').onclick=function(){
+  pictureFill=!pictureFill;
+  v.style.objectFit=pictureFill?'cover':'contain';
+  this.textContent=pictureFill?'填充':'画面';
+  showControls();
+};
+var locked=false;
+function setLocked(on){
+  locked=on;
+  document.getElementById('unlock').style.display=on?'flex':'none';
+  if(on){hideControls();}else{showControls();}
+}
+document.getElementById('lock').onclick=function(){setLocked(true);};
+document.getElementById('unlock').onclick=function(){setLocked(false);};
+window.__setEpisodesVisible=function(show){
+  document.getElementById('episodes').style.display=show?'flex':'none';
 };
 function syncDanmakuBtn(){
   danmakuBtn.classList.toggle('off',!danmakuOn);
@@ -1920,7 +2009,7 @@ function applyPressGear(){
 }
 function cancelPressTimer(){if(pressTimer){clearTimeout(pressTimer);pressTimer=null;}}
 wrap.addEventListener('touchstart',function(e){
-  if(e.target!==v||pressing)return;
+  if(locked||e.target!==v||pressing)return;
   var t=e.touches[0];pressX=t.clientX;pressY=t.clientY;
   cancelPressTimer();
   pressTimer=setTimeout(function(){
@@ -1979,6 +2068,7 @@ function unlockPressRate(){
 }
 var lastTap=0;
 wrap.addEventListener('click',function(e){
+  if(locked)return;
   if(Date.now()<suppressClickUntil)return;
   if(e.target!==v)return;
   if(pressLocked){unlockPressRate();return;}
