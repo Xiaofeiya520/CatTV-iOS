@@ -215,14 +215,16 @@ struct ContentView: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             tabContent
+            // 只显示一个导航：快捷菜单打开时胶囊导航隐藏（保留手势源防菜单卡住）
             if quickMenuVisible && !keyboardVisible && !playerPresented {
                 quickMenu
-                    .padding(.bottom, 92)
+                    .padding(.bottom, 14)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             if !keyboardVisible && !playerPresented {
                 capsuleNav
                     .padding(.bottom, 14)
+                    .opacity(quickMenuVisible ? 0 : 1)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
