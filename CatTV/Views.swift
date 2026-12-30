@@ -774,6 +774,7 @@ struct HomeView: View {
     @State private var continueIndex = 0
     @State private var continueDragX: CGFloat = 0
     @State private var continuePlayRecord: WatchRecord?
+    @State private var refreshCounter = 0
 
     private var source: MediaSource? { store.currentCMS }
     private var isListMode: Bool { searching || selectedCategory != nil }
@@ -1192,7 +1193,7 @@ struct HomeView: View {
             if moreCategory != nil {
                 Button("刷新") {
                     if let onRefresh = onRefresh { onRefresh() }
-                    else { Task { await reloadHome(force: true) } }
+                    else { Task { await reloadHome(force: true, page: nextRefreshPage()) } }
                 }
                     .font(.subheadline).foregroundColor(Theme.accent)
             }
@@ -1377,7 +1378,13 @@ struct HomeView: View {
         }
     }
 
-    private func reloadHome(force: Bool = false) async {
+    private func nextRefreshPage() -> Int {
+        // 点刷新换一批：轮换拉取后面的页，全部区域都出新视频
+        refreshCounter += 1
+        return 2 + ((refreshCounter - 1) % 6)
+    }
+
+    private func reloadHome(force: Bool = false, page: Int = 1) async {
         guard !store.selectedCMSSources.isEmpty, force || !loading else { return }
         homeGeneration += 1
         let generation = homeGeneration
@@ -1390,16 +1397,25 @@ struct HomeView: View {
         // 没内容时先到先显示：哪个源先回来先上墙，不等最慢的源
         let recommendBinding = $recommend
         let generationBinding = $homeGeneration
-        let merged = await fetchMerged(page: 1, tab: nil) { partial in
+        var merged = await fetchMerged(page: page, tab: nil) { partial in
             if !hadRecommend && generation == generationBinding.wrappedValue
                 && partial.count > recommendBinding.wrappedValue.count {
                 recommendBinding.wrappedValue = partial
             }
         }
         guard generation == homeGeneration else { return }
+        if page > 1 && merged.items.isEmpty {
+            // 后面的页拉不到就回第一页打乱，保证刷新有新内容
+            merged = await fetchMerged(page: 1, tab: nil)
+            guard generation == homeGeneration else { return }
+        }
         if merged.anySuccess && !merged.items.isEmpty {
-            // 热播剧集不消失：新结果比旧的少（慢源超时）时与旧内容合并，不缩水
-            if hadRecommend && merged.items.count < recommend.count {
+            if page > 1 {
+                // 刷新换新：新一批直接替换并打乱，横幅5个大海报也跟着换
+                recommend = merged.items.shuffled()
+                bannerIndex = 0
+            } else if hadRecommend && merged.items.count < recommend.count {
+                // 热播剧集不消失：新结果比旧的少（慢源超时）时与旧内容合并，不缩水
                 recommend = Array(mergeVodItems([merged.items, recommend]).prefix(160))
             } else {
                 recommend = merged.items
@@ -1414,7 +1430,7 @@ struct HomeView: View {
         await withTaskGroup(of: (String, [VodItem]).self) { group in
             for tab in ["电影", "电视剧", "动漫", "综艺", "短剧"] {
                 group.addTask {
-                    let result = await self.fetchMerged(page: 1, tab: tab) { partial in
+                    let result = await self.fetchMerged(page: page, tab: tab) { partial in
                         if !hadSections && generation == generationBinding.wrappedValue {
                             var current = Dictionary(uniqueKeysWithValues:
                                 sectionsBinding.wrappedValue.map { ($0.title, $0.items) })
@@ -1430,7 +1446,7 @@ struct HomeView: View {
                 }
             }
             for await (tab, items) in group {
-                if !items.isEmpty { sectionResults[tab] = items }
+                if !items.isEmpty { sectionResults[tab] = page > 1 ? items.shuffled() : items }
                 // 分类行先到先上，不等全部 5 行
                 if generation == self.homeGeneration {
                     let ordered = ["电影", "电视剧", "动漫", "综艺", "短剧"]
@@ -1460,22 +1476,9 @@ struct HomeView: View {
         if generation == homeGeneration { loading = false }
     }
 
-    /// 热播剧集就是拉取选取的源：点刷新只重新加载这一区，新结果直接替换（失败才保留旧的）
+    /// 点刷新全部区域换一批新视频：热播剧集/横幅/各分类行都重新拉取后面的页
     private func refreshHotDrama() async {
-        guard !store.selectedCMSSources.isEmpty else { return }
-        homeGeneration += 1
-        let generation = homeGeneration
-        loading = true
-        let merged = await fetchMerged(page: 1, tab: nil)
-        guard generation == homeGeneration else { return }
-        if merged.anySuccess && !merged.items.isEmpty {
-            recommend = merged.items
-            errorText = nil
-            saveHomeCache()
-        } else if recommend.isEmpty {
-            errorText = "选取的源加载失败，检查源或换源重试"
-        }
-        loading = false
+        await reloadHome(force: true, page: nextRefreshPage())
     }
 
     private func reloadList() async {
