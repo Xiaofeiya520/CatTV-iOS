@@ -726,9 +726,6 @@ struct HomeView: View {
                 if !history.records.isEmpty {
                     continueWatching
                 }
-                DoubanHotView { title in
-                    keyword = title; startSearch()
-                }
                 ForEach(sections, id: \.title) { section in
                     posterRow(title: section.title, items: section.items,
                               moreCategory: CMSCategory(id: section.title, name: section.title))
@@ -1250,6 +1247,7 @@ struct MineView: View {
     @EnvironmentObject var history: HistoryStore
     @EnvironmentObject var favorites: FavoriteStore
     @State private var segment = 0
+    @State private var favoritesExpanded = false
 
     var body: some View {
         NavigationView {
@@ -1289,8 +1287,64 @@ struct MineView: View {
                     .font(.footnote).foregroundColor(Theme.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if !favoritesExpanded {
+            // 图书叠加式：收藏海报叠成一摞，点击一下全部展开
+            VStack(spacing: 22) {
+                Spacer()
+                Button {
+                    withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
+                        favoritesExpanded = true
+                    }
+                } label: {
+                    VStack(spacing: 22) {
+                        ZStack {
+                            ForEach(Array(favorites.items.prefix(4).enumerated().reversed()),
+                                    id: \.element.id) { index, fav in
+                                PosterImage(urlString: fav.pic)
+                                    .frame(width: 168, height: 236)
+                                    .clipped().cornerRadius(16)
+                                    .overlay(RoundedRectangle(cornerRadius: 16)
+                                        .stroke(Color.white.opacity(0.35), lineWidth: 1))
+                                    .shadow(color: .black.opacity(0.35), radius: 12, y: 6)
+                                    .rotationEffect(.degrees(Double(index - 1) * 5))
+                                    .offset(x: CGFloat(index - 1) * 22,
+                                            y: CGFloat(index) * 4)
+                            }
+                        }
+                        .frame(width: 260, height: 270)
+                        VStack(spacing: 6) {
+                            Text("收藏 · \(favorites.items.count) 部")
+                                .font(.headline).foregroundColor(Theme.text)
+                            Label("点击展开全部", systemImage: "chevron.down")
+                                .font(.subheadline).foregroundColor(Theme.secondary)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                Spacer()
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.bottom, 96)
         } else {
             ScrollView {
+                HStack {
+                    Text("收藏 · \(favorites.items.count) 部")
+                        .font(.headline).foregroundColor(Theme.text)
+                    Spacer()
+                    Button {
+                        withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
+                            favoritesExpanded = false
+                        }
+                    } label: {
+                        Label("收起", systemImage: "chevron.up")
+                            .font(.subheadline).foregroundColor(Theme.secondary)
+                            .padding(.horizontal, 14).padding(.vertical, 8)
+                            .background(.ultraThinMaterial).clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 16).padding(.top, 16)
                 LazyVGrid(columns: Theme.posterGrid, spacing: 18) {
                     ForEach(favorites.items) { fav in
                         NavigationLink(destination: ResolvedPlayView(
