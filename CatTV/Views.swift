@@ -995,16 +995,9 @@ struct HomeView: View {
                 }
                 .frame(height: 18, alignment: .leading)
                 if !bannerItems.isEmpty {
-                    if sizeClass == .regular {
-                        HStack(alignment: .top, spacing: 16) {
-                            banner.frame(maxWidth: .infinity)
-                            if !rankItems.isEmpty { rankCard.frame(width: 340) }
-                        }
-                        .frame(height: 380)
-                    } else {
-                        banner
-                        if !rankItems.isEmpty { rankCard }
-                    }
+                    // 大海报占上半屏全幅，热播榜在横幅下方
+                    banner
+                    if !rankItems.isEmpty { rankCard }
                 }
                 // 继续观看固定在原来的位置：横幅/热播榜下方、热播剧集和分类行之前，不被顶走
                 if !history.records.isEmpty {
@@ -1036,72 +1029,74 @@ struct HomeView: View {
     }
 
     private var banner: some View {
-        ZStack(alignment: .bottom) {
+        // MarcoMovie 式独立实现：大海报占上半屏全幅、片名居中、
+        // 蓝色「立即观看」按钮、底部轮播点
+        let bannerHeight: CGFloat = sizeClass == .regular ? 540 : 440
+        return ZStack(alignment: .bottom) {
             TabView(selection: $bannerIndex) {
                 ForEach(Array(bannerItems.enumerated()), id: \.element.id) { index, item in
                     NavigationLink(destination: DetailView(item: item, source: sourceForItem(item, fallback: source))) {
-                        // 横幅优化：竖版海报不再拉伸铺满宽幅（模糊变形），
-                        // 背景同图高清模糊压暗 + 右侧原比例清晰海报 + 左侧标题
                         ZStack {
-                            PosterImage(urlString: item.pic, maxPixel: 1200)
+                            PosterImage(urlString: item.pic, maxPixel: 1400)
                                 .frame(maxWidth: .infinity)
-                                .frame(height: sizeClass == .regular ? 380 : 240)
-                                .blur(radius: 26)
+                                .frame(height: bannerHeight)
                                 .clipped()
-                            LinearGradient(colors: [.black.opacity(0.82), .black.opacity(0.35), .black.opacity(0.55)],
-                                           startPoint: .leading, endPoint: .trailing)
-                            HStack(alignment: .center, spacing: 18) {
-                                VStack(alignment: .leading, spacing: 10) {
-                                    Spacer()
-                                    Text(item.name).font(.title.bold()).foregroundColor(.white)
-                                        .lineLimit(2)
-                                    HStack(spacing: 8) {
-                                        if !item.score.isEmpty && item.score != "0" && item.score != "0.0" {
-                                            Text(item.score).foregroundColor(Theme.score).fontWeight(.bold)
-                                        }
-                                        Text([item.year, item.typeName, item.area, item.remarks]
-                                            .filter { !$0.isEmpty }.joined(separator: " · "))
-                                            .foregroundColor(.white.opacity(0.85)).lineLimit(1)
-                                    }.font(.subheadline)
-                                    HStack(spacing: 8) {
-                                        Image(systemName: "play.circle.fill")
-                                            .font(.system(size: 34)).foregroundColor(.white)
-                                        Text("立即播放").font(.headline).foregroundColor(.white)
+                            LinearGradient(colors: [.clear, .black.opacity(0.25), .black.opacity(0.88)],
+                                           startPoint: .center, endPoint: .bottom)
+                            VStack(spacing: 12) {
+                                Spacer()
+                                Text(item.name)
+                                    .font(.system(size: sizeClass == .regular ? 40 : 30, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .multilineTextAlignment(.center)
+                                    .lineLimit(2)
+                                    .shadow(color: .black.opacity(0.6), radius: 6, y: 2)
+                                HStack(spacing: 8) {
+                                    if !item.score.isEmpty && item.score != "0" && item.score != "0.0" {
+                                        Text(item.score).foregroundColor(Theme.score).fontWeight(.bold)
                                     }
-                                    Spacer()
+                                    Text([item.year, item.typeName, item.area, item.remarks]
+                                        .filter { !$0.isEmpty }.joined(separator: " · "))
+                                        .foregroundColor(.white.opacity(0.9)).lineLimit(1)
                                 }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                PosterImage(urlString: item.pic, maxPixel: 1200)
-                                    .frame(width: sizeClass == .regular ? 212 : 132,
-                                           height: sizeClass == .regular ? 318 : 198)
-                                    .clipped().cornerRadius(16)
-                                    .overlay(RoundedRectangle(cornerRadius: 16)
-                                        .stroke(Color.white.opacity(0.35), lineWidth: 1))
-                                    .shadow(color: .black.opacity(0.45), radius: 14, y: 6)
+                                .font(.subheadline)
+                                HStack(spacing: 8) {
+                                    Image(systemName: "play.fill").font(.headline)
+                                    Text("立即观看").font(.headline)
+                                }
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 34).padding(.vertical, 13)
+                                .background(Color(red: 0.10, green: 0.42, blue: 0.95))
+                                .clipShape(Capsule())
+                                .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
                             }
-                            .padding(.horizontal, 22).padding(.vertical, 16)
+                            .frame(maxWidth: .infinity)
+                            .padding(.horizontal, 28)
+                            .padding(.bottom, 42)
                         }
-                        .frame(height: sizeClass == .regular ? 380 : 240)
+                        .frame(height: bannerHeight)
                         .clipped()
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .tag(index)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
-            .frame(height: sizeClass == .regular ? 380 : 240)
-            HStack(spacing: 6) {
+            .frame(height: bannerHeight)
+            HStack(spacing: 7) {
                 ForEach(bannerItems.indices, id: \.self) { i in
-                    Capsule()
-                        .fill(i == bannerIndex ? Theme.accent : Color.white.opacity(0.4))
-                        .frame(width: i == bannerIndex ? 16 : 6, height: 4)
+                    Circle()
+                        .fill(i == bannerIndex ? Color.white : Color.white.opacity(0.4))
+                        .frame(width: i == bannerIndex ? 9 : 7,
+                               height: i == bannerIndex ? 9 : 7)
                 }
             }
-            .padding(.bottom, 10)
+            .padding(.bottom, 16)
         }
-        .frame(height: sizeClass == .regular ? 380 : 240)
+        .frame(height: bannerHeight)
         .clipped()
-        .cornerRadius(16)
+        .cornerRadius(20)
         .onReceive(Timer.publish(every: 5, on: .main, in: .common).autoconnect()) { _ in
             guard bannerItems.count > 1 else { return }
             withAnimation { bannerIndex = (bannerIndex + 1) % bannerItems.count }
