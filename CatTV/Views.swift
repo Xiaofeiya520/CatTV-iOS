@@ -831,18 +831,14 @@ struct HomeView: View {
 
     var body: some View {
         NavigationView {
-            Group {
-                if store.cmsSources.isEmpty {
-                    EmptySourceView(text: "还没有点播源")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    // 源按钮悬浮右上角，不再占一整条顶部空白栏，海报直接顶上去
-                    ZStack(alignment: .topTrailing) {
-                        content
-                        topBar
-                    }
-                }
+            // 源胶囊始终悬浮右上角；内容层必须撑满全屏，
+            // 否则没选取源时 Spacer 在 ZStack 里会缩成中间一小块与胶囊重叠
+            ZStack(alignment: .topTrailing) {
+                content
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                topBar
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(GlassBackground())
             .navigationBarHidden(true)
         }
@@ -885,9 +881,11 @@ struct HomeView: View {
                     if loading { ProgressView().scaleEffect(0.8).tint(Theme.accent) }
                     Image(systemName: store.sourceLocked ? "lock.fill" : "server.rack")
                         .foregroundColor(store.sourceLocked ? Theme.accent : Theme.secondary)
-                    Text(store.selectedCMSSources.count > 1
-                         ? "\(store.selectedCMSSources.count)源"
-                         : (source?.name ?? "选源"))
+                    Text(store.selectedCMSSources.isEmpty
+                         ? "选源"
+                         : (store.selectedCMSSources.count > 1
+                            ? "\(store.selectedCMSSources.count)源"
+                            : store.selectedCMSSources[0].name))
                         .font(.caption).fontWeight(.semibold)
                         .foregroundColor(Theme.text).lineLimit(1)
                         .frame(maxWidth: 110, alignment: .leading)
@@ -907,25 +905,41 @@ struct HomeView: View {
 
     @ViewBuilder
     private var content: some View {
-        if store.selectedCMSSources.isEmpty {
-            Spacer()
-            VStack(spacing: 12) {
-                Text("还没有选取源").foregroundColor(Theme.secondary)
+        if store.cmsSources.isEmpty {
+            EmptySourceView(text: "还没有点播源")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if store.selectedCMSSources.isEmpty {
+            // 大空状态：全屏居中，顶部留出源胶囊位置，不重叠
+            VStack(spacing: 16) {
+                AppIconLogo(size: 84)
+                Text("还没有选取源")
+                    .font(.title3).fontWeight(.semibold)
+                    .foregroundColor(Theme.text)
+                Text("已导入 \(store.cmsSources.count) 个源，选取后自动加载")
+                    .font(.subheadline).foregroundColor(Theme.secondary)
+                    .multilineTextAlignment(.center)
                 Button("选取源") { showSourcePicker = true }
-                    .font(.subheadline.bold()).foregroundColor(.black)
-                    .padding(.horizontal, 20).padding(.vertical, 10)
+                    .font(.subheadline).fontWeight(.bold).foregroundColor(.black)
+                    .padding(.horizontal, 28).padding(.vertical, 12)
                     .background(Theme.accent).clipShape(Capsule())
             }
-            Spacer()
+            .padding(.horizontal, 32)
+            .padding(.top, 56)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if loading && recommend.isEmpty && listItems.isEmpty {
-            Spacer(); ProgressView("加载中…").foregroundColor(Theme.secondary); Spacer()
+            VStack(spacing: 12) {
+                ProgressView().tint(Theme.accent)
+                Text("加载中…").foregroundColor(Theme.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let errorText = errorText, recommend.isEmpty, listItems.isEmpty {
-            Spacer()
-            VStack(spacing: 10) {
+            VStack(spacing: 12) {
                 Text(errorText).foregroundColor(Theme.secondary)
+                    .multilineTextAlignment(.center)
                 Button("重试") { Task { await reloadHome() } }.foregroundColor(Theme.accent)
             }
-            Spacer()
+            .padding(.horizontal, 32)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if isListMode {
             listContent
         } else {

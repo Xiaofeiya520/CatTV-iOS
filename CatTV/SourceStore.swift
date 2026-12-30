@@ -62,6 +62,12 @@ final class SourceStore: ObservableObject {
         if let id = selectedCMSID, removedIDs.contains(id) {
             selectedCMSID = sources.first(where: { $0.type == .cms })?.id
         }
+        // 清理内置源把选取清空时，自动选取剩下的第一个点播源，
+        // 不然首页会停在「还没有选取源」
+        if selectedCMSIDs.isEmpty, let first = cmsSources.first {
+            selectedCMSIDs = [first.id]
+            selectedCMSID = first.id
+        }
     }
 
     var cmsSources: [MediaSource] { sources.filter { $0.type == .cms && $0.enabled && !$0.stale } }
@@ -132,12 +138,26 @@ final class SourceStore: ObservableObject {
     }
     func selectLive(_ source: MediaSource) { selectedLiveID = source.id }
 
+    /// 导入/添加后若还没有选取任何源，自动选取第一个点播源，
+    /// 首页监听选取变化会自动加载；已有选取时不打扰用户选择
+    private func autoSelectIfNone(preferring preferred: MediaSource? = nil) {
+        guard selectedCMSSources.isEmpty, !sourceLocked else { return }
+        let candidate = preferred.flatMap { pref in
+            cmsSources.first(where: { $0.url == pref.url && $0.type == .cms })
+        } ?? cmsSources.first
+        guard let candidate = candidate else { return }
+        selectedCMSIDs = [candidate.id]
+        selectedCMSID = candidate.id
+    }
+
     func add(name: String, url: String, type: SourceType) {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedURL.isEmpty else { return }
-        sources.append(MediaSource(name: trimmedName.isEmpty ? "未命名源" : trimmedName,
-                                   url: trimmedURL, type: type))
+        let source = MediaSource(name: trimmedName.isEmpty ? "未命名源" : trimmedName,
+                                 url: trimmedURL, type: type)
+        sources.append(source)
+        if type == .cms { autoSelectIfNone(preferring: source) }
     }
 
     @discardableResult
@@ -146,6 +166,7 @@ final class SourceStore: ObservableObject {
         for src in newSources where !sources.contains(where: { $0.url == src.url && $0.type == src.type }) {
             sources.append(src); added += 1
         }
+        autoSelectIfNone(preferring: newSources.first(where: { $0.type == .cms }))
         return added
     }
 
@@ -179,7 +200,8 @@ final class SourceStore: ObservableObject {
     /// 配置里已消失的站点标记失效（stale），重新出现的恢复。
     @discardableResult
     func applySubscription(name: String, url: String, autoUpdate: Bool,
-                           result: TVBoxImportResult) -> (added: Int, total: Int, stale: Int) {
+                           result: TVBoxImportResult,
+                           autoSelect: Bool = true) -> (added: Int, total: Int, stale: Int) {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         var sub: SourceSubscription
         if !url.isEmpty, let existing = subscriptions.first(where: { $0.url == url }) {
@@ -222,6 +244,10 @@ final class SourceStore: ObservableObject {
             }
         }
         sources = updated
+        // 手动导入后自动选取并加载；订阅自动刷新不抢用户「取消全部」
+        if autoSelect {
+            autoSelectIfNone(preferring: result.cmsSites.first)
+        }
         return (added, incoming.count, staleCount)
     }
 
@@ -239,7 +265,8 @@ final class SourceStore: ObservableObject {
         do {
             let result = try await TVBoxService.load(input: sub.url)
             let outcome = applySubscription(name: sub.name, url: sub.url,
-                                            autoUpdate: sub.autoUpdate, result: result)
+                                            autoUpdate: sub.autoUpdate, result: result,
+                                            autoSelect: false)
             return "已更新「\(sub.name)」：共 \(outcome.total) 个源，新增 \(outcome.added)，失效 \(outcome.stale)"
         } catch {
             if let i = subscriptions.firstIndex(where: { $0.id == sub.id }) {
