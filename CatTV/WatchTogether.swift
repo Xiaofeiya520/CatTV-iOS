@@ -427,7 +427,8 @@ final class WatchTogetherManager: ObservableObject {
     /// 观众申请暂停/播放/快进（参考 ZViewer 房主控制+观众申请的想法，独立实现）
     func sendRequest(_ action: String) {
         guard inRoom, !isHost else { return }
-        publish(makePayload(kind: "request", text: action))
+        let payload = makePayload(kind: "request", text: action)
+        if connected { publish(payload) } else { pendingChats.append(payload) }
         appendSystem("已向房主申请\(Self.requestLabel(action))")
     }
 
@@ -436,15 +437,28 @@ final class WatchTogetherManager: ObservableObject {
             pendingRequest = nil
             return
         }
+        var intendedPlaying = controller.isPlaying
+        var intendedPosition = controller.current
         switch action {
-        case "pause": controller.pause()
-        case "play": controller.play()
-        case "forward": controller.seek(by: 10)
+        case "pause": controller.pause(); intendedPlaying = false
+        case "play": controller.play(); intendedPlaying = true
+        case "forward":
+            controller.seek(by: 10)
+            intendedPosition = controller.duration > 0
+                ? min(controller.duration, controller.current + 10)
+                : controller.current + 10
         default: break
         }
         appendSystem("已同意\(pendingRequestFrom)的申请：\(Self.requestLabel(action))")
         pendingRequest = nil
-        broadcastState(force: true)
+        // JS 状态回传有延迟：先按目标状态广播，稍后再补发两次真实状态，确保观众同步
+        broadcastState(force: true, overridePlaying: intendedPlaying,
+                       overridePosition: intendedPosition)
+        for delay in [0.6, 1.5] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                self?.broadcastState(force: true)
+            }
+        }
     }
 
     func dismissRequest() { pendingRequest = nil }
@@ -516,7 +530,7 @@ final class WatchTogetherManager: ObservableObject {
         }
     }
 
-    private func broadcastState(force: Bool) {
+    private func broadcastState(force: Bool, overridePlaying: Bool? = nil, overridePosition: Double? = nil) {
         guard isHost, connected, let controller = controller else { return }
         lastBroadcastAt = Date()
         var payload = makePayload(kind: "state")
@@ -526,12 +540,13 @@ final class WatchTogetherManager: ObservableObject {
         payload.remarks = remarks; payload.score = score; payload.area = area; payload.actor = actor
         hostPic = pic; hostYear = year; hostTypeName = typeName; hostRemarks = remarks
         hostScore = score; hostArea = area; hostActor = actor
-        payload.position = controller.current
+        payload.position = overridePosition ?? controller.current
         payload.duration = controller.duration
-        payload.playing = controller.isPlaying
+        payload.playing = overridePlaying ?? controller.isPlaying
         hostTitle = title; hostEpisode = episode
-        hostPosition = controller.current; hostDuration = controller.duration
-        hostPlaying = controller.isPlaying
+        hostPosition = payload.position ?? controller.current
+        hostDuration = controller.duration
+        hostPlaying = payload.playing ?? controller.isPlaying
         payload.rate = Double(controller.rate)
         publish(payload)
     }
@@ -701,7 +716,7 @@ final class WatchTogetherManager: ObservableObject {
                 controller.seek(to: target)
             }
         }
-        if let playing = payload.playing, playing != controller.isPlaying {
+        if let playing = payload.playing {
             if playing { controller.play() } else { controller.pause() }
         }
     }
@@ -1060,6 +1075,36 @@ struct WatchTogetherEntryView: View {
                             .padding(.horizontal, 9).padding(.vertical, 5)
                             .liquidGlass(cornerRadius: 12)
                         }
+                    }
+                }
+            }
+            if manager.isHost, let request = manager.pendingRequest {
+                HStack(spacing: 8) {
+                    Text("\(manager.pendingRequestFrom) 申请\(WatchTogetherManager.requestLabel(request))")
+                        .font(.caption).foregroundColor(Theme.text)
+                    Spacer()
+                    Button { manager.approveRequest() } label: {
+                        Text("同意").font(.caption).fontWeight(.bold).foregroundColor(Theme.text)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(Theme.accent.opacity(0.45)).liquidGlass(cornerRadius: 9)
+                    }
+                    .buttonStyle(.plain)
+                    Button { manager.dismissRequest() } label: {
+                        Text("忽略").font(.caption).foregroundColor(Theme.secondary)
+                            .padding(.horizontal, 12).padding(.vertical, 6).liquidGlass(cornerRadius: 9)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            if !manager.isHost {
+                HStack(spacing: 8) {
+                    Text("向房主申请").font(.caption2).foregroundColor(Theme.secondary)
+                    ForEach([("pause", "暂停"), ("play", "播放"), ("forward", "快进10秒")], id: \.0) { action, label in
+                        Button { manager.sendRequest(action) } label: {
+                            Text(label).font(.caption).foregroundColor(Theme.text)
+                                .padding(.horizontal, 12).padding(.vertical, 6).liquidGlass(cornerRadius: 9)
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
             }
