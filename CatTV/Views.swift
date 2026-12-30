@@ -340,6 +340,7 @@ struct ContentView: View {
                     .font(.caption).foregroundColor(.white.opacity(0.6))
             }
             .padding(24)
+            .liquidGlass(cornerRadius: 28)
             .scaleEffect(previewClosing ? 0.55 : 1 - min(abs(previewDragY) / 900, 0.25))
             .opacity(previewClosing ? 0 : 1 - min(abs(previewDragY) / 520, 0.6))
             .offset(y: previewDragY)
@@ -1099,6 +1100,9 @@ struct HomeView: View {
         .frame(height: bannerHeight)
         .clipped()
         .cornerRadius(20)
+        .overlay(RoundedRectangle(cornerRadius: 20)
+            .stroke(LinearGradient(colors: [Color.white.opacity(0.55), Color.white.opacity(0.10)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 1))
         .onReceive(Timer.publish(every: 5, on: .main, in: .common).autoconnect()) { _ in
             guard bannerItems.count > 1 else { return }
             withAnimation { bannerIndex = (bannerIndex + 1) % bannerItems.count }
