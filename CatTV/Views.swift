@@ -876,10 +876,7 @@ struct HomeView: View {
             HStack {
                 Text("热播榜").font(.headline).foregroundColor(Theme.text)
                 Spacer()
-                Button("刷新") {
-                    if let onRefresh = onRefresh { onRefresh() }
-                    else { Task { await reloadHome(force: true) } }
-                }
+                Button("刷新") { Task { await refreshHotDrama() } }
                     .font(.subheadline).foregroundColor(Theme.accent)
             }
             ForEach(Array(rankItems.enumerated()), id: \.element.id) { index, item in
