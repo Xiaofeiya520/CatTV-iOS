@@ -286,6 +286,10 @@ struct ContentView: View {
     @State private var previewPlayItem: VodItem?
     // 启动自动检查新版本：有新版才弹窗，没有/失败都不提示
     @State private var availableUpdate: AppUpdateInfo?
+    // 一起看影视同步：设置里进房后自动打开房主影片
+    @ObservedObject private var watchManager = WatchTogetherManager.shared
+    @State private var watchPlayItem: VodItem?
+    @State private var watchEpisodeName = ""
     @State private var didAutoCheckUpdate = false
 
     var body: some View {
@@ -370,6 +374,20 @@ struct ContentView: View {
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             withAnimation { showSplash = false }
         }
+        .fullScreenCover(item: $watchPlayItem) { playItem in
+            NavigationView {
+                ResolvedPlayView(item: playItem, fallbackSource: store.currentCMS,
+                                 initialEpisodeName: watchEpisodeName)
+            }
+            .navigationViewStyle(.stack)
+            .environmentObject(appearance)
+        }
+        .onChange(of: watchManager.autoOpenTitle) { film in
+            guard let film = film, !film.isEmpty else { return }
+            let episode = watchManager.autoOpenEpisode
+            watchManager.consumeAutoOpen()
+            openWatchFilm(title: film, episode: episode)
+        }
         .alert(item: $availableUpdate) { update in
             Alert(
                 title: Text("发现新版本"),
@@ -386,6 +404,24 @@ struct ContentView: View {
         .task { store.autoRefreshSubscriptions() }
         .onChange(of: scenePhase) { phase in
             if phase == .active { store.autoRefreshSubscriptions() }
+        }
+    }
+
+    /// 一起看影视同步：自动打开房主影片（按片名在源里找），进度由房间状态继续对齐
+    private func openWatchFilm(title: String, episode: String) {
+        let item = VodItem(id: "watch|" + title, name: title, pic: "", remarks: "",
+                           year: "", area: "", actor: "", director: "", content: "",
+                           typeName: "", playFrom: "", playURL: "")
+        if let current = watchPlayItem, current.name != title {
+            // 房主换片：先关旧播放页再开新片
+            watchPlayItem = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
+                watchEpisodeName = episode
+                watchPlayItem = item
+            }
+        } else if watchPlayItem == nil {
+            watchEpisodeName = episode
+            watchPlayItem = item
         }
     }
 
@@ -3038,6 +3074,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case live = "直播源"
     case danmaku = "弹幕源"
     case cloud = "网盘源"
+    case watch = "一起看"
     case playback = "播放"
     case appearance = "外观"
     case about = "关于"
@@ -3048,6 +3085,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .live: return "tv.fill"
         case .danmaku: return "text.bubble.fill"
         case .cloud: return "icloud.fill"
+        case .watch: return "person.2.fill"
         case .playback: return "play.circle.fill"
         case .appearance: return "paintbrush.fill"
         case .about: return "info.circle.fill"
@@ -3236,6 +3274,10 @@ struct SettingsView: View {
                                sources: filtered(store.allDanmakuSources), addType: .danmaku)
                 case .cloud:
                     cloudSection
+                case .watch:
+                    card(title: "一起看", note: nil) {
+                        SettingsWatchTogetherView()
+                    }
                 case .playback:
                     playbackSection
                 case .appearance:

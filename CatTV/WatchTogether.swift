@@ -1,12 +1,13 @@
 import SwiftUI
 import UIKit
 
-// MARK: - 一起看（v4.6）
+// MARK: - 一起看（v4.7）
 //
 // 无自建服务器：走公共 MQTT broker（EMQX 优先、HiveMQ 兜底）的 WebSocket 通道，
 // 房间码即 topic 后缀。房主权威：房主广播播放状态（集数/进度/播放暂停/倍速），
 // 观众自动跟随；双方可聊天。公共通道无鉴权，知道房间码的人都能进，
-// 所以房间码不要公开发。观众需先打开同一部影片再加入。
+// 所以房间码不要公开发。v4.7：设置里输房间码自动进房，收到房主状态后
+// 自动打开房主影片（影视同步）并对齐集数/进度/播放暂停/倍速（进度同步）。
 
 struct WatchChatMessage: Identifiable {
     var id: String
@@ -229,6 +230,8 @@ final class MQTTWSClient: NSObject, URLSessionWebSocketDelegate {
 // MARK: - 一起看管理器
 
 final class WatchTogetherManager: ObservableObject {
+    /// 全局共享：设置里加入房间后，进播放页还是同一个房间
+    static let shared = WatchTogetherManager()
     @Published var roomCode = ""
     @Published var isHost = false
     @Published var connected = false
@@ -240,6 +243,10 @@ final class WatchTogetherManager: ObservableObject {
     @Published var pendingRequestFrom = ""
     @Published var floatingChats: [WatchChatMessage] = []
     @Published var notice = ""
+    @Published var hostTitle = ""      // 房主正在看的影片（影视同步）
+    @Published var hostEpisode = ""
+    @Published var autoOpenTitle: String? // 待自动打开的房主影片，ContentView 消费
+    var autoOpenEpisode = ""
     @Published var nickname: String {
         didSet { UserDefaults.standard.set(nickname, forKey: "cattv.watch.nickname") }
     }
@@ -259,6 +266,8 @@ final class WatchTogetherManager: ObservableObject {
     private var lastPlaying: Bool?
     private var lastPosition: Double = 0
     private var lastEpisode = ""
+    private var autoOpenArmed = false  // 只在进房/房主换片时自动打开，手动关掉不反复弹
+    private var lastHostTitle = ""
 
     var inRoom: Bool { !roomCode.isEmpty }
 
@@ -311,6 +320,10 @@ final class WatchTogetherManager: ObservableObject {
         presence = [senderID: (nickname, Date())]
         memberCount = 1
         notice = ""
+        hostTitle = ""; hostEpisode = ""
+        autoOpenTitle = nil; autoOpenEpisode = ""
+        lastHostTitle = ""
+        autoOpenArmed = !asHost // 观众进房后自动打开房主影片并同步进度
         statusText = "连接中…"
         lastPlaying = nil
         lastEpisode = episode
@@ -335,6 +348,9 @@ final class WatchTogetherManager: ObservableObject {
         memberNames = []
         pendingRequest = nil
         floatingChats = []
+        hostTitle = ""; hostEpisode = ""
+        autoOpenTitle = nil; autoOpenEpisode = ""
+        autoOpenArmed = false; lastHostTitle = ""
         presence = [:]
     }
 
@@ -388,7 +404,16 @@ final class WatchTogetherManager: ObservableObject {
         memberCount = max(1, presence.count)
         memberNames = presence.values.map { $0.name }.sorted()
         floatingChats = floatingChats.filter { now.timeIntervalSince($0.date) < 6 }
-        guard connected, let controller = controller else { return }
+        guard connected else { return }
+        if !isHost {
+            // 设置里进房还没打开影片时也要报在线
+            if now.timeIntervalSince(lastPresenceAt) >= 10 {
+                lastPresenceAt = now
+                send(kind: "presence")
+            }
+            return
+        }
+        guard let controller = controller else { return }
         if isHost {
             let playingChanged = lastPlaying != nil && lastPlaying != controller.isPlaying
             let seeked = controller.isPlaying
@@ -402,9 +427,6 @@ final class WatchTogetherManager: ObservableObject {
             lastPlaying = controller.isPlaying
             lastPosition = controller.current
             lastEpisode = episode
-        } else if now.timeIntervalSince(lastPresenceAt) >= 10 {
-            lastPresenceAt = now
-            send(kind: "presence")
         }
     }
 
@@ -468,12 +490,34 @@ final class WatchTogetherManager: ObservableObject {
         }
     }
 
+    /// ContentView 已自动打开房主影片后调用，避免反复弹
+    func consumeAutoOpen() {
+        autoOpenArmed = false
+        autoOpenTitle = nil
+    }
+
     private func applyState(_ payload: WatchPayload) {
-        guard let controller = controller else { return }
-        if let hostTitle = payload.title, !hostTitle.isEmpty, hostTitle != title {
-            notice = "房主在看《\(hostTitle)》，你打开的是《\(title)》，先打开同一部片"
+        // 影视同步：记录房主影片，房主换片时重新允许自动打开
+        if let film = payload.title, !film.isEmpty {
+            if film != lastHostTitle {
+                lastHostTitle = film
+                if !isHost { autoOpenArmed = true }
+            }
+            hostTitle = film
+            hostEpisode = payload.episode ?? ""
+        }
+        // 还没打开影片（设置里进房）或打开的不是房主那部：自动打开房主影片
+        if controller == nil || (!hostTitle.isEmpty && hostTitle != title) {
+            if autoOpenArmed, !hostTitle.isEmpty {
+                notice = "正在自动打开房主影片《\(hostTitle)》并同步进度…"
+                autoOpenEpisode = hostEpisode
+                if autoOpenTitle != hostTitle { autoOpenTitle = hostTitle }
+            } else if !hostTitle.isEmpty {
+                notice = "房主在看《\(hostTitle)》"
+            }
             return
         }
+        guard let controller = controller else { return }
         notice = ""
         if let hostEpisode = payload.episode, !hostEpisode.isEmpty, hostEpisode != episode {
             onSyncEpisode?(hostEpisode)
@@ -593,7 +637,7 @@ struct WatchTogetherSection: View {
                 }
                 .buttonStyle(.plain)
             }
-            Text("房主控制播放、暂停和进度，观众自动跟随；观众先打开同一部片再输房间码加入。房间码不要公开发。")
+            Text("房主控制播放、暂停和进度，观众自动跟随；设置里输房间码自动进房，会自动打开房主影片并同步进度。房间码不要公开发。")
                 .font(.caption2).foregroundColor(Theme.secondary)
         }
     }
@@ -720,6 +764,137 @@ struct WatchTogetherSection: View {
     }
 }
 
+
+
+/// 设置里的一起看入口（v4.7）：输满 6 位房间码自动进房，
+/// 收到房主状态后自动打开房主影片并同步集数/进度（影视同步+进度同步）。
+struct SettingsWatchTogetherView: View {
+    @ObservedObject var manager: WatchTogetherManager = .shared
+    @State private var joinCode = ""
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Text("一起看").font(.headline).foregroundColor(Theme.text)
+                if manager.inRoom {
+                    Text(manager.isHost ? "房主" : "观众")
+                        .font(.caption2).fontWeight(.bold).foregroundColor(Theme.accent)
+                        .padding(.horizontal, 8).padding(.vertical, 3).liquidGlass(cornerRadius: 8)
+                    Text("\(manager.memberCount) 人")
+                        .font(.caption).foregroundColor(Theme.secondary)
+                }
+                Spacer()
+                if !manager.statusText.isEmpty {
+                    Text(manager.statusText).font(.caption2).foregroundColor(Theme.secondary)
+                }
+            }
+            if manager.inRoom {
+                roomView
+            } else {
+                lobbyView
+            }
+            Text("输入房间号自动进入房间；影视同步：自动打开房主正在看的影片；进度同步：自动对齐房主的集数、播放进度、暂停/播放和倍速。房间码不要公开发。")
+                .font(.caption2).foregroundColor(Theme.secondary)
+        }
+    }
+
+    private var lobbyView: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text("昵称").font(.caption).foregroundColor(Theme.secondary)
+                TextField("昵称", text: $manager.nickname)
+                    .font(.subheadline).foregroundColor(Theme.text)
+                    .padding(.horizontal, 10).padding(.vertical, 7).liquidGlass(cornerRadius: 9)
+            }
+            HStack(spacing: 8) {
+                TextField("输入房间号（6 位）", text: $joinCode)
+                    .font(.subheadline).foregroundColor(Theme.text)
+                    .autocapitalization(.allCharacters).disableAutocorrection(true)
+                    .padding(.horizontal, 10).padding(.vertical, 9).liquidGlass(cornerRadius: 9)
+                    .onChange(of: joinCode) { value in
+                        // 输满 6 位自动进入房间，不用再点按钮
+                        let code = value.uppercased().filter { $0.isLetter || $0.isNumber }
+                        if code.count == 6, manager.joinRoom(code: code) {
+                            joinCode = ""
+                        }
+                    }
+                Button {
+                    if manager.joinRoom(code: joinCode) { joinCode = "" }
+                } label: {
+                    Text("加入").font(.subheadline).fontWeight(.bold)
+                        .foregroundColor(Theme.text)
+                        .padding(.horizontal, 16).padding(.vertical, 9)
+                        .background(Theme.accent.opacity(0.45)).liquidGlass(cornerRadius: 10)
+                }
+                .buttonStyle(.plain)
+                Button { manager.createRoom() } label: {
+                    Text("创建房间").font(.subheadline).fontWeight(.bold)
+                        .foregroundColor(Theme.text)
+                        .padding(.horizontal, 16).padding(.vertical, 9).liquidGlass(cornerRadius: 10)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private var roomView: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text(manager.roomCode)
+                    .font(.system(size: 22, weight: .bold, design: .monospaced))
+                    .foregroundColor(Theme.text)
+                Button {
+                    UIPasteboard.general.string = manager.roomCode
+                    copied = true
+                } label: {
+                    Text(copied ? "已复制" : "复制房间码").font(.caption)
+                        .foregroundColor(Theme.text)
+                        .padding(.horizontal, 10).padding(.vertical, 6).liquidGlass(cornerRadius: 9)
+                }
+                .buttonStyle(.plain)
+                Spacer()
+                Button {
+                    manager.leave()
+                    copied = false
+                } label: {
+                    Text("离开").font(.caption).foregroundColor(.red)
+                        .padding(.horizontal, 10).padding(.vertical, 6).liquidGlass(cornerRadius: 9)
+                }
+                .buttonStyle(.plain)
+            }
+            if !manager.isHost {
+                if manager.hostTitle.isEmpty {
+                    Text("已进入房间，等待房主打开影片，影视和进度会自动同步…")
+                        .font(.caption).foregroundColor(Theme.secondary)
+                } else {
+                    Text("房主在看《\(manager.hostTitle)》\(manager.hostEpisode.isEmpty ? "" : " · \(manager.hostEpisode)")，正在同步影视和进度…")
+                        .font(.caption).foregroundColor(Theme.accent)
+                }
+            } else {
+                Text("把房间码发给朋友，他们在设置里输入就会自动进房，同步你正在看的影片和进度。")
+                    .font(.caption).foregroundColor(Theme.secondary)
+            }
+            if !manager.notice.isEmpty {
+                Text(manager.notice).font(.caption).foregroundColor(.orange)
+            }
+            if !manager.memberNames.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(Array(manager.memberNames.enumerated()), id: \.offset) { _, name in
+                            HStack(spacing: 4) {
+                                Circle().fill(Color.green).frame(width: 7, height: 7)
+                                Text(name).font(.caption2).foregroundColor(Theme.text)
+                            }
+                            .padding(.horizontal, 9).padding(.vertical, 5)
+                            .liquidGlass(cornerRadius: 12)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 /// 聊天飘屏：面板关着时新聊天以液态玻璃气泡飘在播放器左上（参考 ZViewer 同屏互动想法）
 struct WatchChatOverlay: View {

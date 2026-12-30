@@ -848,7 +848,7 @@ struct PlayPageView: View {
     @Environment(\.presentationMode) var presentationMode
 
     @StateObject private var controller = PlayerController()
-    @StateObject private var watchManager = WatchTogetherManager()
+    @ObservedObject private var watchManager = WatchTogetherManager.shared // 全局共享：设置里进的房间进播放页继续同步
     @State private var detail: VodItem?
     @State private var groupIndex = 0
     @State private var episodeIndex = 0

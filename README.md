@@ -6,7 +6,7 @@
 
 **独立实现的 SwiftUI 影视播放器 · 液态玻璃界面 · 自备源，自由看**
 
-![Version](https://img.shields.io/badge/version-4.6.0-blue?style=flat-square)
+![Version](https://img.shields.io/badge/version-4.7.0-blue?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-iPhone%20%7C%20iPad-lightgrey?style=flat-square)
 ![iOS](https://img.shields.io/badge/iOS-15%2B-black?style=flat-square&logo=apple)
 ![SwiftUI](https://img.shields.io/badge/SwiftUI-native-orange?style=flat-square&logo=swift)
@@ -25,7 +25,7 @@
 | 🏠 首页 | 5 个大海报全幅轮播、继续观看叠摞散开、热播剧集海报墙、分区独立刷新 |
 | 📡 源管理 | 苹果 CMS / TVBox 配置 / JSON 订阅 / 剪贴板粘贴导入，多源选取与设定全部源 |
 | 🔍 搜索与片库 | 聚合搜索、语音搜索；片库合并收藏与历史，叠加散开、票根样式 |
-| ▶️ 播放器 | 网页播放器、失败自动逐个试源并自动播放、选集液态玻璃、演职员头像、一起看（房间码同步+聊天） |
+| ▶️ 播放器 | 网页播放器、失败自动逐个试源并自动播放、选集液态玻璃、演职员头像、一起看（设置输房间号自动进房、影视同步自动打开房主影片、进度同步+聊天） |
 | 📺 直播 | M3U 频道分组搜索、多线路去重、点播才播、直播小窗 |
 | 🎨 外观 | 全局液态玻璃、月亮按钮切换浅深色、可换应用图标、启动自动检查新版本并弹窗提示、关于页检查版本更新 |
 
