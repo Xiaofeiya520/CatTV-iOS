@@ -782,12 +782,16 @@ struct HomeView: View {
     @State private var continuePlayRecord: WatchRecord?
     // 继续观看点击散开/拉开全部，收起回叠加（跟片库收藏一样）
     @State private var continueExpanded = false
-    @State private var refreshCounter = 0
+    @State private var sectionRefreshCounters: [String: Int] = [:]
+    @State private var refreshingSections: Set<String> = []
+    @State private var bannerState: [VodItem] = []
 
     private var source: MediaSource? { store.currentCMS }
     private var isListMode: Bool { searching || selectedCategory != nil }
     private var bannerItems: [VodItem] {
-        Array(recommend.filter { !$0.pic.isEmpty }.prefix(5))
+        // 横幅单独保存：点某个分区刷新只换该分区，不连带换横幅
+        if !bannerState.isEmpty { return bannerState }
+        return Array(recommend.filter { !$0.pic.isEmpty }.prefix(5))
     }
 
     var body: some View {
@@ -918,11 +922,13 @@ struct HomeView: View {
                 if !recommend.isEmpty {
                     posterRow(title: "热播剧集", items: recommend,
                               moreCategory: CMSCategory(id: "热播剧集", name: "热播剧集"),
-                              onRefresh: { Task { await refreshHotDrama() } })
+                              onRefresh: { Task { await refreshSection("热播剧集") } },
+                              isRefreshing: refreshingSections.contains("热播剧集"))
                 } else if loading {
                     sectionHeader(title: "热播剧集",
                                   moreCategory: CMSCategory(id: "热播剧集", name: "热播剧集"),
-                                  onRefresh: { Task { await refreshHotDrama() } })
+                                  onRefresh: { Task { await refreshSection("热播剧集") } },
+                              isRefreshing: refreshingSections.contains("热播剧集"))
                     HStack(spacing: 8) {
                         ProgressView().scaleEffect(0.8).tint(Theme.accent)
                         Text("热播剧集加载中…").font(.caption).foregroundColor(Theme.secondary)
@@ -930,7 +936,9 @@ struct HomeView: View {
                 }
                 ForEach(sections, id: \.title) { section in
                     posterRow(title: section.title, items: section.items,
-                              moreCategory: CMSCategory(id: section.title, name: section.title))
+                              moreCategory: CMSCategory(id: section.title, name: section.title),
+                              onRefresh: { Task { await refreshSection(section.title) } },
+                              isRefreshing: refreshingSections.contains(section.title))
                 }
             }
             .padding(.horizontal, 16)
@@ -1227,33 +1235,39 @@ struct HomeView: View {
     }
 
     private func sectionHeader(title: String, moreCategory: CMSCategory?,
-                               onRefresh: (() -> Void)? = nil) -> some View {
+                               onRefresh: (() -> Void)? = nil,
+                               isRefreshing: Bool = false) -> some View {
         HStack {
             Text(title).font(.title3.bold()).foregroundColor(Theme.text)
                 .lineLimit(1).fixedSize(horizontal: false, vertical: true)
             Spacer()
-            if moreCategory != nil {
-                Button {
-                    if let onRefresh = onRefresh { onRefresh() }
-                    else { Task { await reloadHome(force: true, page: nextRefreshPage()) } }
-                } label: {
-                    Text("刷新").font(.subheadline).foregroundColor(Theme.accent)
-                        .padding(.horizontal, 16).padding(.vertical, 8)
-                        .liquidGlass(cornerRadius: 18)
-                        .contentShape(Capsule())
+            if moreCategory != nil, let onRefresh = onRefresh {
+                Button { onRefresh() } label: {
+                    HStack(spacing: 6) {
+                        if isRefreshing {
+                            ProgressView().scaleEffect(0.75).tint(Theme.accent)
+                        }
+                        Text(isRefreshing ? "刷新中" : "刷新")
+                            .font(.subheadline).foregroundColor(Theme.accent)
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 8)
+                    .liquidGlass(cornerRadius: 18)
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .disabled(isRefreshing)
             }
         }
     }
 
     private func posterRow(title: String, items: [VodItem], moreCategory: CMSCategory?,
-                           onRefresh: (() -> Void)? = nil) -> some View {
+                           onRefresh: (() -> Void)? = nil,
+                           isRefreshing: Bool = false) -> some View {
         // 海报墙（图1圈起样式）：多源合并、海报比 v1.9 大一点、不显示源名
         // 手工分行代替 LazyVGrid：行高确定，滚动不跳动
         let columns = Theme.posterColumns
         return VStack(alignment: .leading, spacing: 12) {
-            sectionHeader(title: title, moreCategory: moreCategory, onRefresh: onRefresh)
+            sectionHeader(title: title, moreCategory: moreCategory, onRefresh: onRefresh, isRefreshing: isRefreshing)
             LazyVGrid(columns: Theme.posterGrid,
                       alignment: .leading, spacing: 18) {
                 ForEach(Array(items.prefix(columns * 3))) { item in
@@ -1329,6 +1343,9 @@ struct HomeView: View {
                   let cache = try? JSONDecoder().decode(HomeCache.self, from: data),
                   !cache.recommend.isEmpty else { continue }
             if recommend.isEmpty { recommend = cache.recommend }
+            if bannerState.isEmpty {
+                bannerState = Array(cache.recommend.filter { !$0.pic.isEmpty }.prefix(5))
+            }
             if sections.isEmpty, let cached = cache.sections, !cached.isEmpty {
                 sections = cached.map { (title: $0.title, items: $0.items) }
             }
@@ -1425,10 +1442,11 @@ struct HomeView: View {
         }
     }
 
-    private func nextRefreshPage() -> Int {
-        // 点刷新换一批：轮换拉取后面的页，全部区域都出新视频
-        refreshCounter += 1
-        return 2 + ((refreshCounter - 1) % 6)
+    private func nextRefreshPage(for section: String) -> Int {
+        // 每个分区自己的刷新计数：点哪个只轮换哪个分区的页
+        let next = (sectionRefreshCounters[section] ?? 0) + 1
+        sectionRefreshCounters[section] = next
+        return 2 + ((next - 1) % 6)
     }
 
     private func reloadHome(force: Bool = false, page: Int = 1) async {
@@ -1466,6 +1484,10 @@ struct HomeView: View {
                 recommend = Array(mergeVodItems([merged.items, recommend]).prefix(160))
             } else {
                 recommend = merged.items
+            }
+            if page == 1 || bannerState.isEmpty {
+                bannerState = Array(recommend.filter { !$0.pic.isEmpty }.prefix(5))
+                bannerIndex = 0
             }
             errorText = nil
         } else if recommend.isEmpty {
@@ -1523,9 +1545,32 @@ struct HomeView: View {
         if generation == homeGeneration { loading = false }
     }
 
-    /// 点刷新全部区域换一批新视频：热播剧集/横幅/各分类行都重新拉取后面的页
-    private func refreshHotDrama() async {
-        await reloadHome(force: true, page: nextRefreshPage())
+    /// 点哪个刷新只刷新对应区域：热播剧集只换热播剧集，
+    /// 电影/电视剧/动漫/综艺/短剧只换自己那一行，横幅和其他分区不动
+    private func refreshSection(_ title: String) async {
+        guard !refreshingSections.contains(title),
+              !store.selectedCMSSources.isEmpty else { return }
+        refreshingSections.insert(title)
+        defer { refreshingSections.remove(title) }
+        let selectedURLs = store.selectedCMSSources.map { $0.url }
+        let tab: String? = title == "热播剧集" ? nil : title
+        var result = await fetchMerged(page: nextRefreshPage(for: title), tab: tab)
+        if result.items.isEmpty {
+            // 后面的页拉不到就回第一页打乱，保证该分区刷新有新内容
+            result = await fetchMerged(page: 1, tab: tab)
+        }
+        // 刷新期间换了源就丢弃旧结果，避免串到新源页面
+        guard store.selectedCMSSources.map({ $0.url }) == selectedURLs,
+              !result.items.isEmpty else { return }
+        let fresh = result.items.shuffled()
+        if title == "热播剧集" {
+            recommend = fresh
+        } else if let index = sections.firstIndex(where: { $0.title == title }) {
+            sections[index] = (title: title, items: fresh)
+        } else {
+            return
+        }
+        saveHomeCache()
     }
 
     private func reloadList() async {
