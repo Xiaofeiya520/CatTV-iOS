@@ -1540,8 +1540,10 @@ function updateUI(){
     progress.style.setProperty('--fill',(ratio*100)+'%');
   }
 }
+var lastUI=0;
 v.addEventListener('timeupdate',function(){
-  updateUI();
+  var nowUI=Date.now();
+  if(nowUI-lastUI>250||v.paused){lastUI=nowUI;updateUI();}
   var now=Date.now();
   if(now-lastPost>500){lastPost=now;post('time');}
 });
@@ -1591,10 +1593,39 @@ rates.forEach(function(r){
   d.onclick=function(){window.__setRate(r);speedMenu.style.display='none';};
   speedMenu.appendChild(d);
 });
+var targetRate=1;
+function bufferedAhead(){
+  try{
+    for(var i=0;i<v.buffered.length;i++){
+      if(v.currentTime>=v.buffered.start(i)-0.5&&v.currentTime<=v.buffered.end(i))
+        return Math.max(0,v.buffered.end(i)-v.currentTime);
+    }
+  }catch(e){}
+  return 0;
+}
+function applyRate(){
+  var eff=targetRate;
+  if(targetRate>=2&&!v.paused){
+    var ahead=bufferedAhead();
+    // 3x 需要约 30 秒缓冲才流畅；缓冲不足先降到能流畅播的速度，缓冲够了自动升回
+    if(ahead<targetRate*10){
+      eff=Math.max(1,Math.min(targetRate,ahead/6));
+      eff=Math.round(eff*4)/4;
+      if(eff<1)eff=1;
+    }
+  }
+  try{v.preservesPitch=eff<=1.5;}catch(e){}
+  if(Math.abs(v.playbackRate-eff)>0.01)v.playbackRate=eff;
+}
+setInterval(applyRate,1000);
+v.addEventListener('waiting',applyRate);
+v.addEventListener('stalled',applyRate);
+v.addEventListener('playing',applyRate);
+v.addEventListener('canplaythrough',applyRate);
 speedBtn.onclick=function(){
   speedMenu.style.display=speedMenu.style.display==='block'?'none':'block';
   Array.prototype.forEach.call(speedMenu.children,function(d){
-    d.classList.toggle('on',parseFloat(d.dataset.rate)===v.playbackRate);
+    d.classList.toggle('on',parseFloat(d.dataset.rate)===targetRate);
   });
 };
 document.addEventListener('contextmenu',function(e){e.preventDefault();});
@@ -1608,7 +1639,7 @@ wrap.addEventListener('touchstart',function(e){
   pressTimer=setTimeout(function(){
     pressTimer=null;pressing=true;
     wasPausedBeforePress=v.paused;
-    rateBeforePress=v.playbackRate;
+    rateBeforePress=targetRate;
     if(v.paused)v.play();
     v.playbackRate=2;
     rateTip.style.display='block';
@@ -1623,7 +1654,7 @@ function endPress(){
   cancelPressTimer();
   if(!pressing)return;
   pressing=false;
-  v.playbackRate=rateBeforePress;
+  targetRate=rateBeforePress;applyRate();
   if(wasPausedBeforePress)v.pause();
   rateTip.style.display='none';
   suppressClickUntil=Date.now()+500;
@@ -1654,8 +1685,9 @@ window.__load=function(url,resume,rate,title,showBack,showLines,dm){
   danmakuOn=dm!==false;
   syncDanmakuBtn();
   spinner.style.display='block';
+  v.preload='auto';
   v.src=url;
-  v.playbackRate=rate||1;
+  targetRate=rate||1;applyRate();
   speedBtn.textContent=(rate&&rate!==1)?rate+'x':'倍速';
   var onMeta=function(){
     v.removeEventListener('loadedmetadata',onMeta);
@@ -1676,7 +1708,7 @@ window.__pause=function(){v.pause();};
 window.__stop=function(){try{v.pause();v.removeAttribute('src');v.load();}catch(e){}};
 window.__seek=function(t){if(isFinite(v.duration))v.currentTime=Math.max(0,Math.min(t,v.duration));else v.currentTime=Math.max(0,t);};
 window.__setRate=function(r){
-  v.playbackRate=r;
+  targetRate=r;applyRate();
   speedBtn.textContent=r===1?'倍速':r+'x';
   post('rate',{rate:r});
 };
