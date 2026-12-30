@@ -901,11 +901,11 @@ struct PlayPageView: View {
         Group {
             if sizeClass == .regular {
                 GeometryReader { geo in
-                    let detailWidth = min(400, max(320, geo.size.width * 0.36))
-                    HStack(alignment: .top, spacing: 14) {
+                    let detailWidth = min(340, max(280, geo.size.width * 0.30)) // 播放器再大一点：详情栏收窄
+                    HStack(alignment: .top, spacing: 10) {
                         VStack(spacing: 10) {
                             playerArea
-                                .frame(width: geo.size.width - detailWidth - 42)
+                                .frame(width: geo.size.width - detailWidth - 30)
                             if let toolMessage = toolMessage {
                                 Text(toolMessage).font(.caption).foregroundColor(.white)
                                     .padding(.horizontal, 12).padding(.vertical, 7)
@@ -914,12 +914,12 @@ struct PlayPageView: View {
                             }
                             Spacer(minLength: 0)
                         }
-                        .frame(width: geo.size.width - detailWidth - 42)
+                        .frame(width: geo.size.width - detailWidth - 30)
                         detailPanel
                             .frame(width: detailWidth)
                             .clipped()
                     }
-                    .padding(14)
+                    .padding(10)
                     .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
                 }
             } else {
@@ -934,7 +934,7 @@ struct PlayPageView: View {
                         }
                         detailPanel
                     }
-                    .padding(12)
+                    .padding(8)
                 }
             }
         }
