@@ -1,13 +1,15 @@
 import SwiftUI
 import UIKit
 
-// MARK: - 一起看（v4.7）
+// MARK: - 一起看（v4.8）
 //
 // 无自建服务器：走公共 MQTT broker（EMQX 优先、HiveMQ 兜底）的 WebSocket 通道，
 // 房间码即 topic 后缀。房主权威：房主广播播放状态（集数/进度/播放暂停/倍速），
 // 观众自动跟随；双方可聊天。公共通道无鉴权，知道房间码的人都能进，
-// 所以房间码不要公开发。v4.7：设置里输房间码自动进房，收到房主状态后
+// 所以房间码不要公开发。v4.7：底部一起看输房间码自动进房，收到房主状态后
 // 自动打开房主影片（影视同步）并对齐集数/进度/播放暂停/倍速（进度同步）。
+// v4.8：大家都输同一个房间号加入、房间里没有房主时，正在播放影片的人
+// 会自动接管为房主并广播，加入者随即自动打开房主影片并同步进度。
 
 struct WatchChatMessage: Identifiable {
     var id: String
@@ -29,6 +31,8 @@ private struct WatchPayload: Codable {
     var position: Double?
     var playing: Bool?
     var rate: Double?
+    var host: Bool?
+    var claimed: Bool?
     var ts: Double
 }
 
@@ -268,6 +272,12 @@ final class WatchTogetherManager: ObservableObject {
     private var lastEpisode = ""
     private var autoOpenArmed = false  // 只在进房/房主换片时自动打开，手动关掉不反复弹
     private var lastHostTitle = ""
+    private var claimedHost = false    // 无房主时自动接管的房主（区别于创建房间的房主）
+    private var joinedAt = Date.distantPast
+    private var hostSeenAt: Date?
+    private var lastSyncRequestAt = Date.distantPast
+    private var autoOpenAttemptAt: Date?
+    private var autoOpenAttempts = 0
 
     var inRoom: Bool { !roomCode.isEmpty }
 
@@ -324,6 +334,11 @@ final class WatchTogetherManager: ObservableObject {
         autoOpenTitle = nil; autoOpenEpisode = ""
         lastHostTitle = ""
         autoOpenArmed = !asHost // 观众进房后自动打开房主影片并同步进度
+        claimedHost = false
+        joinedAt = Date()
+        hostSeenAt = asHost ? Date() : nil
+        lastSyncRequestAt = Date.distantPast
+        autoOpenAttemptAt = nil; autoOpenAttempts = 0
         statusText = "连接中…"
         lastPlaying = nil
         lastEpisode = episode
@@ -351,6 +366,8 @@ final class WatchTogetherManager: ObservableObject {
         hostTitle = ""; hostEpisode = ""
         autoOpenTitle = nil; autoOpenEpisode = ""
         autoOpenArmed = false; lastHostTitle = ""
+        claimedHost = false; hostSeenAt = nil
+        autoOpenAttemptAt = nil; autoOpenAttempts = 0
         presence = [:]
     }
 
@@ -406,10 +423,37 @@ final class WatchTogetherManager: ObservableObject {
         floatingChats = floatingChats.filter { now.timeIntervalSince($0.date) < 6 }
         guard connected else { return }
         if !isHost {
-            // 设置里进房还没打开影片时也要报在线
+            // 还没同步到房主影片：周期性请求房主广播，避免错过进房那一刻的状态
+            if (hostTitle.isEmpty || title != hostTitle),
+               now.timeIntervalSince(lastSyncRequestAt) >= 3 {
+                lastSyncRequestAt = now
+                send(kind: "syncRequest")
+            }
             if now.timeIntervalSince(lastPresenceAt) >= 10 {
                 lastPresenceAt = now
                 send(kind: "presence")
+            }
+            // 大家都输同一个房间号加入、没有房主时：正在播放影片的人自动接管为房主
+            if controller != nil, !title.isEmpty,
+               now.timeIntervalSince(joinedAt) >= 6,
+               hostSeenAt == nil || now.timeIntervalSince(hostSeenAt ?? now) >= 20 {
+                isHost = true
+                claimedHost = true
+                hostSeenAt = now
+                hostTitle = title; hostEpisode = episode; lastHostTitle = title
+                autoOpenArmed = false
+                appendSystem("房间里还没有房主，你已自动成为房主，正在同步影片和进度")
+                broadcastState(force: true)
+                return
+            }
+            // 自动打开被弹层挡住等情况下重试几次，直到播放页真正打开
+            if autoOpenArmed, !hostTitle.isEmpty, autoOpenTitle == nil,
+               controller == nil || title != hostTitle,
+               autoOpenAttempts > 0, autoOpenAttempts < 8,
+               let attemptAt = autoOpenAttemptAt,
+               now.timeIntervalSince(attemptAt) >= 5 {
+                autoOpenEpisode = hostEpisode
+                autoOpenTitle = hostTitle
             }
             return
         }
@@ -446,6 +490,7 @@ final class WatchTogetherManager: ObservableObject {
         WatchPayload(id: UUID().uuidString, sender: senderID, name: nickname,
                      kind: kind, text: text, title: nil, episode: nil,
                      position: nil, playing: nil, rate: nil,
+                     host: isHost, claimed: claimedHost,
                      ts: Date().timeIntervalSince1970)
     }
 
@@ -463,9 +508,22 @@ final class WatchTogetherManager: ObservableObject {
         presence[payload.sender] = (payload.name, Date())
         memberCount = max(1, presence.count)
         memberNames = presence.values.map { $0.name }.sorted()
+        if payload.host == true || payload.kind == "state" {
+            hostSeenAt = Date()
+            // 自动接管的房主遇到创建房间的房主（或更优先的接管者）时让位
+            if isHost, claimedHost,
+               payload.claimed != true || payload.sender < senderID {
+                isHost = false
+                claimedHost = false
+                autoOpenArmed = true
+                appendSystem("已同步到房主进度")
+            }
+        }
         switch payload.kind {
         case "hello":
             appendSystem("\(payload.name) 加入了房间")
+            if isHost { broadcastState(force: true) }
+        case "syncRequest", "presence":
             if isHost { broadcastState(force: true) }
         case "bye":
             presence.removeValue(forKey: payload.sender)
@@ -490,10 +548,30 @@ final class WatchTogetherManager: ObservableObject {
         }
     }
 
-    /// ContentView 已自动打开房主影片后调用，避免反复弹
+    /// ContentView 收到自动打开请求时调用：先记录尝试，播放页真正打开后再确认，
+    /// 这样被弹层挡住时 tick 还能重试，不会一次失败就永远等待。
     func consumeAutoOpen() {
+        autoOpenAttemptAt = Date()
+        autoOpenAttempts += 1
+        autoOpenTitle = nil
+    }
+
+    func confirmAutoOpened() {
         autoOpenArmed = false
         autoOpenTitle = nil
+        autoOpenAttempts = 0
+        autoOpenAttemptAt = nil
+    }
+
+    /// 播放页持续同步上下文；房主打开/切换影片时立即广播，加入者马上自动跟随
+    func updateContext(controller: PlayerController, title: String,
+                       episode: String, onSyncEpisode: ((String) -> Void)?) {
+        let changed = self.title != title || self.episode != episode
+        self.controller = controller
+        self.title = title
+        self.episode = episode
+        self.onSyncEpisode = onSyncEpisode
+        if isHost, changed { broadcastState(force: true) }
     }
 
     private func applyState(_ payload: WatchPayload) {
@@ -501,7 +579,11 @@ final class WatchTogetherManager: ObservableObject {
         if let film = payload.title, !film.isEmpty {
             if film != lastHostTitle {
                 lastHostTitle = film
-                if !isHost { autoOpenArmed = true }
+                if !isHost {
+                    autoOpenArmed = true
+                    autoOpenAttempts = 0
+                    autoOpenAttemptAt = nil
+                }
             }
             hostTitle = film
             hostEpisode = payload.episode ?? ""
@@ -518,6 +600,7 @@ final class WatchTogetherManager: ObservableObject {
             return
         }
         guard let controller = controller else { return }
+        confirmAutoOpened()
         notice = ""
         if let hostEpisode = payload.episode, !hostEpisode.isEmpty, hostEpisode != episode {
             onSyncEpisode?(hostEpisode)
@@ -637,7 +720,7 @@ struct WatchTogetherSection: View {
                 }
                 .buttonStyle(.plain)
             }
-            Text("房主控制播放、暂停和进度，观众自动跟随；设置里输房间码自动进房，会自动打开房主影片并同步进度。房间码不要公开发。")
+            Text("房主控制播放、暂停和进度，观众自动跟随；底部一起看输房间码自动进房，会自动打开房主影片并同步进度。房间码不要公开发。")
                 .font(.caption2).foregroundColor(Theme.secondary)
         }
     }
@@ -766,9 +849,9 @@ struct WatchTogetherSection: View {
 
 
 
-/// 设置里的一起看入口（v4.7）：输满 6 位房间码自动进房，
+/// 底部一起看入口（v4.7）：输满 6 位房间码自动进房，
 /// 收到房主状态后自动打开房主影片并同步集数/进度（影视同步+进度同步）。
-struct SettingsWatchTogetherView: View {
+struct WatchTogetherEntryView: View {
     @ObservedObject var manager: WatchTogetherManager = .shared
     @State private var joinCode = ""
     @State private var copied = false
@@ -865,14 +948,14 @@ struct SettingsWatchTogetherView: View {
             }
             if !manager.isHost {
                 if manager.hostTitle.isEmpty {
-                    Text("已进入房间，等待房主打开影片，影视和进度会自动同步…")
+                    Text("已进入房间，等待房主同步影片和进度；如果房间里还没有房主，打开影片的人会自动成为房主…")
                         .font(.caption).foregroundColor(Theme.secondary)
                 } else {
                     Text("房主在看《\(manager.hostTitle)》\(manager.hostEpisode.isEmpty ? "" : " · \(manager.hostEpisode)")，正在同步影视和进度…")
                         .font(.caption).foregroundColor(Theme.accent)
                 }
             } else {
-                Text("把房间码发给朋友，他们在设置里输入就会自动进房，同步你正在看的影片和进度。")
+                Text("把房间码发给朋友，他们点底部一起看输入就会自动进房，同步你正在看的影片和进度。")
                     .font(.caption).foregroundColor(Theme.secondary)
             }
             if !manager.notice.isEmpty {

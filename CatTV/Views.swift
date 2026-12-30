@@ -286,7 +286,7 @@ struct ContentView: View {
     @State private var previewPlayItem: VodItem?
     // 启动自动检查新版本：有新版才弹窗，没有/失败都不提示
     @State private var availableUpdate: AppUpdateInfo?
-    // 一起看影视同步：设置里进房后自动打开房主影片
+    // 一起看影视同步：底部入口进房后自动打开房主影片
     @ObservedObject private var watchManager = WatchTogetherManager.shared
     @State private var watchPlayItem: VodItem?
     @State private var watchEpisodeName = ""
@@ -387,7 +387,12 @@ struct ContentView: View {
             guard let film = film, !film.isEmpty else { return }
             let episode = watchManager.autoOpenEpisode
             watchManager.consumeAutoOpen()
-            openWatchFilm(title: film, episode: episode)
+            // 先关掉一起看弹层再打开播放页，否则两个弹层冲突会被系统挡住
+            showWatchTogether = false
+            posterPreview = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) {
+                openWatchFilm(title: film, episode: episode)
+            }
         }
         .sheet(isPresented: $showWatchTogether) {
             VStack(alignment: .leading, spacing: 12) {
@@ -400,7 +405,7 @@ struct ContentView: View {
                     }
                     .buttonStyle(.plain)
                 }
-                SettingsWatchTogetherView()
+                WatchTogetherEntryView()
                 Spacer(minLength: 0)
             }
             .padding(18)
@@ -437,10 +442,14 @@ struct ContentView: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
                 watchEpisodeName = episode
                 watchPlayItem = item
+                watchManager.confirmAutoOpened()
             }
         } else if watchPlayItem == nil {
             watchEpisodeName = episode
             watchPlayItem = item
+            watchManager.confirmAutoOpened()
+        } else {
+            watchManager.confirmAutoOpened()
         }
     }
 
@@ -3111,7 +3120,6 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case live = "直播源"
     case danmaku = "弹幕源"
     case cloud = "网盘源"
-    case watch = "一起看"
     case playback = "播放"
     case appearance = "外观"
     case about = "关于"
@@ -3122,7 +3130,6 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .live: return "tv.fill"
         case .danmaku: return "text.bubble.fill"
         case .cloud: return "icloud.fill"
-        case .watch: return "person.2.fill"
         case .playback: return "play.circle.fill"
         case .appearance: return "paintbrush.fill"
         case .about: return "info.circle.fill"
@@ -3311,10 +3318,6 @@ struct SettingsView: View {
                                sources: filtered(store.allDanmakuSources), addType: .danmaku)
                 case .cloud:
                     cloudSection
-                case .watch:
-                    card(title: "一起看", note: nil) {
-                        SettingsWatchTogetherView()
-                    }
                 case .playback:
                     playbackSection
                 case .appearance:

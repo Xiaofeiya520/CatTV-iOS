@@ -628,10 +628,8 @@ struct PlayerSurface: View {
     /// 网页播放器控件（返回/线路/弹幕/倍速/全屏）在 HTML 里，回调接回原生抽屉与返回
     private func wireController() {
         // 一起看上下文持续同步（面板关着切集也要广播新集）
-        watchManager?.controller = controller
-        watchManager?.title = watchFilmTitle
-        watchManager?.episode = watchEpisode
-        watchManager?.onSyncEpisode = onSyncEpisode
+        watchManager?.updateContext(controller: controller, title: watchFilmTitle,
+                                    episode: watchEpisode, onSyncEpisode: onSyncEpisode)
         controller.onBackRequest = onBack
         controller.onLinesRequest = {
             withAnimation(.easeInOut(duration: 0.22)) { showSourceDrawer.toggle() }
@@ -848,7 +846,7 @@ struct PlayPageView: View {
     @Environment(\.presentationMode) var presentationMode
 
     @StateObject private var controller = PlayerController()
-    @ObservedObject private var watchManager = WatchTogetherManager.shared // 全局共享：设置里进的房间进播放页继续同步
+    @ObservedObject private var watchManager = WatchTogetherManager.shared // 全局共享：底部入口进的房间进播放页继续同步
     @State private var detail: VodItem?
     @State private var groupIndex = 0
     @State private var episodeIndex = 0
