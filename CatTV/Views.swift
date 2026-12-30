@@ -2956,21 +2956,8 @@ struct LiveView: View {
                     }
                 }
             } else {
+                // 小窗/全屏都在播放器底部控件行里，直播不再叠加原生小窗按钮，避免压住全屏
                 PlayerSurface(controller: controller, title: selectedChannel?.name ?? "直播")
-                    .overlay(alignment: .bottomTrailing) {
-                        Button {
-                            controller.startPiP()
-                        } label: {
-                            Label("小窗", systemImage: "pip.enter")
-                                .font(.caption.bold()).foregroundColor(.white)
-                                .padding(.horizontal, 12).padding(.vertical, 8)
-                                .background(Color.black.opacity(0.55))
-                                .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .padding(12)
-                        .accessibilityLabel("直播小窗播放")
-                    }
             }
         }
         .aspectRatio(16.0 / 9.0, contentMode: .fit)
