@@ -167,7 +167,8 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
             if isMedia {
                 self.js("window.__load(\(Self.jsString(url.absoluteString)), \(resumeAt), "
                         + "\(self.rate), \(Self.jsString(self.title)), "
-                        + "\(self.showBack), \(self.showLines), \(self.danmakuOn))")
+                        + "\(self.showBack), \(self.showLines), \(self.danmakuOn));"
+                        + "window.__setAccent && window.__setAccent(\(Self.jsString(Theme.playerAccentHex)))")
             } else {
                 // 非直链（解析页）：整页加载，用户可在网页内播放
                 var request = URLRequest(url: url)
@@ -264,6 +265,7 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
         if pageReady {
             if titleChanged { js("window.__setTitle(\(Self.jsString(title)))") }
             if linesChanged { js("window.__setLinesVisible(\(showLines))") }
+            js("window.__setAccent && window.__setAccent(\(Self.jsString(Theme.playerAccentHex)))")
         }
     }
 
@@ -1448,6 +1450,7 @@ extension PlayerController {
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <style>
 *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:manipulation}
+:root{--accent:#29d98c}
 html,body{width:100%;height:100%;background:#000;overflow:hidden;font-family:-apple-system,"PingFang SC",sans-serif;color:#fff}
 #wrap{position:relative;width:100%;height:100%;background:#000}
 video{width:100%;height:100%;object-fit:contain;background:#000;display:block}
@@ -1461,21 +1464,21 @@ video{width:100%;height:100%;object-fit:contain;background:#000;display:block}
 .btn:active{background:rgba(255,255,255,.22)}
 #bottom{bottom:0;padding:26px 16px 8px;background:linear-gradient(transparent,rgba(0,0,0,.6))}
 #progress{width:100%;height:22px;-webkit-appearance:none;appearance:none;background:transparent;cursor:pointer}
-#progress::-webkit-slider-runnable-track{height:3px;background:linear-gradient(to right,#fff var(--fill,0%),rgba(255,255,255,.35) var(--fill,0%));border-radius:2px}
-#progress::-webkit-slider-thumb{-webkit-appearance:none;width:15px;height:15px;border-radius:50%;background:#fff;margin-top:-6px;box-shadow:0 1px 4px rgba(0,0,0,.6)}
+#progress::-webkit-slider-runnable-track{height:3px;background:linear-gradient(to right,var(--accent) var(--fill,0%),rgba(255,255,255,.35) var(--fill,0%));border-radius:2px}
+#progress::-webkit-slider-thumb{-webkit-appearance:none;width:15px;height:15px;border-radius:50%;background:var(--accent);margin-top:-6px;box-shadow:0 1px 4px rgba(0,0,0,.6)}
 #row{display:flex;align-items:center;gap:6px}
 #play{font-size:19px;width:44px;text-align:center}
 #time{font-size:14px;opacity:.9;margin-right:auto}
 #spinner{position:absolute;left:50%;top:50%;width:44px;height:44px;margin:-22px 0 0 -22px;z-index:4;
- border:4px solid rgba(255,255,255,.25);border-top-color:#fff;border-radius:50%;animation:spin 0.9s linear infinite;display:none}
+ border:4px solid rgba(255,255,255,.25);border-top-color:var(--accent);border-radius:50%;animation:spin 0.9s linear infinite;display:none}
 @keyframes spin{to{transform:rotate(360deg)}}
 #speedMenu{position:absolute;right:120px;bottom:86px;z-index:6;background:rgba(20,22,28,.96);border-radius:12px;
  padding:6px 0;display:none;min-width:96px}
 #speedMenu div{padding:10px 20px;font-size:15px;text-align:center;cursor:pointer}
-#speedMenu div.on{color:#2ee59d}
+#speedMenu div.on{color:var(--accent)}
 .hidden{opacity:0;pointer-events:none}
 .off{opacity:.45}
-#rateTip{position:absolute;left:50%;top:18%;transform:translateX(-50%);z-index:7;background:rgba(0,0,0,.55);border-radius:20px;padding:8px 18px;font-size:15px;display:none}
+#rateTip{position:absolute;left:50%;top:18%;transform:translateX(-50%);z-index:7;background:rgba(0,0,0,.55);border:1px solid var(--accent);border-radius:20px;padding:8px 18px;font-size:15px;display:none;white-space:nowrap}
 </style></head><body>
 <div id="wrap">
 <video id="v" playsinline webkit-playsinline x-webkit-airplay="allow" preload="auto"></video>
@@ -1494,6 +1497,7 @@ video{width:100%;height:100%;object-fit:contain;background:#000;display:block}
     <div class="btn" id="speed">倍速</div>
     <div class="btn" id="lines">线路</div>
     <div class="btn" id="danmaku"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="2.5" y="5" width="19" height="14" rx="3"/><path d="M6 9.5h7M11 13h7M6 16.5h5"/></svg><span>弹幕</span></div>
+    <div class="btn" id="pip">小窗</div>
     <div class="btn" id="full">&#9974;</div>
   </div>
 </div>
@@ -1571,6 +1575,9 @@ document.getElementById('lines').onclick=function(){post('lines');};
 document.getElementById('cast').onclick=function(){
   if(v.webkitShowPlaybackTargetPicker)v.webkitShowPlaybackTargetPicker();
 };
+document.getElementById('pip').onclick=function(){
+  if(v.webkitSetPresentationMode)v.webkitSetPresentationMode('picture-in-picture');
+};
 document.getElementById('full').onclick=function(){
   if(v.webkitEnterFullscreen)v.webkitEnterFullscreen();
   else if(wrap.requestFullscreen)wrap.requestFullscreen();
@@ -1631,40 +1638,80 @@ speedBtn.onclick=function(){
 document.addEventListener('contextmenu',function(e){e.preventDefault();});
 document.addEventListener('selectstart',function(e){e.preventDefault();});
 var pressTimer=null,pressing=false,pressX=0,pressY=0,rateBeforePress=1,wasPausedBeforePress=false,suppressClickUntil=0;
+// 一指倍速：长按加速，横滑换挡，上滑锁定，点按恢复
+var pressGears=[1.25,1.5,2,2.5,3],pressGearIndex=2,pressLocked=false,lockArmed=false;
+function pressTipText(){
+  return pressGears[pressGearIndex]+'x'+(pressLocked?' 已锁定 · 点按恢复':' · 横滑换挡 · 上滑锁定');
+}
+function applyPressGear(){
+  targetRate=pressGears[pressGearIndex];
+  applyRate();
+  rateTip.textContent=pressTipText();
+}
 function cancelPressTimer(){if(pressTimer){clearTimeout(pressTimer);pressTimer=null;}}
 wrap.addEventListener('touchstart',function(e){
   if(e.target!==v||pressing)return;
   var t=e.touches[0];pressX=t.clientX;pressY=t.clientY;
   cancelPressTimer();
   pressTimer=setTimeout(function(){
-    pressTimer=null;pressing=true;
+    pressTimer=null;pressing=true;lockArmed=false;
     wasPausedBeforePress=v.paused;
     rateBeforePress=targetRate;
+    pressGearIndex=2;
     if(v.paused)v.play();
-    v.playbackRate=2;
+    applyPressGear();
     rateTip.style.display='block';
   },450);
 },{passive:true});
 wrap.addEventListener('touchmove',function(e){
-  if(pressing||!pressTimer)return;
   var t=e.touches[0];
+  if(pressing){
+    // 横滑换挡：每滑约 56px 换一挡
+    var shift=Math.round((t.clientX-pressX)/56);
+    var idx=Math.max(0,Math.min(pressGears.length-1,2+shift));
+    if(idx!==pressGearIndex){pressGearIndex=idx;applyPressGear();}
+    // 上滑锁定
+    if(pressY-t.clientY>72&&!lockArmed){
+      lockArmed=true;pressLocked=true;
+      rateTip.textContent=pressTipText();
+    }
+    return;
+  }
+  if(!pressTimer)return;
   if(Math.abs(t.clientX-pressX)>12||Math.abs(t.clientY-pressY)>12)cancelPressTimer();
 },{passive:true});
 function endPress(){
   cancelPressTimer();
   if(!pressing)return;
   pressing=false;
-  targetRate=rateBeforePress;applyRate();
-  if(wasPausedBeforePress)v.pause();
-  rateTip.style.display='none';
+  if(lockArmed){
+    // 锁定倍速：松手保持当前挡位
+    targetRate=pressGears[pressGearIndex];applyRate();
+    speedBtn.textContent=targetRate===1?'倍速':targetRate+'x';
+    post('rate',{rate:targetRate});
+    rateTip.textContent=pressTipText();
+    setTimeout(function(){if(pressLocked)rateTip.style.display='none';},1600);
+  }else{
+    targetRate=rateBeforePress;applyRate();
+    if(wasPausedBeforePress)v.pause();
+    rateTip.style.display='none';
+  }
   suppressClickUntil=Date.now()+500;
 }
 wrap.addEventListener('touchend',endPress,{passive:true});
 wrap.addEventListener('touchcancel',endPress,{passive:true});
+function unlockPressRate(){
+  pressLocked=false;lockArmed=false;
+  targetRate=rateBeforePress;applyRate();
+  speedBtn.textContent=targetRate===1?'倍速':targetRate+'x';
+  post('rate',{rate:targetRate});
+  rateTip.style.display='none';
+}
 var lastTap=0;
 wrap.addEventListener('click',function(e){
   if(Date.now()<suppressClickUntil)return;
   if(e.target!==v)return;
+  if(pressLocked){unlockPressRate();return;}
   var now=Date.now();
   if(now-lastTap<300){
     var x=e.clientX/wrap.clientWidth;
@@ -1683,6 +1730,8 @@ window.__load=function(url,resume,rate,title,showBack,showLines,dm){
   document.getElementById('back').style.display=showBack?'block':'none';
   document.getElementById('lines').style.display=showLines?'block':'none';
   danmakuOn=dm!==false;
+  pressLocked=false;lockArmed=false;pressing=false;
+  rateTip.style.display='none';
   syncDanmakuBtn();
   spinner.style.display='block';
   v.preload='auto';
@@ -1700,6 +1749,9 @@ window.__load=function(url,resume,rate,title,showBack,showLines,dm){
   showControls();
 };
 window.__setTitle=function(t){titleEl.textContent=t||'';};
+window.__setAccent=function(hex){
+  if(hex)document.documentElement.style.setProperty('--accent',hex);
+};
 window.__setLinesVisible=function(show){
   document.getElementById('lines').style.display=show?'block':'none';
 };

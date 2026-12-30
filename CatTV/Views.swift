@@ -26,6 +26,40 @@ enum Theme {
         default: return Color(red: 0.16, green: 0.85, blue: 0.55) // 竹绿
         }
     }
+    /// 主题色名 -> 十六进制（播放器 HTML 用）
+    static func accentHex(_ name: String) -> String {
+        switch name {
+        case "pink": return "#ff6b9e"
+        case "blue": return "#409eff"
+        case "purple": return "#a873ff"
+        case "orange": return "#ff9433"
+        case "red": return "#ff5252"
+        default: return "#29d98c"
+        }
+    }
+    static var accentName: String {
+        UserDefaults.standard.string(forKey: "cattv.appearance.accent") ?? "green"
+    }
+    /// 播放器主题色：可单独选，默认跟随全局主题色
+    static var playerAccentName: String {
+        let v = UserDefaults.standard.string(forKey: "cattv.player.accent") ?? "follow"
+        return v == "follow" ? accentName : v
+    }
+    static var playerAccentHex: String { accentHex(playerAccentName) }
+    static var playerAccent: Color {
+        switch playerAccentName {
+        case "pink": return Color(red: 1.0, green: 0.42, blue: 0.62)
+        case "blue": return Color(red: 0.25, green: 0.62, blue: 1.0)
+        case "purple": return Color(red: 0.66, green: 0.45, blue: 1.0)
+        case "orange": return Color(red: 1.0, green: 0.58, blue: 0.20)
+        case "red": return Color(red: 1.0, green: 0.32, blue: 0.32)
+        default: return Color(red: 0.16, green: 0.85, blue: 0.55)
+        }
+    }
+    /// 海报入场动画：gravity 重力掉落 / blackhole 黑洞散开 / blocks 方块堆叠 / off 关闭
+    static var posterEntrance: String {
+        UserDefaults.standard.string(forKey: "cattv.appearance.posterEntrance") ?? "gravity"
+    }
     static let score = Color(red: 1.0, green: 0.72, blue: 0.25)
     static var secondary: Color { text.opacity(0.55) }
     static var posterRadius: CGFloat { 16 } // 大圆角海报卡，柔和不棱角突出
@@ -71,6 +105,23 @@ extension View {
 final class AppearanceStore: ObservableObject {
     @Published var revision = 0
     func bump() { revision += 1 }
+}
+
+/// 海报入场动画只播一次（同一部片本会话内不重复播，滚动不跳动）
+enum PosterEntranceStore {
+    static var seen: Set<String> = []
+    static func reset() { seen.removeAll() }
+}
+
+/// 海报展开预览（点海报右上角展开图标，滑回原位关闭）
+struct PosterPreviewData: Identifiable, Equatable {
+    var id: String { name + "|" + pic }
+    var name: String
+    var pic: String
+    var remarks: String
+    var year: String
+    var typeName: String
+    var score: String
 }
 
 /// 当前应用图标对应的图片：换图标后资源加载占位图/开机图/Logo 跟着换
@@ -130,12 +181,13 @@ enum AppTab: String, CaseIterable, Identifiable {
     case mine = "我的"
     case settings = "设置"
     var id: String { rawValue }
+    var label: String { self == .mine ? "片库" : rawValue }
     var icon: String {
         switch self {
         case .home: return "house.fill"
         case .search: return "magnifyingglass"
         case .live: return "tv.fill"
-        case .mine: return "person.fill"
+        case .mine: return "books.vertical.fill"
         case .settings: return "gearshape.fill"
         }
     }
@@ -151,10 +203,23 @@ struct ContentView: View {
     @State private var playerPresented = false
     @Namespace private var navPill
     @State private var showSplash = UserDefaults.standard.string(forKey: "cattv.splash.style") != "off"
+    @AppStorage("cattv.appearance.mode") private var appearanceMode = "dark"
+    // 底栏上滑快捷菜单：上滑打开、横滑选、松手选中
+    @State private var quickMenuVisible = false
+    @State private var quickHighlight = 0
+    // 海报展开预览：滑回原位关闭
+    @State private var posterPreview: PosterPreviewData?
+    @State private var previewDragY: CGFloat = 0
+    @State private var previewClosing = false
 
     var body: some View {
         ZStack(alignment: .bottom) {
             tabContent
+            if quickMenuVisible && !keyboardVisible && !playerPresented {
+                quickMenu
+                    .padding(.bottom, 92)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
             if !keyboardVisible && !playerPresented {
                 capsuleNav
                     .padding(.bottom, 14)
@@ -163,6 +228,18 @@ struct ContentView: View {
         }
         .animation(.easeInOut(duration: 0.22), value: keyboardVisible)
         .animation(.easeInOut(duration: 0.22), value: playerPresented)
+        .animation(.easeInOut(duration: 0.45), value: appearanceMode)
+        .animation(.spring(response: 0.38, dampingFraction: 0.85), value: quickMenuVisible)
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("cattv.posterPreview"))) { note in
+            guard let info = note.userInfo as? [String: String] else { return }
+            previewDragY = 0; previewClosing = false
+            withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
+                posterPreview = PosterPreviewData(
+                    name: info["name"] ?? "", pic: info["pic"] ?? "",
+                    remarks: info["remarks"] ?? "", year: info["year"] ?? "",
+                    typeName: info["typeName"] ?? "", score: info["score"] ?? "")
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             keyboardVisible = true
         }
@@ -191,6 +268,12 @@ struct ContentView: View {
                 .transition(.opacity)
             }
         }
+        .overlay {
+            if let preview = posterPreview {
+                posterPreviewView(preview)
+                    .transition(.opacity)
+            }
+        }
         .task {
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             withAnimation { showSplash = false }
@@ -202,6 +285,92 @@ struct ContentView: View {
         .task { store.autoRefreshSubscriptions() }
         .onChange(of: scenePhase) { phase in
             if phase == .active { store.autoRefreshSubscriptions() }
+        }
+    }
+
+    /// 底栏上滑快捷菜单：上滑打开、横滑移动高亮、松手选中
+    private var quickMenu: some View {
+        HStack(spacing: 6) {
+            ForEach(Array(AppTab.allCases.enumerated()), id: \.element.id) { index, t in
+                let highlighted = index == quickHighlight
+                VStack(spacing: 4) {
+                    Image(systemName: t.icon).font(.system(size: 19))
+                    Text(t.label).font(.caption2)
+                }
+                .foregroundColor(highlighted ? .white : Theme.text)
+                .frame(width: 62, height: 58)
+                .background(highlighted ? Theme.accent : Color.clear)
+                .cornerRadius(16)
+                .scaleEffect(highlighted ? 1.08 : 1)
+            }
+        }
+        .padding(8)
+        .background(.ultraThinMaterial)
+        .background(Theme.isLight ? Color.white.opacity(0.88) : Color.black.opacity(0.78))
+        .cornerRadius(24)
+        .overlay(RoundedRectangle(cornerRadius: 24)
+            .stroke(Color.white.opacity(Theme.isLight ? 0.4 : 0.22), lineWidth: 1))
+        .shadow(color: .black.opacity(0.3), radius: 18, y: 8)
+        .animation(.spring(response: 0.3, dampingFraction: 0.8), value: quickHighlight)
+        .allowsHitTesting(false)
+    }
+
+    /// 海报展开预览：海报放大居中，上下滑动松手滑回原位关闭，点背景也关闭
+    private func posterPreviewView(_ preview: PosterPreviewData) -> some View {
+        ZStack {
+            Color.black.opacity(previewClosing ? 0 : 0.72)
+                .ignoresSafeArea()
+                .onTapGesture { closePosterPreview() }
+            VStack(spacing: 14) {
+                PosterImage(urlString: preview.pic)
+                    .frame(width: 280, height: 392)
+                    .clipped().cornerRadius(22)
+                    .overlay(RoundedRectangle(cornerRadius: 22)
+                        .stroke(Color.white.opacity(0.35), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.5), radius: 24, y: 12)
+                Text(preview.name).font(.title3.bold()).foregroundColor(.white)
+                    .multilineTextAlignment(.center).lineLimit(2)
+                Text([preview.year, preview.typeName, preview.remarks,
+                      preview.score.isEmpty || preview.score == "0" ? "" : "评分 \(preview.score)"]
+                    .filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.subheadline).foregroundColor(.white.opacity(0.75))
+                Label("上下滑动滑回原位", systemImage: "chevron.up.chevron.down")
+                    .font(.caption).foregroundColor(.white.opacity(0.6))
+            }
+            .padding(24)
+            .scaleEffect(previewClosing ? 0.55 : 1 - min(abs(previewDragY) / 900, 0.25))
+            .opacity(previewClosing ? 0 : 1 - min(abs(previewDragY) / 520, 0.6))
+            .offset(y: previewDragY)
+            .gesture(
+                DragGesture(minimumDistance: 10)
+                    .onChanged { value in
+                        if abs(value.translation.height) > abs(value.translation.width) {
+                            previewDragY = value.translation.height
+                        }
+                    }
+                    .onEnded { value in
+                        if abs(value.translation.height) > 90
+                            || abs(value.predictedEndTranslation.height) > 180 {
+                            closePosterPreview(direction: value.translation.height >= 0 ? 1 : -1)
+                        } else {
+                            withAnimation(.spring(response: 0.4, dampingFraction: 0.82)) {
+                                previewDragY = 0
+                            }
+                        }
+                    }
+            )
+        }
+    }
+
+    private func closePosterPreview(direction: CGFloat = 1) {
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.88)) {
+            previewClosing = true
+            previewDragY = direction * 640
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.38) {
+            posterPreview = nil
+            previewDragY = 0
+            previewClosing = false
         }
     }
 
@@ -227,7 +396,7 @@ struct ContentView: View {
         } label: {
             VStack(spacing: 4) {
                 Image(systemName: t.icon).font(.system(size: 19))
-                Text(t.rawValue).font(.caption2)
+                Text(t.label).font(.caption2)
             }
             .foregroundColor(tab == t ? Theme.accent : Theme.secondary)
             .frame(width: 64, height: 60)
@@ -251,7 +420,7 @@ struct ContentView: View {
                         Image(systemName: t.icon).font(.system(size: 17, weight: .medium))
                             .scaleEffect(selected ? 1.08 : 1)
                         if selected {
-                            Text(t.rawValue).font(.subheadline.bold()).lineLimit(1).fixedSize()
+                            Text(t.label).font(.subheadline.bold()).lineLimit(1).fixedSize()
                                 .transition(.opacity.combined(with: .move(edge: .leading)))
                         }
                     }
@@ -300,8 +469,54 @@ struct ContentView: View {
           .clipShape(Capsule())
           .overlay(Capsule().stroke(Theme.isLight ? Color.black.opacity(0.08) : Color.white.opacity(0.28), lineWidth: 1))
           .shadow(color: .black.opacity(0.25), radius: 16, y: 6)
+          // 日夜原地换肤：不重建页面，保留当前页与滚动位置
+          Button {
+              withAnimation(.easeInOut(duration: 0.45)) {
+                  appearanceMode = Theme.isLight ? "dark" : "light"
+              }
+          } label: {
+              Image(systemName: Theme.isLight ? "moon.fill" : "sun.max.fill")
+                  .font(.system(size: 17, weight: .medium))
+                  .rotationEffect(.degrees(Theme.isLight ? 0 : 180))
+                  .foregroundColor(Theme.isLight ? Color.black.opacity(0.78) : Color.white.opacity(0.88))
+                  .frame(width: 50, height: 50)
+                  .contentShape(Capsule())
+          }
+          .buttonStyle(.plain)
+          .padding(6)
+          .background(.ultraThinMaterial)
+          .background(Theme.isLight ? Color.white.opacity(0.85) : Color.black.opacity(0.72))
+          .clipShape(Capsule())
+          .overlay(Capsule().stroke(Theme.isLight ? Color.black.opacity(0.08) : Color.white.opacity(0.28), lineWidth: 1))
+          .shadow(color: .black.opacity(0.25), radius: 16, y: 6)
+          .accessibilityLabel(Theme.isLight ? "切换深色" : "切换浅色")
         }
         .animation(.spring(response: 0.42, dampingFraction: 0.82), value: tab)
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 14)
+                .onChanged { value in
+                    // 底栏上滑打开快捷菜单，横滑移动高亮
+                    if value.translation.height < -28 {
+                        if !quickMenuVisible {
+                            quickHighlight = AppTab.allCases.firstIndex(of: tab) ?? 0
+                            quickMenuVisible = true
+                        }
+                        let base = AppTab.allCases.firstIndex(of: tab) ?? 0
+                        let shift = Int((value.translation.width / 64).rounded())
+                        quickHighlight = min(max(base + shift, 0), AppTab.allCases.count - 1)
+                    }
+                }
+                .onEnded { value in
+                    // 松手选中高亮项
+                    if quickMenuVisible && value.translation.height < -28 {
+                        let target = AppTab.allCases[quickHighlight]
+                        withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
+                            tab = target
+                        }
+                    }
+                    quickMenuVisible = false
+                }
+        )
     }
 
     @ViewBuilder
@@ -1405,6 +1620,12 @@ struct HomeView: View {
 
 struct VodCell: View {
     var item: VodItem
+    @State private var appeared = false
+    /// 入场动画种子：同一部片方向/延迟固定，不乱跳
+    private var seed: Int {
+        (item.id + item.name).unicodeScalars.reduce(0) { $0 + Int($1.value) }
+    }
+    private var entranceDelay: Double { Double(seed % 6) * 0.05 }
     var body: some View {
         // 参考样式：浅色卡片底 + 内留白 + 大圆角海报 + 标题居中 + 评分角标
         VStack(alignment: .center, spacing: 6) {
@@ -1433,6 +1654,26 @@ struct VodCell: View {
                     }.padding(5)
                 }
             }
+            .overlay(alignment: .topLeading) {
+                Button {
+                    NotificationCenter.default.post(
+                        name: Notification.Name("cattv.posterPreview"), object: nil,
+                        userInfo: ["name": item.name, "pic": item.pic,
+                                   "remarks": item.remarks, "year": item.year,
+                                   "typeName": item.typeName, "score": item.score])
+                } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundColor(.white)
+                        .frame(width: 28, height: 28)
+                        .background(Color.black.opacity(0.45))
+                        .clipShape(Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .padding(5)
+                .accessibilityLabel("展开海报")
+            }
             Text(item.name).font(.subheadline).lineLimit(1).truncationMode(.tail)
                 .foregroundColor(Theme.isLight ? Color(red: 0.12, green: 0.14, blue: 0.18) : Theme.text)
                 .multilineTextAlignment(.center)
@@ -1452,8 +1693,66 @@ struct VodCell: View {
             .stroke(Color.white.opacity(Theme.isLight ? 0.5 : 0.16), lineWidth: 1))
         .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
         .contentShape(Rectangle())
+        .opacity(appeared ? 1 : 0)
+        .scaleEffect(appeared ? 1 : entranceScale)
+        .rotationEffect(.degrees(appeared ? 0 : entranceRotation))
+        .offset(x: appeared ? 0 : entranceOffset.width,
+                y: appeared ? 0 : entranceOffset.height)
+        .onAppear {
+            let key = item.id + "|" + item.name
+            if Theme.posterEntrance == "off" || PosterEntranceStore.seen.contains(key) {
+                appeared = true
+                return
+            }
+            PosterEntranceStore.seen.insert(key)
+            let animation: Animation
+            switch Theme.posterEntrance {
+            case "blackhole":
+                animation = .spring(response: 0.62, dampingFraction: 0.72)
+                    .delay(entranceDelay)
+            case "blocks":
+                animation = .spring(response: 0.42, dampingFraction: 0.9)
+                    .delay(entranceDelay * 1.6)
+            default: // gravity 重力掉落
+                animation = .spring(response: 0.55, dampingFraction: 0.58)
+                    .delay(entranceDelay)
+            }
+            withAnimation(animation) { appeared = true }
+        }
     }
 }
+extension VodCell {
+    /// 三种入场动画的起始姿态（独立实现）
+    var entranceScale: CGFloat {
+        switch Theme.posterEntrance {
+        case "blackhole": return 0.08
+        case "blocks": return 0.72
+        default: return 0.96
+        }
+    }
+    var entranceRotation: Double {
+        switch Theme.posterEntrance {
+        case "blackhole": return seed % 2 == 0 ? 170 : -170
+        case "blocks": return 0
+        default: return seed % 2 == 0 ? -7 : 7
+        }
+    }
+    var entranceOffset: CGSize {
+        switch Theme.posterEntrance {
+        case "blackhole":
+            // 从黑洞中心散开：起始位置朝随机方向收拢
+            return CGSize(width: CGFloat(seed % 161) - 80,
+                          height: CGFloat(seed % 121) - 60)
+        case "blocks":
+            // 方块堆叠：从下方一格格叠上来
+            return CGSize(width: 0, height: 96)
+        default:
+            // 重力掉落：从上方掉下来带回弹
+            return CGSize(width: 0, height: -280)
+        }
+    }
+}
+
 // MARK: - 搜索（单独导航页，无最近搜索）
 
 struct SearchView: View {
@@ -1561,33 +1860,245 @@ struct MineView: View {
     @State private var segment = 0
     @State private var favoritesExpanded = false
     @State private var historyExpanded = false
+    @State private var libraryKeyword = ""
+    @State private var libraryFilter = 0
+    @AppStorage("cattv.favorites.style") private var favoritesStyle = "poster"
 
     var body: some View {
         NavigationView {
             VStack(spacing: 0) {
                 Picker("", selection: $segment) {
-                    Text("收藏").tag(0)
-                    Text("历史播放").tag(1)
+                    Text("片库").tag(0)
+                    Text("收藏").tag(1)
+                    Text("历史播放").tag(2)
                 }
                 .pickerStyle(.segmented)
                 .padding(14)
                 if segment == 0 {
+                    libraryList
+                } else if segment == 1 {
                     favoritesList
                 } else {
                     historyList
                 }
             }
             .background(GlassBackground())
-            .navigationTitle("我的")
+            .navigationTitle("片库")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    if segment == 1 && !history.records.isEmpty {
+                    if segment == 2 && !history.records.isEmpty {
                         Button("清空") { history.clear() }.foregroundColor(Theme.secondary)
                     }
                 }
             }
         }
         .navigationViewStyle(.stack)
+    }
+
+    // MARK: 片库（收藏 + 历史合并，同一部只留一条）
+
+    private struct LibraryEntry: Identifiable {
+        var id: String
+        var name: String
+        var pic: String
+        var subtitle: String
+        var badge: String
+        var date: Date
+        var fav: FavoriteItem?
+        var record: WatchRecord?
+    }
+
+    private var libraryEntries: [LibraryEntry] {
+        var map: [String: LibraryEntry] = [:]
+        var order: [String] = []
+        for fav in favorites.items {
+            let key = HistoryStore.titleKey(fav.name)
+            if map[key] == nil { order.append(key) }
+            map[key] = LibraryEntry(
+                id: key, name: fav.name, pic: fav.pic,
+                subtitle: [fav.year, fav.typeName].filter { !$0.isEmpty }.joined(separator: " · "),
+                badge: "收藏", date: fav.addedAt, fav: fav, record: nil)
+        }
+        for record in history.records {
+            let key = HistoryStore.titleKey(record.name)
+            if var entry = map[key] {
+                entry.record = record
+                entry.badge = "收藏 · 历史"
+                if entry.pic.isEmpty { entry.pic = record.pic }
+                if record.updatedAt > entry.date { entry.date = record.updatedAt }
+                if !record.episodeName.isEmpty {
+                    entry.subtitle = [entry.subtitle, record.episodeName]
+                        .filter { !$0.isEmpty }.joined(separator: " · ")
+                }
+                map[key] = entry
+            } else {
+                order.append(key)
+                map[key] = LibraryEntry(
+                    id: key, name: record.name, pic: record.pic,
+                    subtitle: record.episodeName,
+                    badge: "历史", date: record.updatedAt, fav: nil, record: record)
+            }
+        }
+        return order.compactMap { map[$0] }.sorted { $0.date > $1.date }
+    }
+
+    private var filteredLibrary: [LibraryEntry] {
+        libraryEntries.filter { entry in
+            let filterOK = libraryFilter == 0
+                || (libraryFilter == 1 && entry.fav != nil)
+                || (libraryFilter == 2 && entry.record != nil)
+            let keywordOK = libraryKeyword.isEmpty
+                || entry.name.localizedCaseInsensitiveContains(libraryKeyword)
+            return filterOK && keywordOK
+        }
+    }
+
+    @ViewBuilder
+    private var libraryList: some View {
+        if libraryEntries.isEmpty {
+            VStack(spacing: 12) {
+                AppIconLogo(size: 72)
+                Text("片库还是空的").foregroundColor(Theme.secondary)
+                Text("收藏或看过的影片会自动收进片库")
+                    .font(.footnote).foregroundColor(Theme.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .foregroundColor(Theme.secondary).font(.caption)
+                        TextField("搜索片库", text: $libraryKeyword)
+                            .foregroundColor(Theme.text)
+                            .autocapitalization(.none).disableAutocorrection(true)
+                        if !libraryKeyword.isEmpty {
+                            Button { libraryKeyword = "" } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundColor(Theme.secondary)
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 9)
+                    .background(.ultraThinMaterial).cornerRadius(12)
+                    HStack(spacing: 8) {
+                        ForEach(Array(["全部", "收藏", "历史"].enumerated()), id: \.offset) { index, name in
+                            Button { libraryFilter = index } label: {
+                                Text(name).font(.subheadline)
+                                    .foregroundColor(libraryFilter == index ? .black : Theme.text)
+                                    .padding(.horizontal, 16).padding(.vertical, 7)
+                                    .background(libraryFilter == index ? Theme.accent : Theme.card)
+                                    .cornerRadius(16)
+                            }.buttonStyle(.plain)
+                        }
+                        Spacer()
+                        Text("共 \(libraryEntries.count) 部 · 收藏 \(favorites.items.count) · 历史 \(history.records.count)")
+                            .font(.caption).foregroundColor(Theme.secondary)
+                    }
+                    if filteredLibrary.isEmpty {
+                        Text("没有找到").foregroundColor(Theme.secondary)
+                            .frame(maxWidth: .infinity).padding(.top, 30)
+                    } else {
+                        LazyVGrid(columns: Theme.posterGrid, spacing: 18) {
+                            ForEach(filteredLibrary) { entry in
+                                libraryCell(entry)
+                            }
+                        }
+                    }
+                }
+                .padding(16).padding(.bottom, 150)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func libraryCell(_ entry: LibraryEntry) -> some View {
+        let cell = VodCell(item: VodItem(
+            id: entry.fav?.vodID ?? entry.record?.vodID ?? entry.id,
+            name: entry.name, pic: entry.pic, remarks: "", year: "", area: "",
+            actor: "", director: "", content: "", typeName: entry.subtitle,
+            playFrom: "", playURL: ""))
+            .overlay(alignment: .topTrailing) {
+                Text(entry.badge).font(.caption2.bold()).foregroundColor(.white)
+                    .padding(.horizontal, 7).padding(.vertical, 3)
+                    .background(Theme.accent.opacity(0.92)).cornerRadius(8)
+                    .padding(6)
+            }
+        if let fav = entry.fav {
+            NavigationLink(destination: ResolvedPlayView(
+                item: VodItem(id: fav.vodID, name: fav.name, pic: fav.pic,
+                              remarks: fav.remarks, year: fav.year, area: "",
+                              actor: "", director: "", content: "",
+                              typeName: fav.typeName, playFrom: "", playURL: ""),
+                fallbackSource: fav.sourceURL.isEmpty ? nil
+                    : MediaSource(name: fav.sourceName, url: fav.sourceURL, type: .cms),
+                initialEpisodeURL: entry.record?.episodeURL,
+                initialEpisodeName: entry.record?.episodeName ?? "")) {
+                cell
+            }.buttonStyle(.plain)
+        } else if let record = entry.record {
+            NavigationLink(destination: ResolvedPlayView(
+                item: VodItem(id: record.vodID, name: record.name, pic: record.pic,
+                              remarks: record.remarks, year: "", area: "",
+                              actor: "", director: "", content: "",
+                              typeName: record.episodeName, playFrom: "", playURL: ""),
+                fallbackSource: record.sourceURL.isEmpty ? nil
+                    : MediaSource(name: record.sourceName, url: record.sourceURL, type: .cms),
+                initialEpisodeURL: record.episodeURL,
+                initialEpisodeName: record.episodeName)) {
+                cell
+            }.buttonStyle(.plain)
+        }
+    }
+
+    /// 收藏票根样式：横版电影票，齿孔虚线 + 票根条码区
+    private func favoriteTicket(_ fav: FavoriteItem) -> some View {
+        HStack(spacing: 0) {
+            PosterImage(urlString: fav.pic)
+                .frame(width: 86, height: 122)
+                .clipped()
+            VStack(alignment: .leading, spacing: 6) {
+                Text(fav.name).font(.headline).foregroundColor(Theme.text)
+                    .lineLimit(2)
+                Text([fav.year, fav.typeName, fav.remarks]
+                    .filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.caption).foregroundColor(Theme.secondary).lineLimit(1)
+                Spacer()
+                Label("收藏于 \(watchDateText(fav.addedAt))", systemImage: "heart.fill")
+                    .font(.caption2).foregroundColor(Theme.accent)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // 齿孔虚线
+            VStack(spacing: 5) {
+                ForEach(0..<9, id: \.self) { _ in
+                    Circle().fill(Theme.bg).frame(width: 5, height: 5)
+                }
+            }
+            .padding(.vertical, 8)
+            // 票根
+            VStack(spacing: 8) {
+                Text("CatTV").font(.caption.bold()).foregroundColor(Theme.accent)
+                    .rotationEffect(.degrees(90)).fixedSize()
+                HStack(alignment: .bottom, spacing: 2) {
+                    ForEach(Array([3, 1, 2, 1, 4, 1, 2, 3, 1, 2].enumerated()), id: \.offset) { _, w in
+                        Rectangle().fill(Theme.text.opacity(0.75))
+                            .frame(width: CGFloat(w), height: 30)
+                    }
+                }
+                Text("收藏票").font(.caption2).foregroundColor(Theme.secondary)
+            }
+            .frame(width: 76)
+            .padding(.vertical, 10)
+        }
+        .frame(height: 122)
+        .background(Theme.isLight ? Color.white : Color.white.opacity(0.10))
+        .background(.ultraThinMaterial)
+        .cornerRadius(16)
+        .overlay(RoundedRectangle(cornerRadius: 16)
+            .stroke(Color.white.opacity(Theme.isLight ? 0.5 : 0.16), lineWidth: 1))
+        .shadow(color: .black.opacity(0.16), radius: 8, y: 3)
+        .contentShape(Rectangle())
     }
 
     @ViewBuilder
@@ -1645,6 +2156,12 @@ struct MineView: View {
                     Text("收藏 · \(favorites.items.count) 部")
                         .font(.headline).foregroundColor(Theme.text)
                     Spacer()
+                    Picker("", selection: $favoritesStyle) {
+                        Text("海报").tag("poster")
+                        Text("票根").tag("ticket")
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 150)
                     Button {
                         withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
                             favoritesExpanded = false
@@ -1658,6 +2175,28 @@ struct MineView: View {
                     .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 16).padding(.top, 16)
+                if favoritesStyle == "ticket" {
+                    LazyVStack(spacing: 14) {
+                        ForEach(favorites.items) { fav in
+                            NavigationLink(destination: ResolvedPlayView(
+                                item: VodItem(id: fav.vodID, name: fav.name, pic: fav.pic,
+                                              remarks: fav.remarks, year: fav.year, area: "",
+                                              actor: "", director: "", content: "",
+                                              typeName: fav.typeName, playFrom: "", playURL: ""),
+                                fallbackSource: fav.sourceURL.isEmpty ? nil
+                                    : MediaSource(name: fav.sourceName, url: fav.sourceURL, type: .cms))) {
+                                favoriteTicket(fav)
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                Button(role: .destructive) { favorites.remove(fav) } label: {
+                                    Label("取消收藏", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                    .padding(16).padding(.bottom, 150)
+                } else {
                 LazyVGrid(columns: Theme.posterGrid, spacing: 18) {
                     ForEach(favorites.items) { fav in
                         NavigationLink(destination: ResolvedPlayView(
@@ -1681,6 +2220,7 @@ struct MineView: View {
                     }
                 }
                 .padding(16).padding(.bottom, 150)
+                }
             }
         }
     }
@@ -2029,6 +2569,20 @@ struct LiveView: View {
                 }
             } else {
                 PlayerSurface(controller: controller, title: selectedChannel?.name ?? "直播")
+                    .overlay(alignment: .bottomTrailing) {
+                        Button {
+                            controller.startPiP()
+                        } label: {
+                            Label("小窗", systemImage: "pip.enter")
+                                .font(.caption.bold()).foregroundColor(.white)
+                                .padding(.horizontal, 12).padding(.vertical, 8)
+                                .background(Color.black.opacity(0.55))
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(12)
+                        .accessibilityLabel("直播小窗播放")
+                    }
             }
         }
         .aspectRatio(16.0 / 9.0, contentMode: .fit)
@@ -2209,6 +2763,8 @@ struct SettingsView: View {
     @AppStorage("cattv.appearance.accent") private var accentName = "green"
     @AppStorage("cattv.appearance.mode") private var appearanceMode = "dark"
     @AppStorage("cattv.appearance.gridMin3") private var gridMin = 104.0
+    @AppStorage("cattv.appearance.posterEntrance") private var posterEntrance = "gravity"
+    @AppStorage("cattv.player.accent") private var playerAccent = "follow"
     @AppStorage("cattv.danmaku.defaultOn") private var danmakuDefaultOn = true
     @AppStorage("cattv.playback.autoNext") private var autoNext = true
     @AppStorage("cattv.splash.text") private var splashText = "CatTV"
@@ -2410,7 +2966,7 @@ struct SettingsView: View {
                         Spacer()
                         Picker("", selection: Binding(
                             get: { appearanceMode },
-                            set: { appearanceMode = $0; appearance.bump() })) {
+                            set: { withAnimation(.easeInOut(duration: 0.45)) { appearanceMode = $0 } })) {
                             Text("深色").tag("dark")
                             Text("浅色").tag("light")
                             Text("跟随系统").tag("system")
@@ -2430,6 +2986,20 @@ struct SettingsView: View {
                         }
                         .pickerStyle(.segmented)
                         .frame(maxWidth: 300)
+                    }
+                    HStack {
+                        Text("海报入场动画").foregroundColor(Theme.text)
+                        Spacer()
+                        Picker("", selection: Binding(
+                            get: { posterEntrance },
+                            set: { posterEntrance = $0; PosterEntranceStore.reset(); appearance.bump() })) {
+                            Text("重力掉落").tag("gravity")
+                            Text("黑洞散开").tag("blackhole")
+                            Text("方块堆叠").tag("blocks")
+                            Text("关闭").tag("off")
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(maxWidth: 420)
                     }
                     Divider().background(Theme.text.opacity(0.1))
                     Text("应用图标（点图片更换，桌面图标跟着变）").foregroundColor(Theme.text)
@@ -2519,7 +3089,22 @@ struct SettingsView: View {
                 card(title: "播放", note: nil) {
                     Toggle("弹幕默认开启", isOn: $danmakuDefaultOn).foregroundColor(Theme.text)
                     Toggle("自动连播下一集（预留）", isOn: $autoNext).foregroundColor(Theme.text)
-                    Text("手势：双击左右快退/快进 10 秒，长按 2 倍速，横滑调进度，左半屏竖滑调亮度，右半屏竖滑调音量。播放器支持画中画小窗口与全屏。")
+                    HStack {
+                        Text("播放器主题色").foregroundColor(Theme.text)
+                        Spacer()
+                        Picker("", selection: $playerAccent) {
+                            Text("跟随主题").tag("follow")
+                            Text("竹绿").tag("green")
+                            Text("粉色").tag("pink")
+                            Text("蓝色").tag("blue")
+                            Text("紫色").tag("purple")
+                            Text("橙色").tag("orange")
+                            Text("红色").tag("red")
+                        }
+                        .pickerStyle(.menu)
+                        .accentColor(Theme.playerAccent)
+                    }
+                    Text("一指倍速：长按画面加速，横滑换挡（1.25x–3x），上滑锁定倍速，点按画面恢复。双击左右快退/快进 10 秒。直播和点播都支持小窗（画中画）与全屏。")
                         .font(.caption).foregroundColor(Theme.secondary)
                 }
     }
@@ -2534,7 +3119,7 @@ struct SettingsView: View {
                             Text("开发者：FeiXiaofei").font(.caption).foregroundColor(Theme.secondary)
                         }
                         Spacer()
-                        Text("2.7.0").foregroundColor(Theme.secondary)
+                        Text("2.8.0").foregroundColor(Theme.secondary)
                     }
                     Link(destination: URL(string: "https://github.com/Xiaofeiya520")!) {
                         HStack(spacing: 8) {
@@ -2930,6 +3515,23 @@ struct AddSourceView: View {
     var body: some View {
         NavigationView {
             Form {
+                Section(header: Text("粘贴配置导入"),
+                        footer: Text("复制 TVBox/FongMi JSON 链接、JSON 文本或 M3U 直播链接后，点下面按钮自动识别填入；也可以粘贴并直接导入。")) {
+                    Button {
+                        pasteFromClipboard(autoImport: false)
+                    } label: {
+                        Label("从剪贴板粘贴填入", systemImage: "doc.on.clipboard")
+                    }
+                    Button {
+                        pasteFromClipboard(autoImport: true)
+                    } label: {
+                        Label("粘贴并直接导入", systemImage: "square.and.arrow.down")
+                    }
+                    .disabled(importing)
+                    if let message = message, type != .tvbox {
+                        Text(message).font(.footnote).foregroundColor(.secondary)
+                    }
+                }
                 Section(header: Text("源类型")) {
                     Picker("类型", selection: $type) {
                         ForEach(SourceType.allCases.filter { $0 != .cloud }) { t in Text(t.rawValue).tag(t) }
@@ -3004,6 +3606,51 @@ struct AddSourceView: View {
         case .tvbox: return ""
         case .cloud: return "网盘源请到设置→网盘源单独添加"
         }
+    }
+
+    /// 粘贴配置导入：自动识别 JSON 文本 / JSON 链接 / M3U 直播链接
+    private func pasteFromClipboard(autoImport: Bool) {
+        let raw = UIPasteboard.general.string?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !raw.isEmpty else {
+            message = "剪贴板是空的，先复制配置链接或 JSON 文本再粘贴。"
+            return
+        }
+        if raw.hasPrefix("{") {
+            type = .tvbox
+            url = raw
+            if configName.trimmingCharacters(in: .whitespaces).isEmpty {
+                configName = "粘贴配置"
+            }
+            message = "已粘贴 JSON 配置文本，点「导入配置」完成导入。"
+            if autoImport { Task { await importTVBox() } }
+            return
+        }
+        let lines = raw.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { $0.hasPrefix("http://") || $0.hasPrefix("https://") }
+        guard !lines.isEmpty else {
+            message = "剪贴板内容不是 JSON 配置或链接，没有填入。"
+            return
+        }
+        if lines.count == 1, lines[0].lowercased().contains(".m3u") {
+            type = .live
+            url = lines[0]
+            if name.isEmpty { name = "粘贴直播" }
+            message = "已粘贴 M3U 直播链接。"
+            if autoImport {
+                store.add(name: name, url: url, type: .live)
+                successMessage = "已添加直播源「\(name)」，已经加进去了。"
+            }
+            return
+        }
+        type = .tvbox
+        url = lines.joined(separator: "\n")
+        if configName.trimmingCharacters(in: .whitespaces).isEmpty {
+            configName = "粘贴配置"
+        }
+        message = "已粘贴 \(lines.count) 个 JSON 配置链接，点「导入配置」完成导入。"
+        if autoImport { Task { await importTVBox() } }
     }
 
     private func importTVBox() async {
