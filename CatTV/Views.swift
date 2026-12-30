@@ -79,6 +79,10 @@ enum Theme {
         let cols = CGFloat(posterColumns)
         return max(96, (width - 32 - 14 * (cols - 1)) / cols)
     }
+    /// 叠摞大卡（片库/收藏/历史）：比海报墙格子大一圈，居中叠放
+    static var stackedPosterWidth: CGFloat {
+        min(max(posterCellWidth * 1.55, 210), UIScreen.main.bounds.width - 140)
+    }
 }
 
 /// 全局背景：素净纯色（v2.2 去掉粉粉渐变光斑，深浅色都素）
@@ -774,6 +778,8 @@ struct HomeView: View {
     @State private var continueIndex = 0
     @State private var continueDragX: CGFloat = 0
     @State private var continuePlayRecord: WatchRecord?
+    // 继续观看点击散开/拉开全部，收起回叠加（跟片库收藏一样）
+    @State private var continueExpanded = false
     @State private var refreshCounter = 0
 
     private var source: MediaSource? { store.currentCMS }
@@ -789,9 +795,10 @@ struct HomeView: View {
                     EmptySourceView(text: "还没有点播源")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    VStack(spacing: 0) {
-                        topBar
+                    // 源按钮悬浮右上角，不再占一整条顶部空白栏，海报直接顶上去
+                    ZStack(alignment: .topTrailing) {
                         content
+                        topBar
                     }
                 }
             }
@@ -830,11 +837,9 @@ struct HomeView: View {
         }
     }
 
-    // 顶部：已删除顶部分类行，只保留多源选择；搜索在单独导航（v3.2）
+    // 顶部：已删除顶部分类行，只保留多源选择悬浮按钮；搜索在单独导航（v3.3）
     private var topBar: some View {
-        HStack(spacing: 14) {
-            Spacer()
-            Button { showSourcePicker = true } label: {
+        Button { showSourcePicker = true } label: {
                 HStack(spacing: 5) {
                     if loading { ProgressView().scaleEffect(0.8).tint(Theme.accent) }
                     Image(systemName: store.sourceLocked ? "lock.fill" : "server.rack")
@@ -851,11 +856,10 @@ struct HomeView: View {
                 .overlay(Capsule().stroke(Theme.secondary.opacity(0.25), lineWidth: 1))
                 .contentShape(Capsule())
             }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(.ultraThinMaterial)
+        .buttonStyle(.plain)
+        .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
+        .padding(.top, 10)
+        .padding(.trailing, 16)
     }
 
     @ViewBuilder
@@ -900,14 +904,7 @@ struct HomeView: View {
                     }
                     .padding(12).background(.ultraThinMaterial).cornerRadius(12)
                 }
-                // 固定高度占位：刷新提示出现/消失不挤动下面内容
-                HStack(spacing: 8) {
-                    if loading && !recommend.isEmpty {
-                        ProgressView().scaleEffect(0.8).tint(Theme.accent)
-                        Text("正在刷新…").font(.caption).foregroundColor(Theme.accent)
-                    }
-                }
-                .frame(height: 18, alignment: .leading)
+                // 刷新中由右上角源按钮的转圈提示，不再留占位空白把海报顶下去
                 if !bannerItems.isEmpty {
                     banner
                 }
@@ -935,7 +932,7 @@ struct HomeView: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.top, 14)
+            .padding(.top, 8)
             .padding(.bottom, 150) // 胶囊导航避让，最后一排不被挡
         }
     }
@@ -1034,7 +1031,7 @@ struct HomeView: View {
 
     private var continueWatching: some View {
         // 继续观看叠加成一摞：当前在最前、后面的露边叠在后面；
-        // 不是展开全部，左右拉动当前卡片看后面的，点当前播放
+        // 左右拉动当前卡片看后面的；点击散开全部，收起回叠加
         let cardWidth = Theme.posterCellWidth
         let cardHeight = cardWidth * 1.5 + 36
         let visible = Array(orderedContinueRecords.prefix(4))
@@ -1043,11 +1040,26 @@ struct HomeView: View {
                 Text("继续观看").font(.title3.bold()).foregroundColor(Theme.text)
                 Text("\(history.records.count) 部").font(.caption).foregroundColor(Theme.secondary)
                 Spacer()
-                if history.records.count > 1 {
-                    Text("左右拉动 · 点当前播放")
+                if continueExpanded {
+                    Button {
+                        withAnimation(.spring(response: 0.5, dampingFraction: 0.82)) {
+                            continueExpanded = false
+                        }
+                    } label: {
+                        Label("收起", systemImage: "chevron.up")
+                            .font(.subheadline).foregroundColor(Theme.secondary)
+                            .padding(.horizontal, 14).padding(.vertical, 8)
+                            .liquidGlass(cornerRadius: 18)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Text("左右拉动 · 点击散开")
                         .font(.caption).foregroundColor(Theme.secondary)
                 }
             }
+            if continueExpanded {
+                expandedContinueGrid
+            } else {
             ZStack(alignment: .topLeading) {
                 ForEach(Array(visible.enumerated().reversed()), id: \.element.id) { depth, record in
                     continueCard(record, isCurrent: depth == 0)
@@ -1071,6 +1083,7 @@ struct HomeView: View {
                 Text("\(continueCurrentIndex + 1) / \(history.records.count)")
                     .font(.caption).foregroundColor(Theme.secondary)
                     .frame(maxWidth: .infinity, alignment: .center)
+            }
             }
         }
         .background(
@@ -1096,8 +1109,44 @@ struct HomeView: View {
         )
         .onChange(of: history.records.count) { count in
             if continueIndex >= count { continueIndex = max(0, count - 1) }
+            if count == 0 { continueExpanded = false }
             continueDragX = 0
         }
+    }
+
+    /// 继续观看散开：全部海报网格（液态玻璃卡），点海报播放，收起回叠加
+    private var expandedContinueGrid: some View {
+        LazyVGrid(columns: Theme.posterGrid, spacing: 18) {
+            ForEach(Array(history.records.enumerated()), id: \.element.id) { offset, record in
+                continueCard(record, isCurrent: false)
+                    .overlay(alignment: .topTrailing) {
+                        continueDeleteButton(record)
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture { continuePlayRecord = record }
+                    .transition(.scale(scale: 0.6).combined(with: .opacity))
+                    .animation(.spring(response: 0.5, dampingFraction: 0.8)
+                        .delay(Double(min(offset, 12)) * 0.03), value: history.records.count)
+            }
+        }
+    }
+
+    private func continueDeleteButton(_ record: WatchRecord) -> some View {
+        Button {
+            continueDragX = 0
+            history.remove(record)
+        } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: 15, weight: .bold))
+                .foregroundColor(Theme.isLight ? .black.opacity(0.75) : .white)
+                .frame(width: 36, height: 36)
+                .liquidGlass(cornerRadius: 18)
+                .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
+                .frame(width: 48, height: 48)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("删除继续观看")
     }
 
     @ViewBuilder
@@ -1127,7 +1176,12 @@ struct HomeView: View {
             card
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    if abs(continueDragX) < 8 { continuePlayRecord = record }
+                    // 点击散开/拉开全部（跟片库收藏一样），散开后点海报播放
+                    if abs(continueDragX) < 8 {
+                        withAnimation(.spring(response: 0.5, dampingFraction: 0.82)) {
+                            continueExpanded = true
+                        }
+                    }
                 }
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 14)
@@ -1154,21 +1208,7 @@ struct HomeView: View {
                         }
                 )
                 .overlay(alignment: .topTrailing) {
-                    Button {
-                        continueDragX = 0
-                        history.remove(record)
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundColor(Theme.isLight ? .black.opacity(0.75) : .white)
-                            .frame(width: 36, height: 36)
-                            .liquidGlass(cornerRadius: 18)
-                            .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
-                            .frame(width: 48, height: 48)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("删除继续观看")
+                    continueDeleteButton(record)
                 }
         } else {
             card
@@ -1232,7 +1272,7 @@ struct HomeView: View {
                     }
                 }
             }
-            .padding(16).padding(.bottom, 150)
+            .padding(.horizontal, 16).padding(.top, 58).padding(.bottom, 150)
             if listItems.isEmpty && !loading {
                 Text("没有找到内容").foregroundColor(Theme.secondary).padding(.top, 40)
             }
@@ -1919,10 +1959,10 @@ struct MineView: View {
                     } else {
                         stackedEntries(title: "片库", entries: filteredLibrary,
                                        index: $libraryIndex,
-                                       cardWidth: Theme.posterCellWidth,
-                                       cardHeight: Theme.posterCellWidth * 1.5 + 36,
+                                       cardWidth: Theme.stackedPosterWidth,
+                                       cardHeight: Theme.stackedPosterWidth * 1.5 + 36,
                                        onExpand: { libraryExpanded = true }) { entry in
-                            libraryCard(entry)
+                            libraryCard(entry, width: Theme.stackedPosterWidth)
                         }
                     }
                 }
@@ -1934,7 +1974,8 @@ struct MineView: View {
     }
 
     /// 叠摞当前卡：统一海报大小 + 收藏/历史徽标 + 历史进度条
-    private func libraryCard(_ entry: LibraryEntry) -> some View {
+    private func libraryCard(_ entry: LibraryEntry,
+                             width: CGFloat = Theme.posterCellWidth) -> some View {
         VodCell(item: VodItem(
             id: entry.fav?.vodID ?? entry.record?.vodID ?? entry.id,
             name: entry.name, pic: entry.pic, remarks: "", year: "", area: "",
@@ -1942,7 +1983,7 @@ struct MineView: View {
             typeName: [entry.subtitle, watchDateText(entry.date)]
                 .filter { !$0.isEmpty }.joined(separator: " · "),
             playFrom: "", playURL: ""))
-            .frame(width: Theme.posterCellWidth)
+            .frame(width: width)
             .overlay(alignment: .topTrailing) {
                 Text(entry.badge).font(.caption2.bold()).foregroundColor(.white)
                     .padding(.horizontal, 7).padding(.vertical, 3)
@@ -2026,7 +2067,7 @@ struct MineView: View {
                 Text("\(entries.count) 部").font(.caption).foregroundColor(Theme.secondary)
                 Spacer()
                 if entries.count > 1 {
-                    Text("左右拉动 · 点当前播放")
+                    Text(onExpand != nil ? "左右拉动 · 点击散开" : "左右拉动 · 点当前播放")
                         .font(.caption).foregroundColor(Theme.secondary)
                 }
             }
@@ -2045,6 +2086,28 @@ struct MineView: View {
                         .shadow(color: .black.opacity(0.25), radius: 10, y: 5)
                         .zIndex(Double(visible.count - depth))
                         .allowsHitTesting(depth == 0)
+                        .overlay(alignment: .topTrailing) {
+                            // 删除×贴当前海报右上角（跨在角上，不跑到屏幕左边）
+                            if depth == 0 {
+                                Button {
+                                    mineDragX = 0
+                                    if let fav = entry.fav { favorites.remove(fav) }
+                                    if let record = entry.record { history.remove(record) }
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 15, weight: .bold))
+                                        .foregroundColor(Theme.isLight ? .black.opacity(0.75) : .white)
+                                        .frame(width: 36, height: 36)
+                                        .liquidGlass(cornerRadius: 18)
+                                        .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
+                                        .frame(width: 48, height: 48)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .offset(x: 10, y: -10)
+                                .accessibilityLabel("删除当前影片")
+                            }
+                        }
                 }
             }
             .frame(width: cardWidth + 78, height: cardHeight + 21, alignment: .topLeading)
@@ -2084,30 +2147,6 @@ struct MineView: View {
                         }
                     }
             )
-            .overlay(alignment: .topLeading) {
-                if let entry = ordered.first {
-                    HStack {
-                        Spacer()
-                        Button {
-                            mineDragX = 0
-                            if let fav = entry.fav { favorites.remove(fav) }
-                            if let record = entry.record { history.remove(record) }
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 15, weight: .bold))
-                                .foregroundColor(Theme.isLight ? .black.opacity(0.75) : .white)
-                                .frame(width: 36, height: 36)
-                                .liquidGlass(cornerRadius: 18)
-                                .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
-                                .frame(width: 48, height: 48)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("删除当前影片")
-                    }
-                    .frame(width: cardWidth)
-                }
-            }
             if let entry = ordered.first {
                 VStack(spacing: 4) {
                     if entries.count > 1 {
@@ -2291,10 +2330,10 @@ struct MineView: View {
                     } else {
                         stackedEntries(title: "收藏", entries: favoriteEntries,
                                        index: $favoritesIndex,
-                                       cardWidth: Theme.posterCellWidth,
-                                       cardHeight: Theme.posterCellWidth * 1.5 + 36,
+                                       cardWidth: Theme.stackedPosterWidth,
+                                       cardHeight: Theme.stackedPosterWidth * 1.5 + 36,
                                        onExpand: { favoritesExpanded = true }) { entry in
-                            libraryCard(entry)
+                            libraryCard(entry, width: Theme.stackedPosterWidth)
                         }
                     }
                 }
@@ -2342,10 +2381,10 @@ struct MineView: View {
                     } else {
                         stackedEntries(title: "历史播放", entries: historyEntries,
                                        index: $historyIndex,
-                                       cardWidth: Theme.posterCellWidth,
-                                       cardHeight: Theme.posterCellWidth * 1.5 + 36,
+                                       cardWidth: Theme.stackedPosterWidth,
+                                       cardHeight: Theme.stackedPosterWidth * 1.5 + 36,
                                        onExpand: { historyExpanded = true }) { entry in
-                            libraryCard(entry)
+                            libraryCard(entry, width: Theme.stackedPosterWidth)
                         }
                     }
                 }
