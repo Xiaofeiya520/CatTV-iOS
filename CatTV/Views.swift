@@ -590,6 +590,9 @@ struct SourcePickerView: View {
                                 .buttonStyle(.plain)
                                 .disabled(store.sourceLocked)
                                 .opacity(store.sourceLocked ? 0.45 : 1)
+                                .listRowBackground(Color.clear.liquidGlass(cornerRadius: 12)
+                                    .padding(.vertical, 2))
+                                .listRowSeparator(.hidden)
                                 .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                     Button(role: .destructive) {
                                         store.delete(src)
@@ -610,7 +613,9 @@ struct SourcePickerView: View {
                 } label: {
                     Label(store.sourceLocked ? "解锁当前源" : "锁定当前源",
                           systemImage: store.sourceLocked ? "lock.open" : "lock.fill")
+                        .foregroundColor(Theme.text)
                         .frame(maxWidth: .infinity).padding(.vertical, 12)
+                        .liquidGlass(cornerRadius: 14)
                 }
                 .padding(.horizontal, 16).padding(.bottom, 16)
             }
@@ -3443,8 +3448,9 @@ struct SettingsView: View {
             }
             .buttonStyle(.plain)
         }
-        .padding(.vertical, 5)
-        .padding(.leading, 18)
+        .padding(.vertical, 8)
+        .padding(.horizontal, 12)
+        .liquidGlass(cornerRadius: 14)
         .contentShape(Rectangle())
     }
 }

@@ -983,8 +983,16 @@ struct PlayPageView: View {
                 if let label = lineLabels[group.name] {
                     Text(label).font(.caption2.bold()).foregroundColor(Theme.accent)
                         .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Theme.accent.opacity(0.16)).cornerRadius(5)
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .liquidGlass(cornerRadius: 8)
+                }
+                // 延迟后面显示当前选取的源
+                let currentSourceName = effectiveSource?.name ?? shown.sourceName
+                if !currentSourceName.isEmpty {
+                    Text(currentSourceName).font(.caption2.bold()).foregroundColor(.white)
+                        .lineLimit(1)
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .liquidGlass(cornerRadius: 8)
                 }
                 Spacer(minLength: 4)
                 if pageCount > 1 {
@@ -994,7 +1002,7 @@ struct PlayPageView: View {
                         Image(systemName: "chevron.left")
                             .font(.caption.bold())
                             .frame(width: 30, height: 26)
-                            .background(Theme.cardLight).cornerRadius(8)
+                            .liquidGlass(cornerRadius: 8)
                     }
                     .buttonStyle(.plain).disabled(page == 0)
                     .opacity(page == 0 ? 0.35 : 1)
@@ -1007,7 +1015,7 @@ struct PlayPageView: View {
                         Image(systemName: "chevron.right")
                             .font(.caption.bold())
                             .frame(width: 30, height: 26)
-                            .background(Theme.cardLight).cornerRadius(8)
+                            .liquidGlass(cornerRadius: 8)
                     }
                     .buttonStyle(.plain).disabled(page >= pageCount - 1)
                     .opacity(page >= pageCount - 1 ? 0.35 : 1)
@@ -1027,10 +1035,10 @@ struct PlayPageView: View {
                                         Text(label).font(.caption2.bold())
                                     }
                                 }
-                                .foregroundColor(index == groupIndex ? .black : .white)
+                                .foregroundColor(.white)
                                 .padding(.horizontal, 10).padding(.vertical, 6)
-                                .background(index == groupIndex ? Theme.accent : Theme.cardLight)
-                                .cornerRadius(9)
+                                .background(index == groupIndex ? Theme.accent.opacity(0.45) : Color.clear)
+                                .liquidGlass(cornerRadius: 9)
                             }
                             .buttonStyle(.plain)
                         }
@@ -1044,11 +1052,12 @@ struct PlayPageView: View {
                         selectEpisode(index)
                     } label: {
                         Text(episodeShortName(ep.name, index: index))
-                            .font(.subheadline).lineLimit(1).minimumScaleFactor(0.7)
-                            .foregroundColor(index == episodeIndex ? .black : .white)
+                            .font(index == episodeIndex ? .subheadline.bold() : .subheadline)
+                            .lineLimit(1).minimumScaleFactor(0.7)
+                            .foregroundColor(.white)
                             .frame(maxWidth: .infinity).padding(.vertical, 11)
-                            .background(index == episodeIndex ? Theme.accent : Theme.cardLight)
-                            .cornerRadius(9)
+                            .background(index == episodeIndex ? Theme.accent.opacity(0.45) : Color.clear)
+                            .liquidGlass(cornerRadius: 9)
                     }
                     .buttonStyle(.plain)
                 }
