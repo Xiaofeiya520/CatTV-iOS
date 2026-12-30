@@ -1169,7 +1169,7 @@ struct HomeView: View {
                 Text("\(history.records.count) 部").font(.caption).foregroundColor(Theme.secondary)
                 Spacer()
                 if history.records.count > 1 {
-                    Text(onExpand != nil ? "左右拉动 · 点击散开" : "左右拉动 · 点当前播放")
+                    Text("左右拉动 · 点当前播放")
                         .font(.caption).foregroundColor(Theme.secondary)
                 }
             }
