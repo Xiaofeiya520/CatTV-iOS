@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>CatTV 下载</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    min-height: 100vh;
+    display: flex; align-items: center; justify-content: center;
+    padding: 24px 16px;
+    background: linear-gradient(160deg, #1b2a4a 0%, #0d1526 55%, #101a30 100%);
+    color: #f2f5fb;
+  }
+  .card {
+    width: 100%; max-width: 420px;
+    padding: 36px 28px 28px;
+    text-align: center;
+    background: rgba(255,255,255,.08);
+    border: 1px solid rgba(255,255,255,.18);
+    border-radius: 28px;
+    backdrop-filter: blur(18px) saturate(160%);
+    -webkit-backdrop-filter: blur(18px) saturate(160%);
+    box-shadow: 0 24px 60px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.25);
+  }
+  .icon {
+    width: 96px; height: 96px; margin: 0 auto 18px;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 44px; font-weight: 700; letter-spacing: .5px;
+    color: #fff;
+    background: linear-gradient(145deg, #4da3ff, #2563eb);
+    border: 1px solid rgba(255,255,255,.35);
+    border-radius: 24px;
+    box-shadow: 0 14px 34px rgba(37,99,235,.5), inset 0 1px 0 rgba(255,255,255,.5);
+  }
+  h1 { font-size: 30px; font-weight: 700; }
+  .version { margin-top: 6px; font-size: 14px; color: rgba(242,245,251,.65); }
+  .install {
+    display: block; margin: 28px 0 8px;
+    padding: 16px; border-radius: 999px;
+    font-size: 18px; font-weight: 600; text-decoration: none; color: #fff;
+    background: linear-gradient(145deg, rgba(255,255,255,.28), rgba(255,255,255,.10));
+    border: 1px solid rgba(255,255,255,.45);
+    box-shadow: 0 10px 28px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.55);
+    backdrop-filter: blur(12px) saturate(160%);
+    -webkit-backdrop-filter: blur(12px) saturate(160%);
+  }
+  .install:active { transform: scale(.98); }
+  .hint { font-size: 13px; color: rgba(242,245,251,.6); }
+  .steps {
+    margin-top: 26px; padding: 18px;
+    text-align: left; font-size: 14px; line-height: 1.9;
+    background: rgba(255,255,255,.06);
+    border: 1px solid rgba(255,255,255,.12);
+    border-radius: 18px;
+  }
+  .steps b { color: #fff; }
+  .steps ol { padding-left: 20px; }
+  .direct { display: inline-block; margin-top: 20px; font-size: 13px; color: rgba(242,245,251,.55); }
+</style>
+</head>
+<body>
+  <main class="card">
+    <div class="icon">Cat</div>
+    <h1>CatTV</h1>
+    <p class="version">iOS / iPadOS 15+ · 版本 <!--VERSION-->4.9.0<!--/VERSION--></p>
+
+    <a class="install" href="itms-services://?action=download-manifest&amp;url=https%3A%2F%2Fxiaofeiya520.github.io%2FCatTV-iOS%2Fdownload%2Fmanifest.plist">点此安装</a>
+    <p class="hint">请用 Safari 打开本页再点安装</p>
+
+    <div class="steps">
+      <b>安装步骤</b>
+      <ol>
+        <li>点上面的「点此安装」，弹窗选「安装」</li>
+        <li>回到桌面等 CatTV 下载完成</li>
+        <li>第一次打开若提示未受信任：打开 <b>设置 → 通用 → VPN 与设备管理</b>，点企业开发者名称，再点「信任」</li>
+        <li>装过自签版的，先删掉旧版再装（收藏和历史会一起删掉）</li>
+      </ol>
+    </div>
+
+    <a class="direct" href="https://github.com/Xiaofeiya520/CatTV-iOS/releases/download/enterprise-latest/CatTV-enterprise.ipa">直接下载 IPA 文件</a>
+  </main>
+</body>
+</html>
