@@ -49,6 +49,29 @@ final class SourceStore: ObservableObject {
         } else if let id = selectedCMSID {
             selectedCMSIDs = [id]
         }
+        seedPandaBuiltin()
+    }
+
+    /// Panda 内置源：首次自动添加并选取（不用加源就有源）；用户删掉后不再加回
+    private func seedPandaBuiltin() {
+        let flag = "cattv.builtinSeeded.v22"
+        guard !UserDefaults.standard.bool(forKey: flag) else { return }
+        UserDefaults.standard.set(true, forKey: flag)
+        var added: [UUID] = []
+        for builtin in PandaBuiltin.all {
+            let url = "drpy://" + builtin.key
+            if let existing = sources.first(where: { $0.url == url }) {
+                added.append(existing.id)
+            } else {
+                let source = MediaSource(name: builtin.name, url: url, type: .cms)
+                sources.append(source)
+                added.append(source.id)
+            }
+        }
+        if !added.isEmpty {
+            selectedCMSIDs.formUnion(added)
+            if selectedCMSID == nil { selectedCMSID = added.first }
+        }
     }
 
     var cmsSources: [MediaSource] { sources.filter { $0.type == .cms && $0.enabled && !$0.stale } }

@@ -3,11 +3,16 @@ import AVKit
 import AVFoundation
 import MediaPlayer
 import UIKit
-import KSPlayer
+import WebKit
 
-// MARK: - 播放控制
+// MARK: - 网页播放器（照 PandaTv 项目播放器做：WKWebView + HTML5 video + Panda 式控件）
+//
+// PandaTv 的播放器是网页播放器（React + <video>，iOS 上走原生 HLS）。
+// CatTV v2.2 改用同样的路线：WKWebView 内嵌播放页，控件布局照 Panda 参考图：
+// 左上返回+片名集数、右上投屏、底部进度条/暂停/时间、右下倍速/线路/弹幕/全屏，
+// 线路抽屉仍是原生右侧抽屉。进度/结束/错误经 JS 桥回传 Swift。
 
-final class PlayerController: NSObject, ObservableObject {
+final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler {
     @Published var isPlaying = false
     @Published var current: Double = 0
     @Published var duration: Double = 0
@@ -20,22 +25,35 @@ final class PlayerController: NSObject, ObservableObject {
     @Published var subtitleOn = true
     @Published var subtitles: [SubtitleCue] = []
     var onFailure: ((String) -> Void)?
-    var onEnded: (() -> Void)? // 播放完回调（自动下一集）
+    var onEnded: (() -> Void)?
     var onProgress: ((Double, Double) -> Void)?
+    var onBackRequest: (() -> Void)?
+    var onLinesRequest: (() -> Void)?
+    var title: String = ""
+    var showBack: Bool = false
+    var showLines: Bool = false
+
     private var failureFired = false
     private var endedFired = false
     private var triedWithoutReferer = false
     private var lastURLString = ""
     private var lastResumeAt: Double = 0
+    private var lastHeaders: [String: String] = [:]
     private var watchdog: DispatchWorkItem?
-    private var pollTimer: Timer?
     private var stopped = false
+    private var pageReady = false
+    private var pendingLoad: (() -> Void)?
 
-    /// KSPlayer 内核视图（点播+直播共用，含原生手势/暂停/进度控件，暂停即时响应）
-    let ksView: IOSVideoPlayerView = {
-        KSOptions.secondPlayerType = KSMEPlayer.self // AVPlayer 播不了自动切 FFmpeg 内核
-        let view = IOSVideoPlayerView()
+    lazy var webView: WKWebView = {
+        let config = WKWebViewConfiguration()
+        config.allowsInlineMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = []
+        config.userContentController.add(self, name: "player")
+        let view = WKWebView(frame: .zero, configuration: config)
         view.backgroundColor = .black
+        view.isOpaque = false
+        view.scrollView.isScrollEnabled = false
+        view.customUserAgent = Net.ua
         return view
     }()
 
@@ -43,104 +61,107 @@ final class PlayerController: NSObject, ObservableObject {
         super.init()
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-            self?.poll()
+    }
+
+    private func ensurePage(referer: String?) {
+        // 以 Referer 主机为 baseURL 加载播放页，媒体请求带上对应来源
+        let base = referer.flatMap { URL(string: $0) }
+        pageReady = false
+        webView.loadHTMLString(Self.playerHTML, baseURL: base)
+        // loadHTMLString 无完成回调轮询，延迟执行 pending
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self = self else { return }
+            self.pageReady = true
+            let pending = self.pendingLoad
+            self.pendingLoad = nil
+            pending?()
         }
     }
 
-    private func poll() {
-        if stopped {
-            // 已退出播放页：绝不让声音在首页继续响
-            if ksView.playerLayer?.state.isPlaying == true {
-                ksView.pause()
-                ksView.playerLayer?.pause()
-            }
-            isPlaying = false
-            return
-        }
-        // 全屏返回后画面尺寸自恢复：ksView 始终填满父容器，避免黑屏只剩声音
-        if let parent = ksView.superview, ksView.frame != parent.bounds, parent.bounds.width > 0 {
-            ksView.frame = parent.bounds
-            ksView.setNeedsLayout()
-        }
-        guard let layer = ksView.playerLayer else { return }
-        let player = layer.player
-        current = player.currentPlaybackTime.isFinite ? player.currentPlaybackTime : 0
-        duration = player.duration.isFinite ? player.duration : 0
-        isPlaying = layer.state.isPlaying
-        if isPlaying && isLoading {
-            isLoading = false
-            errorText = nil
-        }
-        if layer.state == .playedToTheEnd, !endedFired {
-            endedFired = true
-            isPlaying = false
-            onEnded?()
-        } else if layer.state == .error, isLoading {
-            fail("播放失败，线路无响应或格式不支持")
-        }
+    private func js(_ script: String) {
+        webView.evaluateJavaScript(script, completionHandler: nil)
+    }
+
+    private static func jsString(_ value: String) -> String {
+        let data = (try? JSONSerialization.data(withJSONObject: [value])) ?? Data()
+        let text = String(data: data, encoding: .utf8) ?? "[\"\"]"
+        return String(text.dropFirst().dropLast())
     }
 
     func load(urlString: String, resumeAt: Double = 0) {
-        load(urlString: urlString, resumeAt: resumeAt, useReferer: true)
-    }
-
-    private func load(urlString: String, resumeAt: Double, useReferer: Bool) {
         stopped = false
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-        try? AVAudioSession.sharedInstance().setActive(true)
         errorText = nil
         failureFired = false
         endedFired = false
         isLoading = true
         lastURLString = urlString
         lastResumeAt = resumeAt
-        if useReferer { triedWithoutReferer = false }
+        triedWithoutReferer = false
+        if urlString.hasPrefix("drpyplay://") {
+            // Panda 内置源集地址：先经脚本 lazy 解析真实媒体地址
+            Task {
+                do {
+                    let resolved = try await CMSService.resolveDrpyPlay(urlString)
+                    await MainActor.run {
+                        guard !self.stopped, self.lastURLString == urlString else { return }
+                        self.lastHeaders = resolved.headers
+                        self.loadResolved(urlString: resolved.url, resumeAt: resumeAt,
+                                          referer: resolved.headers["Referer"]
+                                              ?? resolved.headers["referer"])
+                    }
+                } catch {
+                    await MainActor.run {
+                        guard !self.stopped else { return }
+                        self.isLoading = false
+                        self.errorText = error.localizedDescription
+                        if !self.failureFired {
+                            self.failureFired = true
+                            self.onFailure?(error.localizedDescription)
+                        }
+                    }
+                }
+            }
+            return
+        }
+        loadResolved(urlString: urlString, resumeAt: resumeAt, referer: nil)
+    }
+
+    private func loadResolved(urlString: String, resumeAt: Double, referer: String?) {
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed) ?? URL(string: trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "") else {
+        guard let url = URL(string: trimmed)
+                ?? URL(string: trimmed.addingPercentEncoding(
+                    withAllowedCharacters: .urlQueryAllowed) ?? "") else {
             fail("播放地址无效：\(trimmed.prefix(60))")
             return
         }
-        let options = KSOptions()
-        // 流畅优化：秒开起播、起播缓冲小、预缓冲大、拖动不精确 seek 更跟手
-        options.isSecondOpen = true
-        options.isAccurateSeek = false
-        options.preferredForwardBufferDuration = 3
-        options.maxBufferDuration = 60
-        options.userAgent = Net.ua
-        if useReferer, let host = url.host {
-            options.appendHeader(["Referer": "https://\(host)/", "User-Agent": Net.ua])
-        } else {
-            options.appendHeader(["User-Agent": Net.ua])
+        let effectiveReferer = triedWithoutReferer ? nil
+            : (referer ?? url.host.map { "https://\($0)/" })
+        let isMedia = CMSService.isDirectMedia(trimmed)
+            || trimmed.lowercased().contains(".m3u8")
+        ensurePage(referer: effectiveReferer)
+        pendingLoad = { [weak self] in
+            guard let self = self, !self.stopped else { return }
+            if isMedia {
+                self.js("window.__load(\(Self.jsString(url.absoluteString)), \(resumeAt), "
+                        + "\(self.rate), \(Self.jsString(self.title)), "
+                        + "\(self.showBack), \(self.showLines), \(self.danmakuOn))")
+            } else {
+                // 非直链（解析页）：整页加载，用户可在网页内播放
+                var request = URLRequest(url: url)
+                request.setValue(Net.ua, forHTTPHeaderField: "User-Agent")
+                self.webView.load(request)
+                self.isLoading = false
+            }
         }
-        if resumeAt > 5 { options.startPlayTime = resumeAt }
-        options.startPlayRate = rate
-        // 进度条跟播放同步：KSPlayer 时间回调直接驱动 current/duration，不靠轮询猜
-        ksView.playTimeDidChange = { [weak self] currentTime, totalTime in
-            guard let self = self else { return }
-            // 节流 UI 刷新，避免进度回调太密拖卡画面；进度条仍跟得上
-            if currentTime.isFinite, abs(currentTime - self.current) >= 0.25 { self.current = currentTime }
-            if totalTime.isFinite, totalTime > 0, abs(totalTime - self.duration) >= 0.5 { self.duration = totalTime }
-        }
-        ksView.set(url: url, options: options)
-        ksView.play() // 明确起播，不只依赖 isAutoPlay 默认值
         isPlaying = true
         setupRemoteCommands()
-        // 看门狗：25 秒还没出画面且不在缓冲，判定失败触发自动换线路
         watchdog?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            guard let self = self, self.isLoading else { return }
-            let state = self.ksView.playerLayer?.state
-            if self.current <= 0, state != .buffering, state != .bufferFinished, state != .readyToPlay {
+            guard let self = self, self.isLoading, !self.stopped else { return }
+            if self.current <= 0 {
                 self.fail("加载超时，线路无响应")
-            } else if self.current <= 0 {
-                // 还在缓冲，再等 15 秒
-                let retry = DispatchWorkItem { [weak self] in
-                    guard let self = self, self.isLoading, self.current <= 0 else { return }
-                    self.fail("加载超时，线路无响应")
-                }
-                self.watchdog = retry
-                DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: retry)
             }
         }
         watchdog = work
@@ -149,10 +170,11 @@ final class PlayerController: NSObject, ObservableObject {
 
     private func fail(_ message: String) {
         guard !stopped else { return }
-        // 部分直播 CDN 带 Referer 反而无响应，去掉 Referer 重试一次再报失败换线路
-        if !triedWithoutReferer, !lastURLString.isEmpty {
+        if !triedWithoutReferer, !lastURLString.isEmpty,
+           !lastURLString.hasPrefix("drpyplay://") {
             triedWithoutReferer = true
-            load(urlString: lastURLString, resumeAt: lastResumeAt, useReferer: false)
+            isLoading = true
+            loadResolved(urlString: lastURLString, resumeAt: lastResumeAt, referer: nil)
             return
         }
         isLoading = false
@@ -160,6 +182,63 @@ final class PlayerController: NSObject, ObservableObject {
         guard !failureFired else { return }
         failureFired = true
         onFailure?(message)
+    }
+
+    // MARK: JS 桥回传
+
+    func userContentController(_ userContentController: WKUserContentController,
+                               didReceive message: WKScriptMessage) {
+        guard let body = message.body as? [String: Any],
+              let type = body["type"] as? String else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            if let current = body["current"] as? NSNumber, current.doubleValue.isFinite {
+                self.current = current.doubleValue
+            }
+            if let duration = body["duration"] as? NSNumber, duration.doubleValue > 0 {
+                self.duration = duration.doubleValue
+            }
+            if let playing = body["playing"] as? Bool { self.isPlaying = playing }
+            switch type {
+            case "ready":
+                self.isLoading = false
+                self.errorText = nil
+            case "loading":
+                if self.current <= 0 { self.isLoading = true }
+            case "ended":
+                if !self.endedFired {
+                    self.endedFired = true
+                    self.isPlaying = false
+                    self.onEnded?()
+                }
+            case "error":
+                if self.isLoading {
+                    self.fail("播放失败，线路无响应或格式不支持")
+                }
+            case "back":
+                self.onBackRequest?()
+            case "lines":
+                self.onLinesRequest?()
+            case "danmaku":
+                if let on = body["on"] as? Bool { self.danmakuOn = on }
+            case "rate":
+                if let rate = body["rate"] as? NSNumber { self.rate = rate.floatValue }
+            default:
+                break
+            }
+        }
+    }
+
+    func syncChrome(title: String, showBack: Bool, showLines: Bool) {
+        let titleChanged = title != self.title
+        let linesChanged = showLines != self.showLines
+        self.title = title
+        self.showBack = showBack
+        self.showLines = showLines
+        if pageReady {
+            if titleChanged { js("window.__setTitle(\(Self.jsString(title)))") }
+            if linesChanged { js("window.__setLinesVisible(\(showLines))") }
+        }
     }
 
     func loadSubtitle(urlString: String) {
@@ -188,8 +267,8 @@ final class PlayerController: NSObject, ObservableObject {
         center.pauseCommand.removeTarget(nil)
         center.skipForwardCommand.removeTarget(nil)
         center.skipBackwardCommand.removeTarget(nil)
-        center.playCommand.addTarget { [weak self] _ in self?.ksView.playerLayer?.play(); return .success }
-        center.pauseCommand.addTarget { [weak self] _ in self?.ksView.playerLayer?.pause(); return .success }
+        center.playCommand.addTarget { [weak self] _ in self?.js("window.__play()"); return .success }
+        center.pauseCommand.addTarget { [weak self] _ in self?.js("window.__pause()"); return .success }
         center.skipForwardCommand.preferredIntervals = [10]
         center.skipBackwardCommand.preferredIntervals = [10]
         center.skipForwardCommand.addTarget { [weak self] _ in self?.seek(by: 10); return .success }
@@ -198,13 +277,13 @@ final class PlayerController: NSObject, ObservableObject {
 
     func toggle() {
         guard !stopped else { return }
-        if isPlaying { ksView.pause(); isPlaying = false }
-        else { ksView.play(); isPlaying = true }
+        if isPlaying { js("window.__pause()"); isPlaying = false }
+        else { js("window.__play()"); isPlaying = true }
     }
 
     func seek(to seconds: Double) {
         let target = max(0, duration > 0 ? min(seconds, duration) : seconds)
-        ksView.playerLayer?.seek(time: target, autoPlay: true) { _ in }
+        js("window.__seek(\(target))")
         current = target
     }
 
@@ -212,22 +291,20 @@ final class PlayerController: NSObject, ObservableObject {
 
     func setRate(_ newRate: Float) {
         rate = newRate
-        ksView.playerLayer?.player.playbackRate = newRate
+        js("window.__setRate(\(newRate))")
     }
 
-    func startPiP() {
-        ksView.playerLayer?.isPipActive = true
-    }
+    func startPiP() { js("window.__pip()") }
 
     func stop() {
-        // 退出播放页彻底停声：取消看门狗重试、暂停两层播放器、清回调与锁屏信息
+        // 退出播放页彻底停声
         stopped = true
         watchdog?.cancel(); watchdog = nil
+        pendingLoad = nil
         onProgress?(current, duration)
         onFailure = nil
         onEnded = nil
-        ksView.pause()
-        ksView.playerLayer?.pause()
+        js("window.__stop()")
         isPlaying = false
         isLoading = false
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -253,7 +330,6 @@ final class PlayerController: NSObject, ObservableObject {
         }
     }
 }
-
 
 // MARK: - 视频层 + 投屏按钮
 
@@ -321,9 +397,8 @@ struct DanmakuOverlay: View {
 
 // MARK: - 播放画面 + 控件 + 手势
 
-/// 承载 KSPlayer 视图的容器：ksView 只被挂进当前容器，
-/// 全屏退出后内嵌容器重新挂载它，避免画面黑屏只剩声音
-final class KSContainerView: UIView {
+/// 承载网页播放器 WKWebView 的容器
+final class WebContainerView: UIView {
     weak var hosted: UIView?
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -331,33 +406,30 @@ final class KSContainerView: UIView {
     }
 }
 
-struct KSPlayerSurfaceView: UIViewRepresentable {
+struct WebPlayerSurfaceView: UIViewRepresentable {
     var controller: PlayerController
     var onBack: (() -> Void)? = nil
-    func makeUIView(context: Context) -> KSContainerView {
-        let container = KSContainerView()
+    func makeUIView(context: Context) -> WebContainerView {
+        let container = WebContainerView()
         container.backgroundColor = .black
         attach(to: container)
         return container
     }
-    func updateUIView(_ container: KSContainerView, context: Context) {
+    func updateUIView(_ container: WebContainerView, context: Context) {
         attach(to: container)
     }
-    private func attach(to container: KSContainerView) {
-        let ksView = controller.ksView
-        ksView.backBlock = onBack
-        ksView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        if ksView.superview !== container {
-            ksView.removeFromSuperview()
-            container.addSubview(ksView)
+    private func attach(to container: WebContainerView) {
+        let webView = controller.webView
+        webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        if webView.superview !== container {
+            webView.removeFromSuperview()
+            container.addSubview(webView)
         }
-        container.hosted = ksView
-        ksView.frame = container.bounds
-        ksView.setNeedsLayout()
-        ksView.layoutIfNeeded()
+        container.hosted = webView
+        webView.frame = container.bounds
     }
     @available(iOS 16.0, *)
-    func sizeThatFits(_ proposal: ProposedViewSize, uiView: KSContainerView, context: Context) -> CGSize? {
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: WebContainerView, context: Context) -> CGSize? {
         CGSize(width: proposal.width ?? 320, height: proposal.height ?? 180)
     }
 }
@@ -392,7 +464,7 @@ struct PlayerSurface: View {
     var body: some View {
         ZStack {
             Color.black
-            KSPlayerSurfaceView(controller: controller, onBack: onBack)
+            WebPlayerSurfaceView(controller: controller, onBack: onBack)
             DanmakuOverlay(controller: controller)
             VStack {
                 Spacer()
@@ -423,73 +495,25 @@ struct PlayerSurface: View {
                 .padding(.horizontal, 30)
                 .allowsHitTesting(false)
             }
-            // Panda 式布局（照参考图独立实现）：左上返回+片名集数、右上投屏、
-            // 底部原生进度/暂停/时间、右下倍速/线路/弹幕/全屏纯文字、右侧线路抽屉
-            VStack {
-                HStack(alignment: .center, spacing: 8) {
-                    // 只留 KSPlayer 自带的一个返回按钮，片名紧跟其后（无胶囊底）
-                    Text(title).font(.subheadline).foregroundColor(.white.opacity(0.92))
-                        .lineLimit(1).truncationMode(.tail)
-                        .layoutPriority(1)
-                        .padding(.leading, onBack == nil ? 2 : 46)
-                    Spacer(minLength: 8)
-                    HStack(spacing: 4) {
-                        RoutePicker().frame(width: 30, height: 30)
-                        Text("投屏").font(.subheadline).foregroundColor(.white.opacity(0.92))
-                    }
-                }
-                Spacer()
-                HStack(spacing: 22) {
-                    Spacer()
-                    Menu {
-                        ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0], id: \.self) { r in
-                            Button("\(r, specifier: "%.2g")x") { controller.setRate(Float(r)) }
-                        }
-                    } label: {
-                        Text(controller.rate == 1.0 ? "倍速" : String(format: "%.2gx", controller.rate))
-                            .font(.subheadline).foregroundColor(.white.opacity(0.92))
-                            .frame(minWidth: 44, minHeight: 40).contentShape(Rectangle())
-                    }
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.22)) { showSourceDrawer.toggle() }
-                    } label: {
-                        Text("线路").font(.subheadline)
-                            .foregroundColor(.white)
-                            .frame(width: 52, height: 40)
-                            .background(showSourceDrawer ? Color.white.opacity(0.22) : Color.clear)
-                            .clipShape(Circle()).contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    Button { controller.danmakuOn.toggle() } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: controller.danmakuOn ? "text.bubble.fill" : "text.bubble")
-                            Text("弹幕")
-                        }
-                        .font(.subheadline)
-                        .foregroundColor(controller.danmakuOn ? .white : .white.opacity(0.55))
-                        .frame(minWidth: 58, minHeight: 40).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    if onFullscreen != nil {
-                        Button { onFullscreen?() } label: {
-                            Image(systemName: isFullscreen
-                                  ? "arrow.down.right.and.arrow.up.left"
-                                  : "arrow.up.left.and.arrow.down.right")
-                                .font(.subheadline).foregroundColor(.white.opacity(0.92))
-                                .frame(width: 44, height: 40).contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.bottom, 46)
-            }
-            .padding(.horizontal, 14).padding(.top, 10)
             if showSourceDrawer {
                 sourceDrawer
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
         .animation(.easeInOut(duration: 0.22), value: showSourceDrawer)
+        .onAppear { wireController() }
+        .onChange(of: title) { _ in wireController() }
+        .onChange(of: sourceOptions.count) { _ in wireController() }
+    }
+
+    /// 网页播放器控件（返回/线路/弹幕/倍速/全屏）在 HTML 里，回调接回原生抽屉与返回
+    private func wireController() {
+        controller.onBackRequest = onBack
+        controller.onLinesRequest = {
+            withAnimation(.easeInOut(duration: 0.22)) { showSourceDrawer.toggle() }
+        }
+        controller.syncChrome(title: title, showBack: onBack != nil,
+                              showLines: !lineNames.isEmpty || !sourceOptions.isEmpty)
     }
 
     /// 右侧线路抽屉（照 Panda 参考图独立实现）：标题「线路」+ 关闭，
@@ -933,7 +957,7 @@ struct PlayPageView: View {
                 HStack(alignment: .top, spacing: 12) {
                     ForEach(related.prefix(10)) { rel in
                         NavigationLink(destination: PlayPageView(item: rel, source: source)) {
-                            VodCell(item: rel).frame(width: 110, alignment: .leading).clipped()
+                            VodCell(item: rel).frame(width: Theme.posterCellWidth, alignment: .leading).clipped()
                         }
                         .buttonStyle(.plain)
                     }
@@ -1325,4 +1349,210 @@ struct SimplePlayerView: View {
             controller.stop()
         }
     }
+}
+
+
+extension PlayerController {
+    static let playerHTML = ##"""
+<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<style>
+*{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{width:100%;height:100%;background:#000;overflow:hidden;font-family:-apple-system,"PingFang SC",sans-serif;color:#fff}
+#wrap{position:relative;width:100%;height:100%;background:#000}
+video{width:100%;height:100%;object-fit:contain;background:#000;display:block}
+.bar{position:absolute;left:0;right:0;z-index:5;transition:opacity .25s}
+#top{top:0;display:flex;align-items:center;gap:10px;padding:12px 16px 22px;
+ background:linear-gradient(rgba(0,0,0,.55),transparent)}
+#back{font-size:30px;line-height:1;padding:2px 10px 6px 0;cursor:pointer}
+#title{flex:1;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:.95}
+.btn{font-size:15px;padding:8px 10px;cursor:pointer;opacity:.95;white-space:nowrap;border-radius:50%}
+.btn:active{background:rgba(255,255,255,.22)}
+#bottom{bottom:0;padding:26px 16px 8px;background:linear-gradient(transparent,rgba(0,0,0,.6))}
+#progress{width:100%;height:22px;-webkit-appearance:none;appearance:none;background:transparent;cursor:pointer}
+#progress::-webkit-slider-runnable-track{height:3px;background:linear-gradient(to right,#fff var(--fill,0%),rgba(255,255,255,.35) var(--fill,0%));border-radius:2px}
+#progress::-webkit-slider-thumb{-webkit-appearance:none;width:15px;height:15px;border-radius:50%;background:#fff;margin-top:-6px;box-shadow:0 1px 4px rgba(0,0,0,.6)}
+#row{display:flex;align-items:center;gap:6px}
+#play{font-size:19px;width:44px;text-align:center}
+#time{font-size:14px;opacity:.9;margin-right:auto}
+#spinner{position:absolute;left:50%;top:50%;width:44px;height:44px;margin:-22px 0 0 -22px;z-index:4;
+ border:4px solid rgba(255,255,255,.25);border-top-color:#fff;border-radius:50%;animation:spin 0.9s linear infinite;display:none}
+@keyframes spin{to{transform:rotate(360deg)}}
+#speedMenu{position:absolute;right:120px;bottom:86px;z-index:6;background:rgba(20,22,28,.96);border-radius:12px;
+ padding:6px 0;display:none;min-width:96px}
+#speedMenu div{padding:10px 20px;font-size:15px;text-align:center;cursor:pointer}
+#speedMenu div.on{color:#2ee59d}
+.hidden{opacity:0;pointer-events:none}
+.off{opacity:.5}
+</style></head><body>
+<div id="wrap">
+<video id="v" playsinline webkit-playsinline x-webkit-airplay="allow" preload="auto"></video>
+<div id="spinner"></div>
+<div class="bar" id="top">
+  <div id="back">&#8249;</div>
+  <div id="title"></div>
+  <div class="btn" id="cast">&#128225; 投屏</div>
+</div>
+<div class="bar" id="bottom">
+  <input id="progress" type="range" min="0" max="1000" value="0">
+  <div id="row">
+    <div class="btn" id="play">&#10073;&#10073;</div>
+    <div id="time">00:00 / 00:00</div>
+    <div class="btn" id="speed">倍速</div>
+    <div class="btn" id="lines">线路</div>
+    <div class="btn" id="danmaku">&#128172; 弹幕</div>
+    <div class="btn" id="full">&#9974;</div>
+  </div>
+</div>
+<div id="speedMenu"></div>
+</div>
+<script>
+var v=document.getElementById('v'),wrap=document.getElementById('wrap');
+var topBar=document.getElementById('top'),bottomBar=document.getElementById('bottom');
+var playBtn=document.getElementById('play'),timeEl=document.getElementById('time');
+var progress=document.getElementById('progress'),spinner=document.getElementById('spinner');
+var titleEl=document.getElementById('title'),speedBtn=document.getElementById('speed');
+var danmakuBtn=document.getElementById('danmaku'),speedMenu=document.getElementById('speedMenu');
+var seeking=false,hideTimer=null,danmakuOn=true,lastPost=0;
+function post(type,extra){
+  var msg=Object.assign({type:type,current:v.currentTime||0,
+    duration:isFinite(v.duration)?v.duration:0,playing:!v.paused},extra||{});
+  if(window.webkit&&window.webkit.messageHandlers.player)
+    window.webkit.messageHandlers.player.postMessage(msg);
+}
+function fmt(s){
+  if(!isFinite(s)||s<0)s=0;s=Math.floor(s);
+  var h=Math.floor(s/3600),m=Math.floor(s%3600/60),sec=s%60;
+  var mm=(m<10?'0':'')+m,ss=(sec<10?'0':'')+sec;
+  return h>0?h+':'+mm+':'+ss:mm+':'+ss;
+}
+function showControls(){
+  topBar.classList.remove('hidden');bottomBar.classList.remove('hidden');
+  clearTimeout(hideTimer);
+  hideTimer=setTimeout(function(){
+    if(!v.paused){topBar.classList.add('hidden');bottomBar.classList.add('hidden');speedMenu.style.display='none';}
+  },3500);
+}
+function updateUI(){
+  playBtn.innerHTML=v.paused?'&#9654;':'&#10073;&#10073;';
+  timeEl.textContent=fmt(v.currentTime)+' / '+fmt(v.duration);
+  if(!seeking&&isFinite(v.duration)&&v.duration>0){
+    var ratio=v.currentTime/v.duration;
+    progress.value=Math.round(ratio*1000);
+    progress.style.setProperty('--fill',(ratio*100)+'%');
+  }
+}
+v.addEventListener('timeupdate',function(){
+  updateUI();
+  var now=Date.now();
+  if(now-lastPost>500){lastPost=now;post('time');}
+});
+v.addEventListener('play',function(){updateUI();post('state');showControls();});
+v.addEventListener('pause',function(){updateUI();post('state');showControls();});
+v.addEventListener('waiting',function(){spinner.style.display='block';post('loading');});
+v.addEventListener('playing',function(){spinner.style.display='none';post('ready');});
+v.addEventListener('canplay',function(){spinner.style.display='none';});
+v.addEventListener('ended',function(){updateUI();post('ended');});
+v.addEventListener('error',function(){spinner.style.display='none';post('error');},true);
+v.addEventListener('durationchange',updateUI);
+progress.addEventListener('input',function(){
+  seeking=true;
+  var ratio=progress.value/1000;
+  progress.style.setProperty('--fill',(ratio*100)+'%');
+  if(isFinite(v.duration))timeEl.textContent=fmt(ratio*v.duration)+' / '+fmt(v.duration);
+});
+progress.addEventListener('change',function(){
+  if(isFinite(v.duration)&&v.duration>0)v.currentTime=progress.value/1000*v.duration;
+  seeking=false;showControls();
+});
+playBtn.onclick=function(){v.paused?v.play():v.pause();};
+document.getElementById('back').onclick=function(){post('back');};
+document.getElementById('lines').onclick=function(){post('lines');};
+document.getElementById('cast').onclick=function(){
+  if(v.webkitShowPlaybackTargetPicker)v.webkitShowPlaybackTargetPicker();
+};
+document.getElementById('full').onclick=function(){
+  if(v.webkitEnterFullscreen)v.webkitEnterFullscreen();
+  else if(wrap.requestFullscreen)wrap.requestFullscreen();
+};
+danmakuBtn.onclick=function(){
+  danmakuOn=!danmakuOn;
+  danmakuBtn.classList.toggle('off',!danmakuOn);
+  post('danmaku',{on:danmakuOn});
+};
+var rates=[0.5,0.75,1,1.25,1.5,2,3];
+rates.forEach(function(r){
+  var d=document.createElement('div');
+  d.textContent=r+'x';d.dataset.rate=r;
+  d.onclick=function(){window.__setRate(r);speedMenu.style.display='none';};
+  speedMenu.appendChild(d);
+});
+speedBtn.onclick=function(){
+  speedMenu.style.display=speedMenu.style.display==='block'?'none':'block';
+  Array.prototype.forEach.call(speedMenu.children,function(d){
+    d.classList.toggle('on',parseFloat(d.dataset.rate)===v.playbackRate);
+  });
+};
+var lastTap=0;
+wrap.addEventListener('click',function(e){
+  if(e.target!==v)return;
+  var now=Date.now();
+  if(now-lastTap<300){
+    var x=e.clientX/wrap.clientWidth;
+    if(x<0.4)v.currentTime=Math.max(0,v.currentTime-10);
+    else if(x>0.6)v.currentTime=v.currentTime+10;
+    else v.paused?v.play():v.pause();
+    lastTap=0;
+  }else{
+    lastTap=now;
+    if(topBar.classList.contains('hidden'))showControls();
+    else{topBar.classList.add('hidden');bottomBar.classList.add('hidden');}
+  }
+});
+window.__load=function(url,resume,rate,title,showBack,showLines,dm){
+  titleEl.textContent=title||'';
+  document.getElementById('back').style.display=showBack?'block':'none';
+  document.getElementById('lines').style.display=showLines?'block':'none';
+  danmakuOn=dm!==false;
+  danmakuBtn.classList.toggle('off',!danmakuOn);
+  spinner.style.display='block';
+  v.src=url;
+  v.playbackRate=rate||1;
+  speedBtn.textContent=(rate&&rate!==1)?rate+'x':'倍速';
+  var onMeta=function(){
+    v.removeEventListener('loadedmetadata',onMeta);
+    if(resume>5&&isFinite(v.duration)&&resume<v.duration-5)v.currentTime=resume;
+    updateUI();
+  };
+  v.addEventListener('loadedmetadata',onMeta);
+  var p=v.play();
+  if(p&&p.catch)p.catch(function(){spinner.style.display='none';updateUI();showControls();});
+  showControls();
+};
+window.__setTitle=function(t){titleEl.textContent=t||'';};
+window.__setLinesVisible=function(show){
+  document.getElementById('lines').style.display=show?'block':'none';
+};
+window.__play=function(){v.play();};
+window.__pause=function(){v.pause();};
+window.__stop=function(){try{v.pause();v.removeAttribute('src');v.load();}catch(e){}};
+window.__seek=function(t){if(isFinite(v.duration))v.currentTime=Math.max(0,Math.min(t,v.duration));else v.currentTime=Math.max(0,t);};
+window.__setRate=function(r){
+  v.playbackRate=r;
+  speedBtn.textContent=r===1?'倍速':r+'x';
+  post('rate',{rate:r});
+};
+window.__setDanmaku=function(on){
+  danmakuOn=!!on;danmakuBtn.classList.toggle('off',!danmakuOn);
+};
+window.__fullscreen=function(){
+  if(v.webkitEnterFullscreen)v.webkitEnterFullscreen();
+};
+window.__pip=function(){
+  if(v.webkitSetPresentationMode)v.webkitSetPresentationMode('picture-in-picture');
+};
+showControls();
+</script></body></html>
+
+"""##
 }

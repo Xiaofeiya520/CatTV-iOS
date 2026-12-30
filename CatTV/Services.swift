@@ -38,6 +38,10 @@ enum FastNet {
 
 enum CMSService {
     static func fetch(base: String, page: Int, categoryID: String?, keyword: String?) async throws -> CMSPage {
+        if PandaBuiltin.isDrpy(base) {
+            return try await fetchDrpy(key: PandaBuiltin.key(from: base), page: page,
+                                       categoryID: categoryID, keyword: keyword)
+        }
         var query: [String: String] = ["ac": "detail", "pg": String(page)]
         if let categoryID = categoryID, !categoryID.isEmpty { query["t"] = categoryID }
         if let keyword = keyword, !keyword.isEmpty { query["wd"] = keyword }
@@ -53,8 +57,85 @@ enum CMSService {
     }
 
     static func fetchDetail(base: String, id: String) async throws -> VodItem? {
+        if PandaBuiltin.isDrpy(base) {
+            let key = PandaBuiltin.key(from: base)
+            let result = try await DrpyRuntime.shared.call(key: key, action: "detail", input: id)
+            return drpyItem(result, key: key, detail: true)
+        }
         let json = try await request(base: base, query: ["ac": "detail", "ids": id])
         return parse(json).items.first
+    }
+
+    // MARK: Panda 内置源（DRPY）
+
+    private static func fetchDrpy(key: String, page: Int, categoryID: String?,
+                                  keyword: String?) async throws -> CMSPage {
+        let action: String
+        if let keyword = keyword, !keyword.isEmpty { action = "search" }
+        else if let categoryID = categoryID, !categoryID.isEmpty { action = "category" }
+        else { action = "home" }
+        let result = try await DrpyRuntime.shared.call(
+            key: key, action: action, page: page,
+            category: categoryID ?? "", keyword: keyword ?? "")
+        let list = (result["list"] as? [[String: Any]]) ?? []
+        let items = list.map { drpyItem($0, key: key, detail: false) }
+            .filter { !$0.name.isEmpty }
+        let pageCount = Int(stringValue(result["pagecount"])) ?? page
+        return CMSPage(categories: PandaBuiltin.categories(for: key),
+                       items: items, pageCount: max(pageCount, page))
+    }
+
+    private static func drpyItem(_ v: [String: Any], key: String, detail: Bool) -> VodItem {
+        var playURL = stringValue(v["vod_play_url"])
+        if detail && !playURL.isEmpty {
+            // 非直链集地址（脚本 lazy 令牌）包装成 drpyplay://，播放时再解析
+            playURL = playURL.components(separatedBy: "$$$").map { group in
+                group.components(separatedBy: "#").map { part in
+                    guard let dollar = part.firstIndex(of: "$") else { return part }
+                    let name = String(part[part.startIndex..<dollar])
+                    let token = String(part[part.index(after: dollar)...])
+                    if token.hasPrefix("http") { return part }
+                    let encoded = token.addingPercentEncoding(
+                        withAllowedCharacters: .alphanumerics) ?? token
+                    return name + "$drpyplay://" + key + "/" + encoded
+                }.joined(separator: "#")
+            }.joined(separator: "$$$")
+        }
+        return VodItem(
+            id: stringValue(v["vod_id"]),
+            name: stringValue(v["vod_name"]),
+            pic: stringValue(v["vod_pic"]),
+            remarks: stringValue(v["vod_remarks"]),
+            year: stringValue(v["vod_year"]),
+            area: stringValue(v["vod_area"]),
+            actor: stringValue(v["vod_actor"]),
+            director: stringValue(v["vod_director"]),
+            content: stripHTML(stringValue(v["vod_content"])),
+            typeName: stringValue(v["type_name"]),
+            playFrom: stringValue(v["vod_play_from"]),
+            playURL: playURL,
+            score: stringValue(v["vod_score"]),
+            lang: stringValue(v["vod_lang"]),
+            duration: stringValue(v["vod_duration"]))
+    }
+
+    /// 解析 drpyplay:// 集地址为真实媒体地址 + 请求头（脚本 lazy）
+    static func resolveDrpyPlay(_ urlString: String) async throws -> (url: String, headers: [String: String]) {
+        let rest = String(urlString.dropFirst("drpyplay://".count))
+        guard let slash = rest.firstIndex(of: "/") else { throw ServiceError.badURL }
+        let key = String(rest[rest.startIndex..<slash])
+        let encoded = String(rest[rest.index(after: slash)...])
+        let token = encoded.removingPercentEncoding ?? encoded
+        let result = try await DrpyRuntime.shared.call(key: key, action: "lazy", input: token)
+        let url = stringValue(result["url"])
+        guard url.hasPrefix("http") else {
+            throw DrpyError.message("内置源没有返回可播放地址")
+        }
+        var headers: [String: String] = [:]
+        if let raw = (result["header"] as? [String: Any]) ?? (result["headers"] as? [String: Any]) {
+            for (name, value) in raw { headers[name] = stringValue(value) }
+        }
+        return (url, headers)
     }
 
     private static func request(base: String, query: [String: String]) async throws -> [String: Any] {
@@ -135,7 +216,7 @@ enum CMSService {
                     if URL(string: url) == nil {
                         url = url.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? url
                     }
-                    if url.hasPrefix("http") {
+                    if url.hasPrefix("http") || url.hasPrefix("drpyplay://") {
                         episodes.append(Episode(name: name.isEmpty ? "播放" : name, url: url))
                     }
                 } else if trimmed.hasPrefix("http") {
@@ -150,12 +231,14 @@ enum CMSService {
         // 关键修复：很多 CMS 第一条线路是分享页/HTML（如 liangzi 的 /share/ 地址、
         // 芒果/腾讯网页），AVPlayer 播不了，之前默认选第一条导致「加载不出来视频」。
         // 直链线路（m3u8/mp4）排前面；只有非直链时才保留非直链。
-        let direct = groups.filter { $0.episodes.contains { isDirectMedia($0.url) } }
+        let direct = groups.filter { $0.episodes.contains {
+            isDirectMedia($0.url) || $0.url.hasPrefix("drpyplay://") } }
         if !direct.isEmpty {
             // 组内也把直链集排前面无关顺序，只保留直链集避免点到分享页
             return direct.map { group in
                 PlayGroup(name: group.name,
-                          episodes: group.episodes.filter { isDirectMedia($0.url) })
+                          episodes: group.episodes.filter {
+                              isDirectMedia($0.url) || $0.url.hasPrefix("drpyplay://") })
             }.filter { !$0.episodes.isEmpty }
         }
         return groups

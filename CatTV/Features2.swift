@@ -150,11 +150,11 @@ struct DoubanHotView: View {
 
     private func row(title: String, items: [DoubanItem]) -> some View {
         // 与主页电影行同款海报墙：大圆角卡片、标题居中、不显示源名
-        let columns = UIScreen.main.bounds.width > 700 ? 8 : 3
+        let columns = Theme.posterColumns
         return VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.subheadline.bold()).foregroundColor(Theme.text)
             if !items.isEmpty {
-                Text(title).font(.subheadline.bold()).foregroundColor(Theme.text)
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: columns),
+                LazyVGrid(columns: Theme.posterGrid,
                           alignment: .leading, spacing: 18) {
                     ForEach(Array(items.prefix(columns * 2))) { item in
                         NavigationLink(destination: ResolvedPlayView(

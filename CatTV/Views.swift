@@ -30,31 +30,27 @@ enum Theme {
     static var secondary: Color { text.opacity(0.55) }
     static var posterRadius: CGFloat { 16 } // 大圆角海报卡，柔和不棱角突出
     static var gridMin: CGFloat {
-        // v2.1 海报再大一点：换新 key，旧设置不再把海报压小
         let v = UserDefaults.standard.double(forKey: "cattv.appearance.gridMin3")
         return v > 0 ? min(max(CGFloat(v), 88), 132) : 104
     }
+    /// v2.2 全部海报大小统一：所有海报墙（推荐/分类/豆瓣/搜索/继续观看/相关推荐）
+    /// 共用同一列数与同一格宽，不再一处 8 列一处 11 列
+    static var posterColumns: Int { UIScreen.main.bounds.width > 700 ? 8 : 3 }
+    static var posterGrid: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 14), count: posterColumns)
+    }
+    /// 横滑行（继续观看/相关推荐）卡宽与网格格宽一致
+    static var posterCellWidth: CGFloat {
+        let width = UIScreen.main.bounds.width
+        let cols = CGFloat(posterColumns)
+        return max(96, (width - 32 - 14 * (cols - 1)) / cols)
+    }
 }
 
-/// 全局液态玻璃背景：渐变 + 柔光色块，玻璃卡片在其上产生折射感（iOS 15 兼容）
+/// 全局背景：素净纯色（v2.2 去掉粉粉渐变光斑，深浅色都素）
 struct GlassBackground: View {
     var body: some View {
-        ZStack {
-            LinearGradient(colors: Theme.isLight
-                           ? [Color(red: 0.92, green: 0.96, blue: 1.0), Color(red: 0.98, green: 0.94, blue: 0.98), Color(red: 0.93, green: 0.99, blue: 0.96)]
-                           : [Color(red: 0.02, green: 0.04, blue: 0.09), Color(red: 0.05, green: 0.03, blue: 0.10), Color(red: 0.02, green: 0.08, blue: 0.07)],
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
-            Circle().fill(Theme.accent.opacity(Theme.isLight ? 0.20 : 0.28))
-                .frame(width: 420, height: 420).blur(radius: 90)
-                .offset(x: -260, y: -320)
-            Circle().fill(Color.purple.opacity(Theme.isLight ? 0.16 : 0.30))
-                .frame(width: 460, height: 460).blur(radius: 100)
-                .offset(x: 320, y: -180)
-            Circle().fill(Color.blue.opacity(Theme.isLight ? 0.14 : 0.24))
-                .frame(width: 520, height: 520).blur(radius: 110)
-                .offset(x: 240, y: 380)
-        }
-        .ignoresSafeArea()
+        Theme.bg.ignoresSafeArea()
     }
 }
 
@@ -328,6 +324,9 @@ struct SourcePickerView: View {
                     .buttonStyle(.plain)
                     .disabled(store.sourceLocked)
                     .opacity(store.sourceLocked ? 0.45 : 1)
+                    Text("已选 \(store.selectedCMSSources.count) / \(store.cmsSources.count) 个源")
+                        .font(.caption).foregroundColor(Theme.secondary)
+                    Spacer()
                     Button {
                         store.deselectAllCMS()
                     } label: {
@@ -341,9 +340,6 @@ struct SourcePickerView: View {
                     .buttonStyle(.plain)
                     .disabled(store.sourceLocked || store.selectedCMSSources.isEmpty)
                     .opacity(store.sourceLocked || store.selectedCMSSources.isEmpty ? 0.45 : 1)
-                    Text("已选 \(store.selectedCMSSources.count) / \(store.cmsSources.count) 个源")
-                        .font(.caption).foregroundColor(Theme.secondary)
-                    Spacer()
                 }
                 .padding(.horizontal, 16).padding(.vertical, 10)
                 List {
@@ -735,7 +731,7 @@ struct HomeView: View {
             }
             .padding(.horizontal, 16)
             .padding(.top, 14)
-            .padding(.bottom, 110) // 胶囊导航避让
+            .padding(.bottom, 150) // 胶囊导航避让，最后一排不被挡
         }
     }
 
@@ -884,7 +880,7 @@ struct HomeView: View {
                             .buttonStyle(.plain)
                             .accessibilityLabel("删除继续观看")
                         }
-                        .frame(width: sizeClass == .regular ? 148 : 124)
+                        .frame(width: Theme.posterCellWidth)
                     }
                 }
             }
@@ -915,10 +911,10 @@ struct HomeView: View {
     private func posterRow(title: String, items: [VodItem], moreCategory: CMSCategory?) -> some View {
         // 海报墙（图1圈起样式）：多源合并、海报比 v1.9 大一点、不显示源名
         // 手工分行代替 LazyVGrid：行高确定，滚动不跳动
-        let columns = sizeClass == .regular ? 8 : 3
+        let columns = Theme.posterColumns
         return VStack(alignment: .leading, spacing: 12) {
             sectionHeader(title: title, moreCategory: moreCategory)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: columns),
+            LazyVGrid(columns: Theme.posterGrid,
                       alignment: .leading, spacing: 18) {
                 ForEach(Array(items.prefix(columns * 3))) { item in
                     NavigationLink(destination: DetailView(item: item, source: sourceForItem(item, fallback: source))) {
@@ -933,7 +929,7 @@ struct HomeView: View {
     // 分类 / 搜索列表
     private var listContent: some View {
         ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: Theme.gridMin), spacing: 14)], spacing: 18) {
+            LazyVGrid(columns: Theme.posterGrid, spacing: 18) {
                 ForEach(listItems) { item in
                     NavigationLink(destination: DetailView(item: item, source: sourceForItem(item, fallback: source))) {
                         VodCell(item: item)
@@ -943,7 +939,7 @@ struct HomeView: View {
                     }
                 }
             }
-            .padding(16).padding(.bottom, 110)
+            .padding(16).padding(.bottom, 150)
             if listItems.isEmpty && !loading {
                 Text("没有找到内容").foregroundColor(Theme.secondary).padding(.top, 40)
             }
@@ -1146,6 +1142,7 @@ struct VodCell: View {
             // 不显示源的名字；固定行高，卡片高度一致不跳动
             Text([item.year, item.typeName].filter { !$0.isEmpty }.joined(separator: " · "))
                 .font(.caption).foregroundColor(Theme.secondary).lineLimit(1)
+                .minimumScaleFactor(0.75)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity, minHeight: 16, alignment: .center)
         }
@@ -1206,7 +1203,7 @@ struct SearchView: View {
                     Spacer()
                 } else {
                     ScrollView {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: Theme.gridMin), spacing: 14)], spacing: 18) {
+                        LazyVGrid(columns: Theme.posterGrid, spacing: 18) {
                             ForEach(results) { item in
                                 NavigationLink(destination: DetailView(
                                     item: item,
@@ -1215,7 +1212,7 @@ struct SearchView: View {
                                 }.buttonStyle(.plain)
                             }
                         }
-                        .padding(16).padding(.bottom, 110)
+                        .padding(16).padding(.bottom, 150)
                     }
                 }
             }
@@ -1900,7 +1897,7 @@ struct SettingsView: View {
                             Text("开发者：FeiXiaofei").font(.caption).foregroundColor(Theme.secondary)
                         }
                         Spacer()
-                        Text("2.1.0").foregroundColor(Theme.secondary)
+                        Text("2.2.0").foregroundColor(Theme.secondary)
                     }
                     Link(destination: URL(string: "https://github.com/Xiaofeiya520")!) {
                         HStack(spacing: 8) {
