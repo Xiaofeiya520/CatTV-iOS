@@ -1358,6 +1358,27 @@ struct HomeView: View {
                         .zIndex(Double(visible.count - depth))
                         .allowsHitTesting(depth == 0)
                 }
+                // 删除×与片库堆叠完全一致：固定跨在当前海报右上角，
+                // 不挂在卡片上，不随拖动/旋转/缩放移动
+                if let record = orderedContinueRecords.first {
+                    Button {
+                        continueDragX = 0
+                        history.remove(record)
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundColor(Theme.isLight ? .black.opacity(0.75) : .white)
+                            .frame(width: 36, height: 36)
+                            .liquidGlass(cornerRadius: 18)
+                            .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
+                            .frame(width: 48, height: 48)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .offset(x: cardWidth - 18, y: -18)
+                    .zIndex(99)
+                    .accessibilityLabel("删除继续观看")
+                }
             }
             .frame(width: cardWidth + 78, height: cardHeight + 21, alignment: .topLeading)
             .frame(maxWidth: .infinity, alignment: .center)
@@ -1490,9 +1511,6 @@ struct HomeView: View {
                             }
                         }
                 )
-                .overlay(alignment: .topTrailing) {
-                    continueDeleteButton(record)
-                }
         } else {
             card
         }
