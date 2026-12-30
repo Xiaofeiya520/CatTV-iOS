@@ -13,8 +13,8 @@ targets:
       path: CatTV/Info.plist
       properties:
         CFBundleDisplayName: CatTV
-        CFBundleShortVersionString: "2.3.0"
-        CFBundleVersion: "18"
+        CFBundleShortVersionString: "2.4.0"
+        CFBundleVersion: "19"
         UILaunchStoryboardName: ""
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
@@ -55,29 +55,58 @@ targets:
               CFBundleIconFiles:
                 - AppIconCow
               UIPrerenderedIcon: true
+        CFBundleIcons~ipad:
+          CFBundleAlternateIcons:
+            AppIconFrog:
+              CFBundleIconFiles:
+                - AppIconFrog
+              UIPrerenderedIcon: true
+            AppIconHorse:
+              CFBundleIconFiles:
+                - AppIconHorse
+              UIPrerenderedIcon: true
+            AppIconOrange:
+              CFBundleIconFiles:
+                - AppIconOrange
+              UIPrerenderedIcon: true
+            AppIconAlpaca:
+              CFBundleIconFiles:
+                - AppIconAlpaca
+              UIPrerenderedIcon: true
+            AppIconCow:
+              CFBundleIconFiles:
+                - AppIconCow
+              UIPrerenderedIcon: true
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
     preBuildScripts:
       - name: Generate alternate icons into app bundle
         script: |
           mkdir -p "$TARGET_BUILD_DIR/$WRAPPER_NAME"
-          for spec in "icon-frog.b64 AppIconFrog" "icon-horse.b64 AppIconHorse" "icon-orange.b64 AppIconOrange" "icon-alpaca.b64 AppIconAlpaca" "icon-cow.b64 AppIconCow"; do
+          for spec in "icon-frog.b64 AppIconFrog Frog" "icon-horse.b64 AppIconHorse Horse" "icon-orange.b64 AppIconOrange Orange" "icon-alpaca.b64 AppIconAlpaca Alpaca" "icon-cow.b64 AppIconCow Cow"; do
             set -- $spec
-            file=$1; name=$2
+            file=$1; name=$2; thumb=$3
             if [ -f "$SRCROOT/$file" ]; then
               base64 -D -i "$SRCROOT/$file" -o "/tmp/cattv-alt-icon.png" || true
-              for px in 120 180; do
-                suffix="@2x"; if [ "$px" = "180" ]; then suffix="@3x"; fi
-                sips -z $px $px "/tmp/cattv-alt-icon.png" --out "$TARGET_BUILD_DIR/$WRAPPER_NAME/$name$suffix.png" >/dev/null || true
-              done
+              sips -z 120 120 "/tmp/cattv-alt-icon.png" --out "$TARGET_BUILD_DIR/$WRAPPER_NAME/$name@2x.png" >/dev/null || true
+              sips -z 180 180 "/tmp/cattv-alt-icon.png" --out "$TARGET_BUILD_DIR/$WRAPPER_NAME/$name@3x.png" >/dev/null || true
+              sips -z 152 152 "/tmp/cattv-alt-icon.png" --out "$TARGET_BUILD_DIR/$WRAPPER_NAME/$name@2x~ipad.png" >/dev/null || true
+              sips -z 167 167 "/tmp/cattv-alt-icon.png" --out "$TARGET_BUILD_DIR/$WRAPPER_NAME/$name~ipad@2x.png" >/dev/null || true
+              sips -z 128 128 "/tmp/cattv-alt-icon.png" --out "$TARGET_BUILD_DIR/$WRAPPER_NAME/IconThumb$thumb@2x.png" >/dev/null || true
+              sips -z 192 192 "/tmp/cattv-alt-icon.png" --out "$TARGET_BUILD_DIR/$WRAPPER_NAME/IconThumb$thumb@3x.png" >/dev/null || true
             fi
           done
+          if [ -f "$SRCROOT/icon.b64" ]; then
+            base64 -D -i "$SRCROOT/icon.b64" -o "/tmp/cattv-main-icon.png" || true
+            sips -z 128 128 "/tmp/cattv-main-icon.png" --out "$TARGET_BUILD_DIR/$WRAPPER_NAME/IconThumbBlueCat@2x.png" >/dev/null || true
+            sips -z 192 192 "/tmp/cattv-main-icon.png" --out "$TARGET_BUILD_DIR/$WRAPPER_NAME/IconThumbBlueCat@3x.png" >/dev/null || true
+          fi
           exit 0
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.cattv.ios
-        MARKETING_VERSION: "2.3.0"
-        CURRENT_PROJECT_VERSION: "18"
+        MARKETING_VERSION: "2.4.0"
+        CURRENT_PROJECT_VERSION: "19"
         TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "5.0"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

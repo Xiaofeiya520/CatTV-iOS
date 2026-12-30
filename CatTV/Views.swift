@@ -257,14 +257,22 @@ struct ContentView: View {
 
     @ViewBuilder
     private var tabContent: some View {
-        view(for: tab)
+        // 首页常驻保活：切 tab 不销毁 HomeView，主页推荐/分类行不会消失重拉
+        ZStack {
+            HomeView()
+                .opacity(tab == .home ? 1 : 0)
+                .allowsHitTesting(tab == .home)
+            if tab != .home {
+                view(for: tab)
+            }
+        }
     }
 
     @ViewBuilder
     private func view(for t: AppTab) -> some View {
         switch t {
         case .home: HomeView()
-        case .search: SearchView()
+        case .search: SearchView(onBack: { tab = .home })
         case .live: LiveView()
         case .mine: MineView()
         case .settings: SettingsView()
@@ -550,6 +558,7 @@ struct HomeView: View {
     @State private var sourceCategories: [String: [CMSCategory]] = [:]
     @State private var homeGeneration = 0
     @State private var showSourcePicker = false
+    @State private var continueExpanded = false
 
     private var source: MediaSource? { store.currentCMS }
     private var isListMode: Bool { searching || selectedCategory != nil }
@@ -584,19 +593,24 @@ struct HomeView: View {
                 UserDefaults.standard.removeObject(forKey: "cattv.pendingSearch")
                 keyword = pending
                 startSearch()
-            } else if recommend.isEmpty && !loading { await reloadHome() }
+            } else {
+                // 缓存先显示，再后台刷新；已有内容不清空
+                if recommend.isEmpty { loadHomeCache() }
+                if recommend.isEmpty && !loading { await reloadHome() }
+            }
         }
         .onChange(of: store.selectedCMSIDs) { _ in
-            // 多源选取变化：清旧内容，强制重新拉取（不被 loading 守卫吞掉）
+            // 多源选取变化：不清空旧推荐/分类行，新内容回来再替换，避免主页消失
             selectedCategory = nil; keyword = ""; searching = false
-            categories = []; recommend = []; sections = []; listItems = []; errorText = nil
-            loadHomeCache()
+            errorText = nil
+            if recommend.isEmpty { loadHomeCache() }
             Task { await reloadHome(force: true) }
         }
         .onChange(of: scenePhase) { phase in
-            // 回前台自动重试加载，不清空已有内容
-            if phase == .active && !loading && (recommend.isEmpty || errorText != nil) {
-                Task { await reloadHome() }
+            // 回前台只在完全没内容时重试，不反复刷掉已有推荐
+            if phase == .active && !loading && recommend.isEmpty && sections.isEmpty {
+                loadHomeCache()
+                if recommend.isEmpty { Task { await reloadHome() } }
             }
         }
     }
@@ -835,11 +849,68 @@ struct HomeView: View {
     }
 
     private var continueWatching: some View {
+        // 跟收藏/历史一样图书叠加式：海报叠成一摞，点击一下全部展开
         VStack(alignment: .leading, spacing: 12) {
-            sectionHeader(title: "继续观看", moreCategory: nil)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 14) {
-                    ForEach(history.records.prefix(12)) { record in
+            HStack {
+                Text("继续观看").font(.title3.bold()).foregroundColor(Theme.text)
+                Text("\(history.records.count) 部").font(.caption).foregroundColor(Theme.secondary)
+                Spacer()
+                if continueExpanded {
+                    Button {
+                        withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
+                            continueExpanded = false
+                        }
+                    } label: {
+                        Label("收起", systemImage: "chevron.up")
+                            .font(.subheadline).foregroundColor(Theme.secondary)
+                            .padding(.horizontal, 14).padding(.vertical, 8)
+                            .background(.ultraThinMaterial).clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            if !continueExpanded {
+                Button {
+                    withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
+                        continueExpanded = true
+                    }
+                } label: {
+                    HStack(spacing: 26) {
+                        ZStack {
+                            ForEach(Array(history.records.prefix(4).enumerated().reversed()),
+                                    id: \.element.id) { index, record in
+                                PosterImage(urlString: record.pic)
+                                    .frame(width: 118, height: 166)
+                                    .clipped().cornerRadius(14)
+                                    .overlay(RoundedRectangle(cornerRadius: 14)
+                                        .stroke(Color.white.opacity(0.35), lineWidth: 1))
+                                    .shadow(color: .black.opacity(0.35), radius: 10, y: 5)
+                                    .rotationEffect(.degrees(Double(index - 1) * 5))
+                                    .offset(x: CGFloat(index - 1) * 18,
+                                            y: CGFloat(index) * 3)
+                            }
+                        }
+                        .frame(width: 190, height: 188)
+                        VStack(alignment: .leading, spacing: 7) {
+                            if let latest = history.records.first {
+                                Text(latest.name).font(.headline)
+                                    .foregroundColor(Theme.text).lineLimit(2)
+                                Text(continueSubtitle(latest))
+                                    .font(.caption).foregroundColor(Theme.secondary).lineLimit(1)
+                            }
+                            Label("点击展开全部", systemImage: "chevron.down")
+                                .font(.subheadline).foregroundColor(Theme.secondary)
+                        }
+                        Spacer()
+                    }
+                    .padding(16)
+                    .background(.ultraThinMaterial).cornerRadius(20)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            } else {
+                LazyVGrid(columns: Theme.posterGrid, alignment: .leading, spacing: 18) {
+                    ForEach(history.records) { record in
                         ZStack(alignment: .topTrailing) {
                             NavigationLink(destination: ResolvedPlayView(
                                 item: VodItem(id: record.vodID, name: record.name, pic: record.pic,
@@ -849,7 +920,6 @@ struct HomeView: View {
                                 fallbackSource: record.sourceURL.isEmpty ? nil : MediaSource(name: record.sourceName, url: record.sourceURL, type: .cms),
                                 initialEpisodeURL: record.episodeURL,
                                 initialEpisodeName: record.episodeName)) {
-                                // 与下面资源海报完全同款卡片格式
                                 VodCell(item: VodItem(id: record.vodID, name: record.name, pic: record.pic,
                                                       remarks: "", year: "", area: "", actor: "",
                                                       director: "", content: "",
@@ -885,7 +955,6 @@ struct HomeView: View {
                             .buttonStyle(.plain)
                             .accessibilityLabel("删除继续观看")
                         }
-                        .frame(width: Theme.posterCellWidth)
                     }
                 }
             }
@@ -977,60 +1046,113 @@ struct HomeView: View {
 
     private struct HomeCache: Codable {
         var recommend: [VodItem]
+        var sections: [CachedSection]? = []
+        struct CachedSection: Codable {
+            var title: String
+            var items: [VodItem]
+        }
     }
     private var cacheKey: String {
         "cattv.homeCache.multi." + store.selectedCMSSources.map { $0.url }.joined(separator: "|")
     }
     private func loadHomeCache() {
-        guard let data = UserDefaults.standard.data(forKey: cacheKey),
-              let cache = try? JSONDecoder().decode(HomeCache.self, from: data),
-              !cache.recommend.isEmpty else { return }
-        recommend = cache.recommend
+        // 先按当前选源找缓存，找不到用上次任意缓存顶上，主页不空白
+        let keys = [cacheKey, "cattv.homeCache.last"]
+        for key in keys {
+            guard let data = UserDefaults.standard.data(forKey: key),
+                  let cache = try? JSONDecoder().decode(HomeCache.self, from: data),
+                  !cache.recommend.isEmpty else { continue }
+            if recommend.isEmpty { recommend = cache.recommend }
+            if sections.isEmpty, let cached = cache.sections, !cached.isEmpty {
+                sections = cached.map { (title: $0.title, items: $0.items) }
+            }
+            return
+        }
     }
     private func saveHomeCache() {
-        let cache = HomeCache(recommend: recommend)
+        guard !recommend.isEmpty else { return }
+        let cache = HomeCache(
+            recommend: Array(recommend.prefix(120)),
+            sections: sections.map {
+                HomeCache.CachedSection(title: $0.title, items: Array($0.items.prefix(60)))
+            })
         if let data = try? JSONEncoder().encode(cache) {
             UserDefaults.standard.set(data, forKey: cacheKey)
+            UserDefaults.standard.set(data, forKey: "cattv.homeCache.last")
         }
     }
 
-    /// 多源并行拉取一页并合并；tab 为 nil 拉推荐，否则各源找对应分类（源没有该分类就跳过）
-    private func fetchMerged(page: Int, tab: String?) async -> (items: [VodItem], pageCount: Int, anySuccess: Bool) {
+    /// 单个源拉取（带分类回传）；tab 非 nil 时在该源分类里找对应分类，没有就跳过
+    private func fetchOneSource(index: Int, src: MediaSource, page: Int, tab: String?)
+        async -> (index: Int, items: [VodItem], pageCount: Int, ok: Bool, categories: [CMSCategory]) {
+        do {
+            let knownCats = sourceCategories[src.url]
+            var catID: String? = nil
+            if let tab = tab, let knownCats = knownCats {
+                catID = categoryID(in: knownCats, forTab: tab)
+                if catID == nil { return (index, [], 1, true, knownCats) }
+            }
+            let result = try await CMSService.fetch(base: src.url, page: page,
+                                                    categoryID: catID, keyword: nil)
+            if let tab = tab, knownCats == nil {
+                guard let cid = categoryID(in: result.categories, forTab: tab) else {
+                    return (index, [], 1, true, result.categories)
+                }
+                let retry = try await CMSService.fetch(base: src.url, page: page,
+                                                       categoryID: cid, keyword: nil)
+                return (index, taggedItems(retry.items, source: src),
+                        retry.pageCount, true, result.categories)
+            }
+            return (index, taggedItems(result.items, source: src),
+                    result.pageCount, true, result.categories)
+        } catch {
+            return (index, [], 1, false, [])
+        }
+    }
+
+    /// 单源超时竞速：慢源/挂起源最多拖 7 秒，不拖住全部推荐
+    private func fetchOneSourceTimed(index: Int, src: MediaSource, page: Int, tab: String?)
+        async -> (index: Int, items: [VodItem], pageCount: Int, ok: Bool, categories: [CMSCategory]) {
+        typealias R = (index: Int, items: [VodItem], pageCount: Int, ok: Bool, categories: [CMSCategory])
+        return await withTaskGroup(of: R?.self) { group in
+            group.addTask { await self.fetchOneSource(index: index, src: src, page: page, tab: tab) }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 7_000_000_000)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first ?? (index, [], 1, false, [])
+        }
+    }
+
+    /// 多源并行拉取并合并；onPartial 在每个源回来时回调已合并结果（先到先显示）
+    private func fetchMerged(page: Int, tab: String?,
+                             onPartial: (([VodItem]) -> Void)? = nil)
+        async -> (items: [VodItem], pageCount: Int, anySuccess: Bool) {
         let sources = store.selectedCMSSources
-        return await withTaskGroup(of: (Int, [VodItem], Int, Bool).self) { group in
+        return await withTaskGroup(
+            of: (index: Int, items: [VodItem], pageCount: Int, ok: Bool, categories: [CMSCategory]).self
+        ) { group in
             for (index, src) in sources.enumerated() {
-                let knownCats = sourceCategories[src.url]
                 group.addTask {
-                    do {
-                        var catID: String? = nil
-                        if let tab = tab {
-                            if let knownCats = knownCats {
-                                catID = categoryID(in: knownCats, forTab: tab)
-                                if catID == nil { return (index, [], 1, true) }
-                            }
-                        }
-                        let result = try await CMSService.fetch(base: src.url, page: page,
-                                                                categoryID: catID, keyword: nil)
-                        if let tab = tab, knownCats == nil {
-                            // 首次拉取先拿到分类，再按分类拉一次
-                            guard let cid = categoryID(in: result.categories, forTab: tab) else {
-                                return (index, [], 1, true)
-                            }
-                            let retry = try await CMSService.fetch(base: src.url, page: page,
-                                                                   categoryID: cid, keyword: nil)
-                            return (index, taggedItems(retry.items, source: src), retry.pageCount, true)
-                        }
-                        return (index, taggedItems(result.items, source: src), result.pageCount, true)
-                    } catch {
-                        return (index, [], 1, false)
-                    }
+                    await self.fetchOneSourceTimed(index: index, src: src, page: page, tab: tab)
                 }
             }
             var lists: [(Int, [VodItem])] = []
             var maxPage = 1; var anySuccess = false
-            for await (index, items, pc, ok) in group {
-                lists.append((index, items)); maxPage = max(maxPage, pc)
-                if ok { anySuccess = true }
+            for await result in group {
+                lists.append((result.index, result.items))
+                maxPage = max(maxPage, result.pageCount)
+                if result.ok { anySuccess = true }
+                if !result.categories.isEmpty {
+                    sourceCategories[sources[result.index].url] = result.categories
+                }
+                if let onPartial = onPartial {
+                    let ordered = lists.sorted { $0.0 < $1.0 }.map { $0.1 }
+                    let mergedNow = mergeVodItems(ordered)
+                    if !mergedNow.isEmpty { onPartial(mergedNow) }
+                }
             }
             let ordered = lists.sorted { $0.0 < $1.0 }.map { $0.1 }
             return (mergeVodItems(ordered), maxPage, anySuccess)
@@ -1042,55 +1164,94 @@ struct HomeView: View {
         homeGeneration += 1
         let generation = homeGeneration
         if recommend.isEmpty { loadHomeCache() }
-        loading = true; bannerIndex = 0
-        // 先并行拉各源分类+推荐
-        let sources = store.selectedCMSSources
-        await withTaskGroup(of: (String, [CMSCategory]).self) { group in
-            for src in sources {
-                group.addTask {
-                    let result = try? await CMSService.fetch(base: src.url, page: 1,
-                                                             categoryID: nil, keyword: nil)
-                    return (src.url, result?.categories ?? [])
-                }
-            }
-            for await (url, cats) in group where !cats.isEmpty {
-                sourceCategories[url] = cats
+        loading = true
+        let hadRecommend = !recommend.isEmpty
+        let hadSections = !sections.isEmpty
+        // 先拉推荐（顺带拿到各源分类），再 5 个分类行并行拉，不再串行逐个等
+        // 已有内容时刷新不清空：新结果全部回来（每源最多 7 秒）才替换
+        // 没内容时先到先显示：哪个源先回来先上墙，不等最慢的源
+        let recommendBinding = $recommend
+        let generationBinding = $homeGeneration
+        let merged = await fetchMerged(page: 1, tab: nil) { partial in
+            if !hadRecommend && generation == generationBinding.wrappedValue
+                && partial.count > recommendBinding.wrappedValue.count {
+                recommendBinding.wrappedValue = partial
             }
         }
-        guard generation == homeGeneration else { return }
-        let merged = await fetchMerged(page: 1, tab: nil)
         guard generation == homeGeneration else { return }
         if merged.anySuccess && !merged.items.isEmpty {
             recommend = merged.items
             errorText = nil
-            saveHomeCache()
         } else if recommend.isEmpty {
             errorText = "选取的源加载失败，检查源或换源重试"
         }
-        // 固定分类行：电影/电视剧/动漫/综艺/短剧，多源合并
-        // 先攒齐再一次赋值，逐个 append 会让主页滚动跳动
-        var newSections: [(title: String, items: [VodItem])] = []
-        for tab in ["电影", "电视剧", "动漫", "综艺", "短剧"] {
-            let result = await fetchMerged(page: 1, tab: tab)
-            guard generation == homeGeneration else { return }
-            if !result.items.isEmpty {
-                newSections.append((title: tab, items: result.items))
+        saveHomeCache()
+        var sectionResults: [String: [VodItem]] = [:]
+        let sectionsBinding = $sections
+        await withTaskGroup(of: (String, [VodItem]).self) { group in
+            for tab in ["电影", "电视剧", "动漫", "综艺", "短剧"] {
+                group.addTask {
+                    let result = await self.fetchMerged(page: 1, tab: tab) { partial in
+                        if !hadSections && generation == generationBinding.wrappedValue {
+                            var current = Dictionary(uniqueKeysWithValues:
+                                sectionsBinding.wrappedValue.map { ($0.title, $0.items) })
+                            if (current[tab]?.count ?? 0) < partial.count {
+                                current[tab] = partial
+                                sectionsBinding.wrappedValue =
+                                    ["电影", "电视剧", "动漫", "综艺", "短剧"]
+                                    .compactMap { t in current[t].map { (title: t, items: $0) } }
+                            }
+                        }
+                    }
+                    return (tab, result.items)
+                }
+            }
+            for await (tab, items) in group {
+                if !items.isEmpty { sectionResults[tab] = items }
+                // 分类行先到先上，不等全部 5 行
+                if generation == self.homeGeneration {
+                    let ordered = ["电影", "电视剧", "动漫", "综艺", "短剧"]
+                        .compactMap { t -> (title: String, items: [VodItem])? in
+                            if let fresh = sectionResults[t] { return (title: t, items: fresh) }
+                            if hadSections,
+                               let old = self.sections.first(where: { $0.title == t }) {
+                                return old
+                            }
+                            return nil
+                        }
+                    if !ordered.isEmpty { self.sections = ordered }
+                }
             }
         }
-        if !newSections.isEmpty { sections = newSections }
+        guard generation == homeGeneration else { return }
+        // 旧分类行保留：某个分类这次没拉回来不删掉整行
+        if hadSections {
+            let mergedSections = ["电影", "电视剧", "动漫", "综艺", "短剧"]
+                .compactMap { t -> (title: String, items: [VodItem])? in
+                    if let fresh = sectionResults[t] { return (title: t, items: fresh) }
+                    return self.sections.first(where: { $0.title == t })
+                }
+            if !mergedSections.isEmpty { sections = mergedSections }
+        }
+        saveHomeCache()
         if generation == homeGeneration { loading = false }
     }
 
     private func reloadList() async {
+        // 分类列表刷新不先清空旧列表，新结果回来再替换
         loading = true; page = 1
         if searching {
-            listItems = await AggregateSearch.search(keyword: keyword, sources: store.selectedCMSSources)
+            let found = await AggregateSearch.search(keyword: keyword,
+                                                     sources: store.selectedCMSSources)
+            listItems = found
             pageCount = 1
             loading = false
             return
         }
         let result = await fetchMerged(page: 1, tab: selectedCategory)
-        listItems = result.items
+        if !result.items.isEmpty || result.anySuccess {
+            listItems = result.items
+        }
         pageCount = result.pageCount
         if listItems.isEmpty && !result.anySuccess {
             errorText = "加载失败，检查源或换源重试"
@@ -1164,6 +1325,7 @@ struct VodCell: View {
 // MARK: - 搜索（单独导航页，无最近搜索）
 
 struct SearchView: View {
+    var onBack: (() -> Void)? = nil
     @EnvironmentObject var store: SourceStore
     @State private var keyword = ""
     @State private var results: [VodItem] = []
@@ -1224,6 +1386,24 @@ struct SearchView: View {
             .background(GlassBackground())
             .navigationTitle("搜索")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button {
+                        focused = false
+                        onBack?()
+                    } label: {
+                        HStack(spacing: 2) {
+                            Image(systemName: "chevron.left").font(.headline)
+                            Text("返回")
+                        }
+                        .foregroundColor(Theme.accent)
+                        .frame(minWidth: 64, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("返回首页")
+                }
+            }
         }
         .navigationViewStyle(.stack)
         .onAppear { focused = true }
@@ -1901,6 +2081,8 @@ struct SettingsView: View {
     @AppStorage("cattv.playback.autoNext") private var autoNext = true
     @AppStorage("cattv.splash.text") private var splashText = "CatTV"
     @AppStorage("cattv.splash.style") private var splashStyle = "cow"
+    @State private var currentIconName: String? = UIApplication.shared.alternateIconName
+    @State private var iconMessage: String?
     @State private var cloudKind = "webdav"
     @State private var cloudName = ""
     @State private var cloudURL = ""
@@ -2118,18 +2300,70 @@ struct SettingsView: View {
                         .frame(maxWidth: 300)
                     }
                     Divider().background(Theme.text.opacity(0.1))
-                    Text("应用图标").foregroundColor(Theme.text)
-                    HStack(spacing: 10) {
-                        ForEach(Array([("蓝猫", nil as String?), ("青蛙", "AppIconFrog"), ("蓝马", "AppIconHorse"), ("橘猫", "AppIconOrange"), ("羊驼", "AppIconAlpaca"), ("奶牛", "AppIconCow")].enumerated()), id: \.offset) { _, item in
-                            Button(item.0) {
-                                if UIApplication.shared.supportsAlternateIcons {
-                                    UIApplication.shared.setAlternateIconName(item.1) { _ in }
+                    Text("应用图标（点图片更换，桌面图标跟着变）").foregroundColor(Theme.text)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 14) {
+                            ForEach(Array([("蓝猫", nil as String?, "IconThumbBlueCat"),
+                                           ("青蛙", "AppIconFrog", "IconThumbFrog"),
+                                           ("蓝马", "AppIconHorse", "IconThumbHorse"),
+                                           ("橘猫", "AppIconOrange", "IconThumbOrange"),
+                                           ("羊驼", "AppIconAlpaca", "IconThumbAlpaca"),
+                                           ("奶牛", "AppIconCow", "IconThumbCow")].enumerated()),
+                                    id: \.offset) { _, item in
+                                let selected = currentIconName == item.1
+                                Button {
+                                    guard UIApplication.shared.supportsAlternateIcons else {
+                                        iconMessage = "当前签名不支持更换图标"
+                                        return
+                                    }
+                                    UIApplication.shared.setAlternateIconName(item.1) { error in
+                                        DispatchQueue.main.async {
+                                            if let error = error {
+                                                iconMessage = "更换失败：\(error.localizedDescription)"
+                                            } else {
+                                                currentIconName = item.1
+                                                iconMessage = "已更换为\(item.0)图标"
+                                            }
+                                        }
+                                    }
+                                } label: {
+                                    VStack(spacing: 6) {
+                                        Group {
+                                            if let thumb = UIImage(named: item.2)
+                                                ?? item.1.flatMap({ UIImage(named: $0) }) {
+                                                Image(uiImage: thumb).resizable().scaledToFill()
+                                            } else {
+                                                Theme.cardLight
+                                            }
+                                        }
+                                        .frame(width: 64, height: 64)
+                                        .clipped().cornerRadius(14)
+                                        .overlay(RoundedRectangle(cornerRadius: 14)
+                                            .stroke(selected ? Theme.accent : Color.white.opacity(0.18),
+                                                    lineWidth: selected ? 3 : 1))
+                                        .overlay(alignment: .topTrailing) {
+                                            if selected {
+                                                Image(systemName: "checkmark.circle.fill")
+                                                    .font(.system(size: 20))
+                                                    .foregroundColor(Theme.accent)
+                                                    .background(Circle().fill(Color.black.opacity(0.35)))
+                                                    .offset(x: 6, y: -6)
+                                            }
+                                        }
+                                        Text(item.0).font(.caption)
+                                            .foregroundColor(selected ? Theme.accent : Theme.secondary)
+                                    }
+                                    .frame(minWidth: 72, minHeight: 92)
+                                    .contentShape(Rectangle())
                                 }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("更换为\(item.0)图标")
                             }
-                            .font(.caption).foregroundColor(Theme.accent)
-                            .padding(.horizontal, 10).padding(.vertical, 8)
-                            .background(.thinMaterial).cornerRadius(9)
                         }
+                        .padding(.vertical, 4)
+                    }
+                    if let iconMessage = iconMessage {
+                        Text(iconMessage).font(.caption).foregroundColor(Theme.secondary)
                     }
                     Text("开机画面").foregroundColor(Theme.text)
                     TextField("开机文字（例如：CatTV 陪你看剧）", text: $splashText)
@@ -2163,7 +2397,7 @@ struct SettingsView: View {
                             Text("开发者：FeiXiaofei").font(.caption).foregroundColor(Theme.secondary)
                         }
                         Spacer()
-                        Text("2.3.0").foregroundColor(Theme.secondary)
+                        Text("2.4.0").foregroundColor(Theme.secondary)
                     }
                     Link(destination: URL(string: "https://github.com/Xiaofeiya520")!) {
                         HStack(spacing: 8) {

@@ -1444,7 +1444,7 @@ video{width:100%;height:100%;object-fit:contain;background:#000;display:block}
  background:linear-gradient(rgba(0,0,0,.55),transparent)}
 #back{font-size:30px;line-height:1;padding:2px 10px 6px 0;cursor:pointer}
 #title{flex:1;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:.95}
-.btn{font-size:15px;padding:12px 12px;min-height:44px;display:flex;align-items:center;cursor:pointer;opacity:.95;white-space:nowrap;border-radius:22px}
+.btn{gap:5px;font-size:15px;padding:12px 12px;min-height:44px;display:flex;align-items:center;cursor:pointer;opacity:.95;white-space:nowrap;border-radius:22px}
 #cast{display:none}
 .btn:active{background:rgba(255,255,255,.22)}
 #bottom{bottom:0;padding:26px 16px 8px;background:linear-gradient(transparent,rgba(0,0,0,.6))}
@@ -1481,7 +1481,7 @@ video{width:100%;height:100%;object-fit:contain;background:#000;display:block}
     <div id="time">00:00 / 00:00</div>
     <div class="btn" id="speed">倍速</div>
     <div class="btn" id="lines">线路</div>
-    <div class="btn" id="danmaku">&#128172; 弹幕</div>
+    <div class="btn" id="danmaku"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="2.5" y="5" width="19" height="14" rx="3"/><path d="M6 9.5h7M11 13h7M6 16.5h5"/></svg><span>弹幕</span></div>
     <div class="btn" id="full">&#9974;</div>
   </div>
 </div>
@@ -1495,6 +1495,7 @@ var progress=document.getElementById('progress'),spinner=document.getElementById
 var titleEl=document.getElementById('title'),speedBtn=document.getElementById('speed');
 var danmakuBtn=document.getElementById('danmaku'),speedMenu=document.getElementById('speedMenu');
 var rateTip=document.getElementById('rateTip');
+var danmakuIcon='<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="2.5" y="5" width="19" height="14" rx="3"/><path d="M6 9.5h7M11 13h7M6 16.5h5"/></svg>';
 var seeking=false,hideTimer=null,danmakuOn=true,lastPost=0;
 function post(type,extra){
   var msg=Object.assign({type:type,current:v.currentTime||0,
@@ -1562,7 +1563,7 @@ document.getElementById('full').onclick=function(){
 };
 function syncDanmakuBtn(){
   danmakuBtn.classList.toggle('off',!danmakuOn);
-  danmakuBtn.innerHTML='&#128172; '+(danmakuOn?'弹幕开':'弹幕关');
+  danmakuBtn.innerHTML=danmakuIcon+'<span>'+(danmakuOn?'弹幕开':'弹幕关')+'</span>';
 }
 danmakuBtn.addEventListener('click',function(e){
   e.stopPropagation();
