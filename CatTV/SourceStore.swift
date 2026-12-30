@@ -142,9 +142,11 @@ final class SourceStore: ObservableObject {
     /// 首页监听选取变化会自动加载；已有选取时不打扰用户选择
     private func autoSelectIfNone(preferring preferred: MediaSource? = nil) {
         guard selectedCMSSources.isEmpty, !sourceLocked else { return }
-        let candidate = preferred.flatMap { pref in
-            cmsSources.first(where: { $0.url == pref.url && $0.type == .cms })
-        } ?? cmsSources.first
+        var candidate: MediaSource? = nil
+        if let pref = preferred {
+            candidate = cmsSources.first(where: { $0.url == pref.url && $0.type == .cms })
+        }
+        if candidate == nil { candidate = cmsSources.first }
         guard let candidate = candidate else { return }
         selectedCMSIDs = [candidate.id]
         selectedCMSID = candidate.id

@@ -874,6 +874,13 @@ struct HomeView: View {
         }
     }
 
+    private var sourceCapsuleTitle: String {
+        let selected = store.selectedCMSSources
+        if selected.isEmpty { return "选源" }
+        if selected.count > 1 { return "\(selected.count)源" }
+        return selected[0].name
+    }
+
     // 顶部：已删除顶部分类行，只保留多源选择悬浮按钮；搜索在单独导航（v3.3）
     private var topBar: some View {
         Button { showSourcePicker = true } label: {
@@ -881,11 +888,7 @@ struct HomeView: View {
                     if loading { ProgressView().scaleEffect(0.8).tint(Theme.accent) }
                     Image(systemName: store.sourceLocked ? "lock.fill" : "server.rack")
                         .foregroundColor(store.sourceLocked ? Theme.accent : Theme.secondary)
-                    Text(store.selectedCMSSources.isEmpty
-                         ? "选源"
-                         : (store.selectedCMSSources.count > 1
-                            ? "\(store.selectedCMSSources.count)源"
-                            : store.selectedCMSSources[0].name))
+                    Text(sourceCapsuleTitle)
                         .font(.caption).fontWeight(.semibold)
                         .foregroundColor(Theme.text).lineLimit(1)
                         .frame(maxWidth: 110, alignment: .leading)
