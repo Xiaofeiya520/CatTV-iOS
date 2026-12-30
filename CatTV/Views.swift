@@ -365,7 +365,7 @@ struct ContentView: View {
         }
     }
 
-    /// 启动后自动检查一次：等开机画面结束再查，有新版弹窗；已最新或检查失败都不打扰
+    /// 启动后自动检查一次（v4.3）：等开机画面结束再查，有新版弹窗；已最新或检查失败都不打扰
     private func autoCheckForUpdate() async {
         guard !didAutoCheckUpdate else { return }
         didAutoCheckUpdate = true
