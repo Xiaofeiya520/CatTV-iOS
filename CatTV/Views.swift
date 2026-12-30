@@ -2441,28 +2441,28 @@ struct MineView: View {
                         .shadow(color: .black.opacity(0.25), radius: 10, y: 5)
                         .zIndex(Double(visible.count - depth))
                         .allowsHitTesting(depth == 0)
-                        .overlay(alignment: .topTrailing) {
-                            // 删除×贴当前海报右上角（跨在角上，不跑到屏幕左边）
-                            if depth == 0 {
-                                Button {
-                                    mineDragX = 0
-                                    if let fav = entry.fav { favorites.remove(fav) }
-                                    if let record = entry.record { history.remove(record) }
-                                } label: {
-                                    Image(systemName: "xmark")
-                                        .font(.system(size: 15, weight: .bold))
-                                        .foregroundColor(Theme.isLight ? .black.opacity(0.75) : .white)
-                                        .frame(width: 36, height: 36)
-                                        .liquidGlass(cornerRadius: 18)
-                                        .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
-                                        .frame(width: 48, height: 48)
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .offset(x: 10, y: -10)
-                                .accessibilityLabel("删除当前影片")
-                            }
-                        }
+                }
+                // 删除×固定在当前海报右上角：不随卡片拖动/旋转/缩放，
+                // 不挂在卡片上，避免跑到后面海报上
+                if let entry = ordered.first {
+                    Button {
+                        mineDragX = 0
+                        if let fav = entry.fav { favorites.remove(fav) }
+                        if let record = entry.record { history.remove(record) }
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundColor(Theme.isLight ? .black.opacity(0.75) : .white)
+                            .frame(width: 36, height: 36)
+                            .liquidGlass(cornerRadius: 18)
+                            .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
+                            .frame(width: 48, height: 48)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .offset(x: cardWidth - 18, y: -18)
+                    .zIndex(99)
+                    .accessibilityLabel("删除当前影片")
                 }
             }
             .frame(width: cardWidth + 78, height: cardHeight + 21, alignment: .topLeading)
