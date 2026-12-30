@@ -228,6 +228,10 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
             case "loading":
                 if self.current <= 0 { self.isLoading = true }
             case "ended":
+                // 切集/换源时旧视频可能误报 ended，只认真播到结尾的，避免高亮跳到下一集
+                let endCurrent = (body["current"] as? NSNumber)?.doubleValue ?? self.current
+                let endDuration = (body["duration"] as? NSNumber)?.doubleValue ?? self.duration
+                if endDuration > 0 && endCurrent < endDuration - 2 { break }
                 if !self.endedFired {
                     self.endedFired = true
                     self.isPlaying = false
@@ -1295,6 +1299,23 @@ struct PlayPageView: View {
         }
     }
 
+
+    /// 集数编号：第03集/第3集/03 都归一成 3，避免 03 与 3 对不上选错集
+    private static func episodeNumber(_ name: String) -> Int? {
+        if let start = name.firstIndex(of: "第"),
+           let end = name[start...].firstIndex(of: "集") {
+            let digits = name[name.index(after: start)..<end].filter { $0.isNumber }
+            if let n = Int(digits) { return n }
+        }
+        let digits = name.filter { $0.isNumber }
+        return Int(digits)
+    }
+    private static func sameEpisode(_ a: String, _ b: String) -> Bool {
+        if a == b { return true }
+        guard let na = episodeNumber(a), let nb = episodeNumber(b) else { return false }
+        return na == nb
+    }
+
     private func setup() async {
         if groups.isEmpty, let source = effectiveSource {
             detail = try? await CMSService.fetchDetail(base: source.url, id: item.id)
@@ -1312,11 +1333,9 @@ struct PlayPageView: View {
         }
         // 换源后地址不同：按集名/集数定位同一集
         if !located, !initialEpisodeName.isEmpty {
-            let digits = initialEpisodeName.filter { $0.isNumber }
             outer2: for (gi, group) in groups.enumerated() {
                 for (ei, ep) in group.episodes.enumerated()
-                where ep.name == initialEpisodeName ||
-                      (!digits.isEmpty && ep.name.filter { $0.isNumber } == digits) {
+                where Self.sameEpisode(ep.name, initialEpisodeName) {
                     groupIndex = gi; episodeIndex = ei; episodePage = ei / 20
                     break outer2
                 }
@@ -1436,7 +1455,6 @@ struct PlayPageView: View {
         saveProgress()
         let position = controller.current
         let episodeName = currentEpisode?.name ?? ""
-        let episodeDigits = episodeName.filter { $0.isNumber }
         let oldIndex = episodeIndex
         detail = option.item
         activeSource = option.source
@@ -1449,8 +1467,7 @@ struct PlayPageView: View {
         var locatedEpisode = min(oldIndex, max(0, (groups.first?.episodes.count ?? 1) - 1))
         outer: for (gi, group) in groups.enumerated() {
             for (ei, ep) in group.episodes.enumerated()
-            where ep.name == episodeName ||
-                  (!episodeDigits.isEmpty && ep.name.filter { $0.isNumber } == episodeDigits) {
+            where Self.sameEpisode(ep.name, episodeName) {
                 locatedGroup = gi; locatedEpisode = ei
                 break outer
             }
@@ -1466,12 +1483,10 @@ struct PlayPageView: View {
     /// 同一集在某源的播放地址（集名/集数定位，找不到用第一集）
     private func episodeURL(for option: PlayerSourceOption) -> String? {
         let episodeName = currentEpisode?.name ?? ""
-        let episodeDigits = episodeName.filter { $0.isNumber }
         let groups = CMSService.playGroups(from: option.item)
         for g in groups {
             if let ep = g.episodes.first(where: {
-                $0.name == episodeName ||
-                (!episodeDigits.isEmpty && $0.name.filter { $0.isNumber } == episodeDigits)
+                Self.sameEpisode($0.name, episodeName)
             }) { return ep.url }
         }
         return groups.first?.episodes.first?.url
@@ -1658,18 +1673,19 @@ struct PlayPageView: View {
     }
 
     private func selectEpisode(_ index: Int) {
-        guard index != episodeIndex else { return }
+        guard let group = currentGroup, group.episodes.indices.contains(index),
+              index != episodeIndex else { return }
         saveProgress()
         episodeIndex = index
+        episodePage = index / 20
         playCurrent(resume: true)
     }
 
     /// 一起看：观众跟随房主切到同一集（集名/集数定位，跨线路找）
     private func syncEpisode(named name: String) {
-        let digits = name.filter { $0.isNumber }
         for (gi, group) in groups.enumerated() {
             for (ei, ep) in group.episodes.enumerated()
-            where ep.name == name || (!digits.isEmpty && ep.name.filter { $0.isNumber } == digits) {
+            where Self.sameEpisode(ep.name, name) {
                 if gi == groupIndex && ei == episodeIndex { return }
                 saveProgress()
                 groupIndex = gi
