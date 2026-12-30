@@ -594,7 +594,6 @@ struct HomeView: View {
     @State private var sourceCategories: [String: [CMSCategory]] = [:]
     @State private var homeGeneration = 0
     @State private var showSourcePicker = false
-    @State private var continueExpanded = false
 
     private var source: MediaSource? { store.currentCMS }
     private var isListMode: Bool { searching || selectedCategory != nil }
@@ -895,67 +894,15 @@ struct HomeView: View {
     }
 
     private var continueWatching: some View {
-        // 跟收藏/历史一样图书叠加式：海报叠成一摞，点击一下全部展开
+        // 继续观看横向滑动行：往回拉看，不是叠加展开；海报大小与下面资源统一
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("继续观看").font(.title3.bold()).foregroundColor(Theme.text)
                 Text("\(history.records.count) 部").font(.caption).foregroundColor(Theme.secondary)
                 Spacer()
-                if continueExpanded {
-                    Button {
-                        withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
-                            continueExpanded = false
-                        }
-                    } label: {
-                        Label("收起", systemImage: "chevron.up")
-                            .font(.subheadline).foregroundColor(Theme.secondary)
-                            .padding(.horizontal, 14).padding(.vertical, 8)
-                            .background(.ultraThinMaterial).clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
             }
-            if !continueExpanded {
-                Button {
-                    withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
-                        continueExpanded = true
-                    }
-                } label: {
-                    HStack(spacing: 26) {
-                        ZStack {
-                            ForEach(Array(history.records.prefix(4).enumerated().reversed()),
-                                    id: \.element.id) { index, record in
-                                PosterImage(urlString: record.pic)
-                                    .frame(width: 118, height: 166)
-                                    .clipped().cornerRadius(14)
-                                    .overlay(RoundedRectangle(cornerRadius: 14)
-                                        .stroke(Color.white.opacity(0.35), lineWidth: 1))
-                                    .shadow(color: .black.opacity(0.35), radius: 10, y: 5)
-                                    .rotationEffect(.degrees(Double(index - 1) * 5))
-                                    .offset(x: CGFloat(index - 1) * 18,
-                                            y: CGFloat(index) * 3)
-                            }
-                        }
-                        .frame(width: 190, height: 188)
-                        VStack(alignment: .leading, spacing: 7) {
-                            if let latest = history.records.first {
-                                Text(latest.name).font(.headline)
-                                    .foregroundColor(Theme.text).lineLimit(2)
-                                Text(continueSubtitle(latest))
-                                    .font(.caption).foregroundColor(Theme.secondary).lineLimit(1)
-                            }
-                            Label("点击展开全部", systemImage: "chevron.down")
-                                .font(.subheadline).foregroundColor(Theme.secondary)
-                        }
-                        Spacer()
-                    }
-                    .padding(16)
-                    .background(.ultraThinMaterial).cornerRadius(20)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            } else {
-                LazyVGrid(columns: Theme.posterGrid, alignment: .leading, spacing: 18) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 18) {
                     ForEach(history.records) { record in
                         ZStack(alignment: .topTrailing) {
                             NavigationLink(destination: ResolvedPlayView(
@@ -971,6 +918,7 @@ struct HomeView: View {
                                                       director: "", content: "",
                                                       typeName: continueSubtitle(record),
                                                       playFrom: "", playURL: ""))
+                                .frame(width: Theme.posterCellWidth)
                                 .overlay(alignment: .bottom) {
                                     if record.duration > 0 {
                                         GeometryReader { geo in
@@ -1003,6 +951,8 @@ struct HomeView: View {
                         }
                     }
                 }
+                .padding(.horizontal, 2)
+                .padding(.vertical, 2)
             }
         }
     }
