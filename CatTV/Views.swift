@@ -643,14 +643,31 @@ struct ContentView: View {
               showWatchTogether = true
           } label: {
               ZStack(alignment: .topTrailing) {
-                  Image(systemName: "person.2.fill")
-                      .font(.system(size: 17, weight: .medium))
-                      .foregroundColor(watchManager.inRoom ? Theme.accent
-                                       : (Theme.isLight ? Color.black.opacity(0.78) : Color.white.opacity(0.88)))
-                      .frame(width: 68, height: 62)
+                  // 液态玻璃一起看图标：渐变双人 + 玻璃高光环
+                  ZStack {
+                      Circle()
+                          .fill(LinearGradient(
+                              colors: [Theme.accent.opacity(0.55),
+                                       Color(red: 0.25, green: 0.62, blue: 1.0).opacity(0.45)],
+                              startPoint: .topLeading, endPoint: .bottomTrailing))
+                      Circle()
+                          .fill(LinearGradient(
+                              colors: [Color.white.opacity(0.55), Color.white.opacity(0.05)],
+                              startPoint: .top, endPoint: .center))
+                      Image(systemName: "person.2.fill")
+                          .font(.system(size: 19, weight: .semibold))
+                          .foregroundColor(.white)
+                          .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                  }
+                  .frame(width: 46, height: 46)
+                  .overlay(Circle().stroke(Color.white.opacity(0.65), lineWidth: 1))
+                  .shadow(color: Theme.accent.opacity(watchManager.inRoom ? 0.55 : 0.25),
+                          radius: 8, y: 3)
+                  .frame(width: 68, height: 62)
                   if watchManager.inRoom {
-                      Circle().fill(Color.green).frame(width: 9, height: 9)
-                          .offset(x: -12, y: 10)
+                      Circle().fill(Color.green).frame(width: 10, height: 10)
+                          .overlay(Circle().stroke(Color.white, lineWidth: 1.5))
+                          .offset(x: -10, y: 8)
                   }
               }
               .contentShape(Rectangle())
