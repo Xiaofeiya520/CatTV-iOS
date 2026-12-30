@@ -607,6 +607,10 @@ struct HomeView: View {
     @State private var sourceCategories: [String: [CMSCategory]] = [:]
     @State private var homeGeneration = 0
     @State private var showSourcePicker = false
+    // 继续观看叠加一摞：当前在最前，左右拉动把当前送到后面/拉回前一张
+    @State private var continueIndex = 0
+    @State private var continueDragX: CGFloat = 0
+    @State private var continuePlayRecord: WatchRecord?
 
     private var source: MediaSource? { store.currentCMS }
     private var isListMode: Bool { searching || selectedCategory != nil }
@@ -908,67 +912,156 @@ struct HomeView: View {
         .cornerRadius(16)
     }
 
+    /// 继续观看当前下标（删除/记录变化后钳制在范围内）
+    private var continueCurrentIndex: Int {
+        min(max(continueIndex, 0), max(history.records.count - 1, 0))
+    }
+
+    /// 叠加顺序：当前在最前，后面依次是下一部……拉到最后循环回第一部
+    private var orderedContinueRecords: [WatchRecord] {
+        guard !history.records.isEmpty else { return [] }
+        let start = continueCurrentIndex
+        return Array(history.records[start...]) + Array(history.records[..<start])
+    }
+
     private var continueWatching: some View {
-        // 继续观看横向滑动行：往回拉看，不是叠加展开；海报大小与下面资源统一
-        VStack(alignment: .leading, spacing: 12) {
+        // 继续观看叠加成一摞：当前在最前、后面的露边叠在后面；
+        // 不是展开全部，左右拉动当前卡片看后面的，点当前播放
+        let cardWidth = Theme.posterCellWidth
+        let cardHeight = cardWidth * 1.5 + 36
+        let visible = Array(orderedContinueRecords.prefix(4))
+        return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("继续观看").font(.title3.bold()).foregroundColor(Theme.text)
                 Text("\(history.records.count) 部").font(.caption).foregroundColor(Theme.secondary)
                 Spacer()
+                if history.records.count > 1 {
+                    Text("左右拉动 · 点当前播放")
+                        .font(.caption).foregroundColor(Theme.secondary)
+                }
             }
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 18) {
-                    ForEach(history.records) { record in
-                        ZStack(alignment: .topTrailing) {
-                            NavigationLink(destination: ResolvedPlayView(
-                                item: VodItem(id: record.vodID, name: record.name, pic: record.pic,
-                                              remarks: record.remarks, year: "", area: "", actor: "",
-                                              director: "", content: "", typeName: "",
-                                              playFrom: "", playURL: ""),
-                                fallbackSource: record.sourceURL.isEmpty ? nil : MediaSource(name: record.sourceName, url: record.sourceURL, type: .cms),
-                                initialEpisodeURL: record.episodeURL,
-                                initialEpisodeName: record.episodeName)) {
-                                VodCell(item: VodItem(id: record.vodID, name: record.name, pic: record.pic,
-                                                      remarks: "", year: "", area: "", actor: "",
-                                                      director: "", content: "",
-                                                      typeName: continueSubtitle(record),
-                                                      playFrom: "", playURL: ""))
-                                .frame(width: Theme.posterCellWidth)
-                                .overlay(alignment: .bottom) {
-                                    if record.duration > 0 {
-                                        GeometryReader { geo in
-                                            ZStack(alignment: .leading) {
-                                                Rectangle().fill(Color.white.opacity(0.25))
-                                                Rectangle().fill(Theme.accent)
-                                                    .frame(width: geo.size.width *
-                                                           min(max(record.position / record.duration, 0), 1))
-                                            }
-                                        }
-                                        .frame(height: 4)
-                                        .padding(.horizontal, 8)
-                                        .padding(.bottom, 52)
-                                    }
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            Button {
-                                history.remove(record)
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 30))
-                                    .foregroundColor(.white)
-                                    .shadow(color: .black.opacity(0.6), radius: 3, y: 1)
-                                    .frame(width: 48, height: 48)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("删除继续观看")
+            ZStack(alignment: .topLeading) {
+                ForEach(Array(visible.enumerated().reversed()), id: \.element.id) { depth, record in
+                    continueCard(record, isCurrent: depth == 0)
+                        .frame(width: cardWidth, height: cardHeight, alignment: .top)
+                        .scaleEffect(1 - CGFloat(depth) * 0.025, anchor: .topLeading)
+                        .rotationEffect(.degrees(depth == 0
+                            ? Double(continueDragX / 28)
+                            : Double(depth) * 2.2),
+                            anchor: .bottomLeading)
+                        .offset(x: depth == 0 ? continueDragX : CGFloat(depth) * 26,
+                                y: CGFloat(depth) * 7)
+                        .opacity(depth >= 3 ? 0.55 : 1)
+                        .shadow(color: .black.opacity(0.25), radius: 10, y: 5)
+                        .zIndex(Double(visible.count - depth))
+                        .allowsHitTesting(depth == 0)
+                }
+            }
+            .frame(width: cardWidth + 78, height: cardHeight + 21, alignment: .topLeading)
+            .frame(maxWidth: .infinity, alignment: .center)
+            if history.records.count > 1 {
+                Text("\(continueCurrentIndex + 1) / \(history.records.count)")
+                    .font(.caption).foregroundColor(Theme.secondary)
+                    .frame(maxWidth: .infinity, alignment: .center)
+            }
+        }
+        .background(
+            Group {
+                if let record = continuePlayRecord {
+                    NavigationLink(
+                        destination: ResolvedPlayView(
+                            item: VodItem(id: record.vodID, name: record.name, pic: record.pic,
+                                          remarks: record.remarks, year: "", area: "", actor: "",
+                                          director: "", content: "", typeName: "",
+                                          playFrom: "", playURL: ""),
+                            fallbackSource: record.sourceURL.isEmpty ? nil
+                                : MediaSource(name: record.sourceName, url: record.sourceURL, type: .cms),
+                            initialEpisodeURL: record.episodeURL,
+                            initialEpisodeName: record.episodeName),
+                        isActive: Binding(
+                            get: { continuePlayRecord != nil },
+                            set: { if !$0 { continuePlayRecord = nil } })
+                    ) { EmptyView() }
+                    .hidden()
+                }
+            }
+        )
+        .onChange(of: history.records.count) { count in
+            if continueIndex >= count { continueIndex = max(0, count - 1) }
+            continueDragX = 0
+        }
+    }
+
+    @ViewBuilder
+    private func continueCard(_ record: WatchRecord, isCurrent: Bool) -> some View {
+        let card = VodCell(item: VodItem(id: record.vodID, name: record.name, pic: record.pic,
+                                         remarks: "", year: "", area: "", actor: "",
+                                         director: "", content: "",
+                                         typeName: continueSubtitle(record),
+                                         playFrom: "", playURL: ""))
+            .frame(width: Theme.posterCellWidth)
+            .overlay(alignment: .bottom) {
+                if record.duration > 0 {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Rectangle().fill(Color.white.opacity(0.25))
+                            Rectangle().fill(Theme.accent)
+                                .frame(width: geo.size.width *
+                                       min(max(record.position / record.duration, 0), 1))
                         }
                     }
+                    .frame(height: 4)
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 52)
                 }
-                .padding(.horizontal, 2)
-                .padding(.vertical, 2)
             }
+        if isCurrent {
+            card
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if abs(continueDragX) < 8 { continuePlayRecord = record }
+                }
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 14)
+                        .onChanged { value in
+                            // 只认横向拉动，纵向交给主页滚动
+                            if abs(value.translation.width) > abs(value.translation.height) {
+                                continueDragX = value.translation.width
+                            }
+                        }
+                        .onEnded { value in
+                            let dx = value.translation.width
+                            let predicted = value.predictedEndTranslation.width
+                            let count = history.records.count
+                            withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
+                                continueDragX = 0
+                                guard count > 1 else { return }
+                                if dx < -55 || predicted < -110 {
+                                    // 当前往后拉到一摞后面，下一部到最前
+                                    continueIndex = (continueCurrentIndex + 1) % count
+                                } else if dx > 55 || predicted > 110 {
+                                    continueIndex = (continueCurrentIndex - 1 + count) % count
+                                }
+                            }
+                        }
+                )
+                .overlay(alignment: .topTrailing) {
+                    Button {
+                        continueDragX = 0
+                        history.remove(record)
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 30))
+                            .foregroundColor(.white)
+                            .shadow(color: .black.opacity(0.6), radius: 3, y: 1)
+                            .frame(width: 48, height: 48)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("删除继续观看")
+                }
+        } else {
+            card
         }
     }
 
@@ -2441,7 +2534,7 @@ struct SettingsView: View {
                             Text("开发者：FeiXiaofei").font(.caption).foregroundColor(Theme.secondary)
                         }
                         Spacer()
-                        Text("2.6.0").foregroundColor(Theme.secondary)
+                        Text("2.7.0").foregroundColor(Theme.secondary)
                     }
                     Link(destination: URL(string: "https://github.com/Xiaofeiya520")!) {
                         HStack(spacing: 8) {
