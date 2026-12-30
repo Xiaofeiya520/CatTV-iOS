@@ -1183,11 +1183,11 @@ struct HomeView: View {
             history.remove(record)
         } label: {
             Image(systemName: "xmark")
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: 13, weight: .semibold))
                 .foregroundColor(Theme.isLight ? .black.opacity(0.75) : .white)
-                .frame(width: 40, height: 40)
-                .liquidGlass(cornerRadius: 20)
-                .frame(width: 52, height: 52)
+                .frame(width: 32, height: 32)
+                .liquidGlass(cornerRadius: 16)
+                .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1699,11 +1699,11 @@ struct VodCell: View {
                                    "typeName": item.typeName, "score": item.score])
                 } label: {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(Theme.isLight ? .black.opacity(0.75) : .white)
-                        .frame(width: 40, height: 40)
-                        .liquidGlass(cornerRadius: 20)
-                        .frame(width: 52, height: 52)
+                        .frame(width: 32, height: 32)
+                        .liquidGlass(cornerRadius: 16)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
