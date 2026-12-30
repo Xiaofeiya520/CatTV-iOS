@@ -594,9 +594,9 @@ struct HomeView: View {
                 keyword = pending
                 startSearch()
             } else {
-                // 缓存先显示，再后台刷新；已有内容不清空
+                // 热播剧集缓存先显示，再后台刷新；刷新不清空，已有内容一直保留
                 if recommend.isEmpty { loadHomeCache() }
-                if recommend.isEmpty && !loading { await reloadHome() }
+                if !loading { await reloadHome() }
             }
         }
         .onChange(of: store.selectedCMSIDs) { _ in
@@ -615,14 +615,14 @@ struct HomeView: View {
         }
     }
 
-    // 顶部：固定分类（推荐/电影/电视剧/动漫/综艺/短剧）+ 多源选择；搜索在单独导航
-    private let homeTabs = ["推荐", "电影", "电视剧", "动漫", "综艺", "短剧"]
+    // 顶部：固定分类（热播剧集/电影/电视剧/动漫/综艺/短剧）+ 多源选择；搜索在单独导航
+    private let homeTabs = ["热播剧集", "电影", "电视剧", "动漫", "综艺", "短剧"]
     private var topBar: some View {
         HStack(spacing: 14) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 22) {
                     ForEach(homeTabs, id: \.self) { name in
-                        topTab(name: name, id: name == "推荐" ? nil : name)
+                        topTab(name: name, id: name == "热播剧集" ? nil : name)
                     }
                 }
                 .padding(.horizontal, 4)
@@ -737,15 +737,24 @@ struct HomeView: View {
                         if !rankItems.isEmpty { rankCard }
                     }
                 }
+                // 热播剧集常驻显示：加载出来后不消失，分类行回来也不顶掉它
+                if !recommend.isEmpty {
+                    posterRow(title: "热播剧集", items: recommend,
+                              moreCategory: CMSCategory(id: "热播剧集", name: "热播剧集"))
+                } else if loading {
+                    sectionHeader(title: "热播剧集",
+                                  moreCategory: CMSCategory(id: "热播剧集", name: "热播剧集"))
+                    HStack(spacing: 8) {
+                        ProgressView().scaleEffect(0.8).tint(Theme.accent)
+                        Text("热播剧集加载中…").font(.caption).foregroundColor(Theme.secondary)
+                    }
+                }
                 if !history.records.isEmpty {
                     continueWatching
                 }
                 ForEach(sections, id: \.title) { section in
                     posterRow(title: section.title, items: section.items,
                               moreCategory: CMSCategory(id: section.title, name: section.title))
-                }
-                if sections.isEmpty && !recommend.isEmpty {
-                    posterRow(title: "主页推荐", items: recommend, moreCategory: nil)
                 }
             }
             .padding(.horizontal, 16)
@@ -1180,7 +1189,12 @@ struct HomeView: View {
         }
         guard generation == homeGeneration else { return }
         if merged.anySuccess && !merged.items.isEmpty {
-            recommend = merged.items
+            // 热播剧集不消失：新结果比旧的少（慢源超时）时与旧内容合并，不缩水
+            if hadRecommend && merged.items.count < recommend.count {
+                recommend = Array(mergeVodItems([merged.items, recommend]).prefix(160))
+            } else {
+                recommend = merged.items
+            }
             errorText = nil
         } else if recommend.isEmpty {
             errorText = "选取的源加载失败，检查源或换源重试"
@@ -2397,7 +2411,7 @@ struct SettingsView: View {
                             Text("开发者：FeiXiaofei").font(.caption).foregroundColor(Theme.secondary)
                         }
                         Spacer()
-                        Text("2.4.0").foregroundColor(Theme.secondary)
+                        Text("2.5.0").foregroundColor(Theme.secondary)
                     }
                     Link(destination: URL(string: "https://github.com/Xiaofeiya520")!) {
                         HStack(spacing: 8) {
