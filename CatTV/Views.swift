@@ -290,6 +290,7 @@ struct ContentView: View {
     @ObservedObject private var watchManager = WatchTogetherManager.shared
     @State private var watchPlayItem: VodItem?
     @State private var watchEpisodeName = ""
+    @State private var showWatchTogether = false // 底部导航一起看（原月亮按钮位置）
     @State private var didAutoCheckUpdate = false
 
     var body: some View {
@@ -387,6 +388,24 @@ struct ContentView: View {
             let episode = watchManager.autoOpenEpisode
             watchManager.consumeAutoOpen()
             openWatchFilm(title: film, episode: episode)
+        }
+        .sheet(isPresented: $showWatchTogether) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Spacer()
+                    Button { showWatchTogether = false } label: {
+                        Image(systemName: "xmark").font(.subheadline)
+                            .foregroundColor(Theme.text)
+                            .frame(width: 36, height: 36).liquidGlass(cornerRadius: 18)
+                    }
+                    .buttonStyle(.plain)
+                }
+                SettingsWatchTogetherView()
+                Spacer(minLength: 0)
+            }
+            .padding(18)
+            .background(GlassBackground())
+            .environmentObject(appearance)
         }
         .alert(item: $availableUpdate) { update in
             Alert(
@@ -619,21 +638,22 @@ struct ContentView: View {
           .clipShape(Capsule())
           .overlay(Capsule().stroke(Theme.isLight ? Color.black.opacity(0.08) : Color.white.opacity(0.28), lineWidth: 1))
           .shadow(color: .black.opacity(0.25), radius: 16, y: 6)
-          // 月亮/太阳点击切换浅色/深色：原地换肤不重建页面，保留当前页与滚动位置；
-          // 整个胶囊都是点击区（frame 含外圈），点哪都生效
+          // 一起看（原月亮按钮位置，v4.7）：深浅切换在设置→外观里
           Button {
-              // 立即响应：先写 UserDefaults 再改状态，Theme 当帧读到新值；
-              // 不带动画，避免点了像没反应（v3.4）
-              let newMode = Theme.isLight ? "dark" : "light"
-              UserDefaults.standard.set(newMode, forKey: "cattv.appearance.mode")
-              appearanceMode = newMode
-              appearance.bump() // 通知各页面/海报卡当帧按新主题刷新全部文字
+              showWatchTogether = true
           } label: {
-              Image(systemName: Theme.isLight ? "moon.fill" : "sun.max.fill")
-                  .font(.system(size: 17, weight: .medium))
-                  .foregroundColor(Theme.isLight ? Color.black.opacity(0.78) : Color.white.opacity(0.88))
-                  .frame(width: 68, height: 62)
-                  .contentShape(Rectangle())
+              ZStack(alignment: .topTrailing) {
+                  Image(systemName: "person.2.fill")
+                      .font(.system(size: 17, weight: .medium))
+                      .foregroundColor(watchManager.inRoom ? Theme.accent
+                                       : (Theme.isLight ? Color.black.opacity(0.78) : Color.white.opacity(0.88)))
+                      .frame(width: 68, height: 62)
+                  if watchManager.inRoom {
+                      Circle().fill(Color.green).frame(width: 9, height: 9)
+                          .offset(x: -12, y: 10)
+                  }
+              }
+              .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
           .background(.ultraThinMaterial)
@@ -641,7 +661,7 @@ struct ContentView: View {
           .clipShape(Capsule())
           .overlay(Capsule().stroke(Theme.isLight ? Color.black.opacity(0.08) : Color.white.opacity(0.28), lineWidth: 1))
           .shadow(color: .black.opacity(0.25), radius: 16, y: 6)
-          .accessibilityLabel(Theme.isLight ? "切换深色" : "切换浅色")
+          .accessibilityLabel("一起看")
         }
         .animation(.spring(response: 0.42, dampingFraction: 0.82), value: tab)
     }
