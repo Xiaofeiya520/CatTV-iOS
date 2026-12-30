@@ -981,10 +981,6 @@ struct PlayPageView: View {
             loadingSources: loadingSourceOptions,
             onSelectSource: { option in switchSource(option) },
             onAutoSource: { Task { await autoSelectSource() } },
-            watchManager: watchManager,
-            watchFilmTitle: shown.name,
-            watchEpisode: currentEpisode?.name ?? "",
-            onSyncEpisode: { episodeName in syncEpisode(named: episodeName) },
             onRetry: {
                 triedGroups = []
                 triedSourceURLs = []
@@ -992,7 +988,11 @@ struct PlayPageView: View {
                 autoQueueBuilt = false
                 toolMessage = "正在重试…"
                 playCurrent(resume: false)
-            })
+            },
+            watchManager: watchManager,
+            watchFilmTitle: shown.name,
+            watchEpisode: currentEpisode?.name ?? "",
+            onSyncEpisode: { episodeName in syncEpisode(named: episodeName) })
     }
 
     private var detailPanel: some View {
