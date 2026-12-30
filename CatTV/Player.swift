@@ -1257,30 +1257,29 @@ struct PlayPageView: View {
         probeAllLines()
     }
 
-    /// 自动选择：测速各可播源同一集，选最快的切换
-    private func autoSelectSource() async {
-        autoSource = true
-        if sourceOptions.isEmpty { await loadSourceOptions() }
-        guard sourceOptions.count > 1 else {
-            toolMessage = "只有一个可播源"
-            return
-        }
+    /// 同一集在某源的播放地址（集名/集数定位，找不到用第一集）
+    private func episodeURL(for option: PlayerSourceOption) -> String? {
         let episodeName = currentEpisode?.name ?? ""
         let episodeDigits = episodeName.filter { $0.isNumber }
-        let candidates = sourceOptions
-        let fastest: PlayerSourceOption? = await withTaskGroup(of: (PlayerSourceOption, Int)?.self) { group in
+        let groups = CMSService.playGroups(from: option.item)
+        for g in groups {
+            if let ep = g.episodes.first(where: {
+                $0.name == episodeName ||
+                (!episodeDigits.isEmpty && $0.name.filter { $0.isNumber } == episodeDigits)
+            }) { return ep.url }
+        }
+        return groups.first?.episodes.first?.url
+    }
+
+    /// 并行检测各源同一集能不能播（测速有响应=可播），返回最快的可播源
+    private func fastestPlayableOption(excluding tried: Set<String>) async -> PlayerSourceOption? {
+        let candidates = sourceOptions.filter { !tried.contains($0.source.url) }
+        guard !candidates.isEmpty else { return nil }
+        return await withTaskGroup(of: (PlayerSourceOption, Int)?.self) { group in
             for option in candidates {
                 group.addTask {
-                    let groups = CMSService.playGroups(from: option.item)
-                    var url: String?
-                    for g in groups {
-                        if let ep = g.episodes.first(where: {
-                            $0.name == episodeName ||
-                            (!episodeDigits.isEmpty && $0.name.filter { $0.isNumber } == episodeDigits)
-                        }) { url = ep.url; break }
-                    }
-                    if url == nil { url = groups.first?.episodes.first?.url }
-                    guard let target = url, let ms = await Net.speedMs(urlString: target) else { return nil }
+                    guard let target = self.episodeURL(for: option),
+                          let ms = await Net.speedMs(urlString: target) else { return nil }
                     return (option, ms)
                 }
             }
@@ -1292,7 +1291,18 @@ struct PlayPageView: View {
             }
             return best?.0
         }
-        if let fastest = fastest {
+    }
+
+    /// 自动选择：测速各可播源同一集，选最快的切换
+    private func autoSelectSource() async {
+        autoSource = true
+        if sourceOptions.isEmpty { await loadSourceOptions() }
+        guard sourceOptions.count > 1 else {
+            toolMessage = "只有一个可播源"
+            return
+        }
+        toolMessage = "正在检测可播放的源…"
+        if let fastest = await fastestPlayableOption(excluding: []) {
             if fastest.source.url == (effectiveSource?.url ?? shown.sourceURL) {
                 toolMessage = "自动选择：当前源最快"
             } else {
@@ -1302,6 +1312,29 @@ struct PlayPageView: View {
             }
         } else {
             toolMessage = "自动选择测速无响应，保持当前源"
+        }
+    }
+
+    /// 当前源不能播放：自动加载其他源、检测可播的、切换实现播放；
+    /// 切换后还失败会继续检测下一个，直到全部试完
+    private func autoSwitchToPlayableSource(message: String) async {
+        let currentURL = effectiveSource?.url ?? shown.sourceURL
+        triedSourceURLs.insert(currentURL)
+        toolMessage = "\(message)，正在检测可播放的源…"
+        if sourceOptions.isEmpty { await loadSourceOptions() }
+        let untried = sourceOptions.filter {
+            $0.source.url != currentURL && !triedSourceURLs.contains($0.source.url)
+        }
+        guard !untried.isEmpty else {
+            toolMessage = message + "（所有源都试过了，点播放器里的换线路/换源）"
+            return
+        }
+        // 先检测可播源选最快的；测速都没响应时按顺序逐个试
+        let target = await fastestPlayableOption(excluding: triedSourceURLs) ?? untried.first
+        if let target = target {
+            toolMessage = "\(message)，自动切换到可播源：\(target.source.name)"
+            switchSource(target)
+            autoSource = true
         }
     }
 
@@ -1339,24 +1372,9 @@ struct PlayPageView: View {
                 triedGroups.insert(groupIndex)
                 toolMessage = "\(message)，已自动切换线路"
                 selectGroup(next)
-            } else if autoSource {
-                triedSourceURLs.insert(effectiveSource?.url ?? shown.sourceURL)
-                toolMessage = "\(message)，正在自动换源…"
-                Task {
-                    if sourceOptions.isEmpty { await loadSourceOptions() }
-                    if let nextOption = sourceOptions.first(where: {
-                        $0.source.url != (effectiveSource?.url ?? shown.sourceURL) &&
-                        !triedSourceURLs.contains($0.source.url)
-                    }) {
-                        toolMessage = "\(message)，自动切换源：\(nextOption.source.name)"
-                        switchSource(nextOption)
-                        autoSource = true
-                    } else {
-                        toolMessage = message + "（所有线路都试过了，点播放器里的换线路/换源）"
-                    }
-                }
             } else {
-                toolMessage = message + "（点播放器里的换线路/换源）"
+                // 当前源所有线路都不能播：自动检测可播源并切换播放
+                Task { await autoSwitchToPlayableSource(message: message) }
             }
         }
         controller.onEnded = { [self] in
