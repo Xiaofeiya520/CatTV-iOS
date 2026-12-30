@@ -29,6 +29,7 @@ final class PlayerController: NSObject, ObservableObject {
     private var lastResumeAt: Double = 0
     private var watchdog: DispatchWorkItem?
     private var pollTimer: Timer?
+    private var stopped = false
 
     /// KSPlayer 内核视图（点播+直播共用，含原生手势/暂停/进度控件，暂停即时响应）
     let ksView: IOSVideoPlayerView = {
@@ -48,6 +49,15 @@ final class PlayerController: NSObject, ObservableObject {
     }
 
     private func poll() {
+        if stopped {
+            // 已退出播放页：绝不让声音在首页继续响
+            if ksView.playerLayer?.state.isPlaying == true {
+                ksView.pause()
+                ksView.playerLayer?.pause()
+            }
+            isPlaying = false
+            return
+        }
         // 全屏返回后画面尺寸自恢复：ksView 始终填满父容器，避免黑屏只剩声音
         if let parent = ksView.superview, ksView.frame != parent.bounds, parent.bounds.width > 0 {
             ksView.frame = parent.bounds
@@ -76,6 +86,9 @@ final class PlayerController: NSObject, ObservableObject {
     }
 
     private func load(urlString: String, resumeAt: Double, useReferer: Bool) {
+        stopped = false
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
         errorText = nil
         failureFired = false
         endedFired = false
@@ -135,6 +148,7 @@ final class PlayerController: NSObject, ObservableObject {
     }
 
     private func fail(_ message: String) {
+        guard !stopped else { return }
         // 部分直播 CDN 带 Referer 反而无响应，去掉 Referer 重试一次再报失败换线路
         if !triedWithoutReferer, !lastURLString.isEmpty {
             triedWithoutReferer = true
@@ -183,6 +197,7 @@ final class PlayerController: NSObject, ObservableObject {
     }
 
     func toggle() {
+        guard !stopped else { return }
         if isPlaying { ksView.pause(); isPlaying = false }
         else { ksView.play(); isPlaying = true }
     }
@@ -205,9 +220,18 @@ final class PlayerController: NSObject, ObservableObject {
     }
 
     func stop() {
+        // 退出播放页彻底停声：取消看门狗重试、暂停两层播放器、清回调与锁屏信息
+        stopped = true
+        watchdog?.cancel(); watchdog = nil
         onProgress?(current, duration)
+        onFailure = nil
+        onEnded = nil
+        ksView.pause()
         ksView.playerLayer?.pause()
         isPlaying = false
+        isLoading = false
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
     func loadDanmaku(sources: [MediaSource], title: String, episode: String) {
@@ -399,56 +423,51 @@ struct PlayerSurface: View {
                 .padding(.horizontal, 30)
                 .allowsHitTesting(false)
             }
-            // Panda 式布局（独立实现）：左上返回+片名集数、右上投屏、
-            // 底部原生进度/暂停/时间、右下倍速/线路/弹幕/全屏、右侧线路抽屉
+            // Panda 式布局（照参考图独立实现）：左上返回+片名集数、右上投屏、
+            // 底部原生进度/暂停/时间、右下倍速/线路/弹幕/全屏纯文字、右侧线路抽屉
             VStack {
-                HStack(alignment: .center, spacing: 10) {
-                    // 只留 KSPlayer 自带的一个返回按钮，这里不再叠加第二个
-                    Text(title).font(.subheadline).foregroundColor(.white)
+                HStack(alignment: .center, spacing: 8) {
+                    // 只留 KSPlayer 自带的一个返回按钮，片名紧跟其后（无胶囊底）
+                    Text(title).font(.subheadline).foregroundColor(.white.opacity(0.92))
                         .lineLimit(1).truncationMode(.tail)
-                        .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background(Color.black.opacity(0.35)).cornerRadius(14)
                         .layoutPriority(1)
-                        .padding(.leading, onBack == nil ? 0 : 52)
+                        .padding(.leading, onBack == nil ? 2 : 46)
                     Spacer(minLength: 8)
-                    RoutePicker()
-                        .frame(width: 38, height: 38)
-                        .background(Color.black.opacity(0.35)).cornerRadius(19)
-                    Button { controller.startPiP() } label: {
-                        Image(systemName: "pip.enter")
-                            .foregroundColor(.white)
-                            .frame(width: 38, height: 38)
-                            .background(Color.black.opacity(0.35)).cornerRadius(19)
+                    HStack(spacing: 4) {
+                        RoutePicker().frame(width: 30, height: 30)
+                        Text("投屏").font(.subheadline).foregroundColor(.white.opacity(0.92))
                     }
-                    .buttonStyle(.plain)
                 }
                 Spacer()
-                HStack(spacing: 8) {
+                HStack(spacing: 22) {
                     Spacer()
                     Menu {
                         ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0], id: \.self) { r in
-                            Button("\(r, specifier: "%.2g")x 倍速") { controller.setRate(Float(r)) }
+                            Button("\(r, specifier: "%.2g")x") { controller.setRate(Float(r)) }
                         }
                     } label: {
-                        Text(String(format: "%.2gx", controller.rate))
-                            .font(.caption).foregroundColor(.white)
-                            .padding(.horizontal, 12).padding(.vertical, 8)
-                            .background(Color.black.opacity(0.5)).cornerRadius(16)
+                        Text(controller.rate == 1.0 ? "倍速" : String(format: "%.2gx", controller.rate))
+                            .font(.subheadline).foregroundColor(.white.opacity(0.92))
+                            .frame(minWidth: 44, minHeight: 40).contentShape(Rectangle())
                     }
                     Button {
                         withAnimation(.easeInOut(duration: 0.22)) { showSourceDrawer.toggle() }
                     } label: {
-                        Label("线路", systemImage: "list.bullet.rectangle")
-                            .font(.caption).foregroundColor(.white)
-                            .padding(.horizontal, 12).padding(.vertical, 8)
-                            .background(Color.black.opacity(0.5)).cornerRadius(16)
+                        Text("线路").font(.subheadline)
+                            .foregroundColor(.white)
+                            .frame(width: 52, height: 40)
+                            .background(showSourceDrawer ? Color.white.opacity(0.22) : Color.clear)
+                            .clipShape(Circle()).contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     Button { controller.danmakuOn.toggle() } label: {
-                        Text(controller.danmakuOn ? "弹幕开" : "弹幕关")
-                            .font(.caption).foregroundColor(.white)
-                            .padding(.horizontal, 12).padding(.vertical, 8)
-                            .background(Color.black.opacity(0.5)).cornerRadius(16)
+                        HStack(spacing: 4) {
+                            Image(systemName: controller.danmakuOn ? "text.bubble.fill" : "text.bubble")
+                            Text("弹幕")
+                        }
+                        .font(.subheadline)
+                        .foregroundColor(controller.danmakuOn ? .white : .white.opacity(0.55))
+                        .frame(minWidth: 58, minHeight: 40).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     if onFullscreen != nil {
@@ -456,16 +475,15 @@ struct PlayerSurface: View {
                             Image(systemName: isFullscreen
                                   ? "arrow.down.right.and.arrow.up.left"
                                   : "arrow.up.left.and.arrow.down.right")
-                                .font(.caption).foregroundColor(.white)
-                                .padding(.horizontal, 12).padding(.vertical, 8)
-                                .background(Color.black.opacity(0.5)).cornerRadius(16)
+                                .font(.subheadline).foregroundColor(.white.opacity(0.92))
+                                .frame(width: 44, height: 40).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(.bottom, 58)
+                .padding(.bottom, 46)
             }
-            .padding(12)
+            .padding(.horizontal, 14).padding(.top, 10)
             if showSourceDrawer {
                 sourceDrawer
                     .transition(.move(edge: .trailing).combined(with: .opacity))
@@ -474,7 +492,8 @@ struct PlayerSurface: View {
         .animation(.easeInOut(duration: 0.22), value: showSourceDrawer)
     }
 
-    /// 右侧线路抽屉：自动选择 + 各源线路列表，点选切换源播同一集
+    /// 右侧线路抽屉（照 Panda 参考图独立实现）：标题「线路」+ 关闭，
+    /// 自动选择绿底行 + 各源/线路纯文字列表，点选切换源播同一集
     private var sourceDrawer: some View {
         HStack(spacing: 0) {
             Color.black.opacity(0.25)
@@ -483,35 +502,33 @@ struct PlayerSurface: View {
                 }
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
-                    Text("播放线路").font(.headline).foregroundColor(.white)
+                    Text("线路").font(.headline).foregroundColor(.white)
                     Spacer()
                     Button {
                         withAnimation(.easeInOut(duration: 0.22)) { showSourceDrawer = false }
                     } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundColor(.white.opacity(0.7))
+                        Image(systemName: "xmark").font(.subheadline)
+                            .foregroundColor(.white.opacity(0.85))
+                            .frame(width: 40, height: 40).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
-                .padding(16)
+                .padding(.horizontal, 18).padding(.top, 14).padding(.bottom, 6)
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 4) {
                         Button {
                             onAutoSource?()
                             withAnimation(.easeInOut(duration: 0.22)) { showSourceDrawer = false }
                         } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: "wand.and.stars")
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("自动选择").font(.subheadline)
-                                    Text("测速后选最快的可播源").font(.caption2).opacity(0.7)
-                                }
+                            HStack(spacing: 8) {
+                                Text(autoSelectTitle).font(.subheadline).lineLimit(1)
                                 Spacer()
                                 if autoSource { Image(systemName: "checkmark") }
                             }
-                            .foregroundColor(.white)
-                            .padding(12)
-                            .background(autoSource ? Theme.accent.opacity(0.35) : Color.white.opacity(0.10))
-                            .cornerRadius(12)
+                            .foregroundColor(autoSource ? Theme.accent : .white.opacity(0.92))
+                            .padding(.horizontal, 14).padding(.vertical, 13)
+                            .background(autoSource ? Theme.accent.opacity(0.18) : Color.clear)
+                            .cornerRadius(10)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -520,7 +537,7 @@ struct PlayerSurface: View {
                                 ProgressView().tint(.white)
                                 Text("正在查找可播源…").font(.caption).foregroundColor(.white.opacity(0.8))
                             }
-                            .padding(.vertical, 6)
+                            .padding(.horizontal, 14).padding(.vertical, 8)
                         }
                         ForEach(sourceOptions) { option in
                             let isCurrent = option.source.url == currentSourceURL
@@ -528,57 +545,59 @@ struct PlayerSurface: View {
                                 onSelectSource?(option)
                                 withAnimation(.easeInOut(duration: 0.22)) { showSourceDrawer = false }
                             } label: {
-                                HStack(spacing: 10) {
-                                    Image(systemName: isCurrent ? "play.circle.fill" : "server.rack")
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(option.source.name).font(.subheadline).lineLimit(1)
-                                        Text("\(option.lineCount) 条线路 · \(option.episodeCount) 集")
-                                            .font(.caption2).opacity(0.7)
-                                    }
+                                HStack(spacing: 8) {
+                                    Text(option.source.name).font(.subheadline).lineLimit(1)
                                     Spacer()
                                     if isCurrent && !autoSource { Image(systemName: "checkmark") }
                                 }
-                                .foregroundColor(.white)
-                                .padding(12)
-                                .background(isCurrent ? Theme.accent.opacity(0.35) : Color.white.opacity(0.10))
-                                .cornerRadius(12)
+                                .foregroundColor(isCurrent && !autoSource ? Theme.accent : .white.opacity(0.92))
+                                .padding(.horizontal, 14).padding(.vertical, 13)
+                                .background(isCurrent && !autoSource ? Theme.accent.opacity(0.18) : Color.clear)
+                                .cornerRadius(10)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                         }
                         if !lineNames.isEmpty {
-                            Text("当前源线路").font(.subheadline.bold()).foregroundColor(.white)
-                                .padding(.top, 8)
                             ForEach(Array(lineNames.enumerated()), id: \.offset) { index, name in
                                 Button {
                                     onSelectLine?(index)
                                     withAnimation(.easeInOut(duration: 0.22)) { showSourceDrawer = false }
                                 } label: {
                                     HStack(spacing: 8) {
-                                        Text(name).font(.subheadline).lineLimit(1)
-                                        if let label = lineLabels[name] {
-                                            Text(label).font(.caption2).opacity(0.8)
-                                        }
+                                        Text(lineTitle(name)).font(.subheadline).lineLimit(1)
                                         Spacer()
-                                        if index == selectedLine { Image(systemName: "checkmark") }
+                                        if index == selectedLine && sourceOptions.isEmpty {
+                                            Image(systemName: "checkmark")
+                                        }
                                     }
-                                    .foregroundColor(.white)
-                                    .padding(12)
-                                    .background(index == selectedLine ? Theme.accent.opacity(0.35) : Color.white.opacity(0.10))
-                                    .cornerRadius(12)
+                                    .foregroundColor(.white.opacity(0.92))
+                                    .padding(.horizontal, 14).padding(.vertical, 13)
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                             }
                         }
                     }
-                    .padding(.horizontal, 16).padding(.bottom, 20)
+                    .padding(.horizontal, 10).padding(.bottom, 20)
                 }
             }
-            .frame(width: 320)
-            .background(.ultraThinMaterial)
-            .background(Color.black.opacity(0.72))
+            .frame(width: 340)
+            .background(Color(red: 0.10, green: 0.11, blue: 0.14).opacity(0.97))
         }
+    }
+
+    private var autoSelectTitle: String {
+        if let current = sourceOptions.first(where: { $0.source.url == currentSourceURL }) {
+            let line = lineNames.indices.contains(selectedLine) ? lineNames[selectedLine] : ""
+            return line.isEmpty ? "自动选择 · \(current.source.name)"
+                                : "自动选择 · \(current.source.name) / \(line)"
+        }
+        return "自动选择"
+    }
+    private func lineTitle(_ name: String) -> String {
+        if let label = lineLabels[name], !label.isEmpty { return "\(name) / \(label)" }
+        return name
     }
 }
 
@@ -648,7 +667,6 @@ struct PlayPageView: View {
 
     @EnvironmentObject var store: SourceStore
     @EnvironmentObject var history: HistoryStore
-    @EnvironmentObject var favorites: FavoriteStore
     @Environment(\.horizontalSizeClass) var sizeClass
     @Environment(\.presentationMode) var presentationMode
 
@@ -671,7 +689,6 @@ struct PlayPageView: View {
     @State private var autoSource = true
     @State private var loadingSourceOptions = false
     @State private var triedSourceURLs: Set<String> = []
-    @EnvironmentObject var localLibrary: LocalLibrary
 
     private var shown: VodItem { detail ?? item }
     private var effectiveSource: MediaSource? { activeSource ?? source }
@@ -683,7 +700,6 @@ struct PlayPageView: View {
         guard let group = currentGroup else { return nil }
         return group.episodes.indices.contains(episodeIndex) ? group.episodes[episodeIndex] : group.episodes.first
     }
-    private var favoriteID: String { (source?.url ?? shown.sourceURL) + "|" + shown.id }
 
     var body: some View {
         Group {
@@ -719,10 +735,11 @@ struct PlayPageView: View {
             NotificationCenter.default.post(name: Notification.Name("cattv.playerPresented"), object: true)
         }
         .onDisappear {
+            guard !fullscreen else { return }
             NotificationCenter.default.post(name: Notification.Name("cattv.playerPresented"), object: false)
+            saveProgress()
             controller.onProgress = nil
             controller.stop()
-            saveProgress()
         }
     }
 
@@ -748,7 +765,10 @@ struct PlayPageView: View {
             lineLabels: lineLabels,
             selectedLine: groupIndex,
             onSelectLine: { index in selectGroup(index) },
-            onBack: { if isFullscreen { fullscreen = false } else { presentationMode.wrappedValue.dismiss() } },
+            onBack: {
+                if isFullscreen { fullscreen = false }
+                else { controller.stop(); presentationMode.wrappedValue.dismiss() }
+            },
             onFullscreen: { fullscreen.toggle() },
             isFullscreen: isFullscreen,
             sourceOptions: sourceOptions,
@@ -762,25 +782,7 @@ struct PlayPageView: View {
     private var detailPanel: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .top) {
-                    Text(shown.name).font(.title3.bold()).foregroundColor(.white)
-                    Spacer()
-                    Button {
-                        favorites.toggle(FavoriteItem(
-                            id: favoriteID, vodID: shown.id, name: shown.name, pic: shown.pic,
-                            remarks: shown.remarks, year: shown.year, typeName: shown.typeName,
-                            sourceName: source?.name ?? shown.sourceName,
-                            sourceURL: source?.url ?? shown.sourceURL, addedAt: Date()))
-                    } label: {
-                        Label(favorites.contains(id: favoriteID) ? "已收藏" : "收藏",
-                              systemImage: favorites.contains(id: favoriteID) ? "bookmark.fill" : "bookmark")
-                            .font(.caption)
-                            .foregroundColor(favorites.contains(id: favoriteID) ? Theme.accent : .white)
-                            .padding(.horizontal, 10).padding(.vertical, 6)
-                            .background(.thinMaterial).cornerRadius(16)
-                    }
-                    .buttonStyle(.plain)
-                }
+                Text(shown.name).font(.title3.bold()).foregroundColor(.white)
                 HStack(spacing: 8) {
                     if !shown.score.isEmpty && shown.score != "0" && shown.score != "0.0" {
                         Text(shown.score).foregroundColor(Theme.score).fontWeight(.bold)
@@ -829,12 +831,6 @@ struct PlayPageView: View {
                 Text(msg).font(.caption).foregroundColor(.orange)
             }
             HStack(spacing: 8) {
-                toolButton("下载", "arrow.down.circle") {
-                    if let ep = currentEpisode {
-                        localLibrary.download(name: "\(shown.name) \(ep.name)", urlString: ep.url)
-                        toolMessage = "已开始下载，到「我的→本地下载」看进度"
-                    }
-                }
                 toolButton(controller.subtitleOn ? "字幕开" : "字幕关", "captions.bubble") {
                     controller.subtitleOn.toggle()
                 }
@@ -1326,7 +1322,7 @@ struct SimplePlayerView: View {
             if !fullscreen {
                 PlayerSurface(
                     controller: controller, title: title,
-                    onBack: { presentationMode.wrappedValue.dismiss() },
+                    onBack: { controller.stop(); presentationMode.wrappedValue.dismiss() },
                     onFullscreen: { fullscreen.toggle() },
                     isFullscreen: fullscreen)
             }
@@ -1359,12 +1355,13 @@ struct SimplePlayerView: View {
             controller.load(urlString: urlString, resumeAt: resumeAt)
         }
         .onDisappear {
+            guard !fullscreen else { return }
             NotificationCenter.default.post(name: Notification.Name("cattv.playerPresented"), object: false)
-            controller.onProgress = nil
-            controller.stop()
             if let record = record, controller.current > 0 {
                 history.updateProgress(id: record.id, position: controller.current, duration: controller.duration)
             }
+            controller.onProgress = nil
+            controller.stop()
         }
     }
 }

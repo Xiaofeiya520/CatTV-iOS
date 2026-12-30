@@ -242,91 +242,6 @@ enum CloudService {
     }
 }
 
-// MARK: - 本地文件 / 下载缓存
-
-struct LocalFile: Identifiable, Codable {
-    var id = UUID()
-    var name: String
-    var fileName: String
-    var addedAt: Date
-    var isDownload: Bool = false
-    var sourceURL: String = ""
-}
-
-final class LocalLibrary: ObservableObject {
-    @Published var items: [LocalFile] = [] { didSet { save() } }
-    @Published var downloading: [String: Double] = [:]
-    private let key = "cattv.localfiles.v1"
-    static var directory: URL {
-        let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("CatTVFiles", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
-    init() {
-        if let data = UserDefaults.standard.data(forKey: key),
-           let decoded = try? JSONDecoder().decode([LocalFile].self, from: data) {
-            items = decoded.sorted { $0.addedAt > $1.addedAt }
-        }
-    }
-    func url(for item: LocalFile) -> URL { Self.directory.appendingPathComponent(item.fileName) }
-    func importFile(from url: URL) {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        let name = url.lastPathComponent
-        let dest = Self.directory.appendingPathComponent(name)
-        try? FileManager.default.removeItem(at: dest)
-        guard (try? FileManager.default.copyItem(at: url, to: dest)) != nil else { return }
-        items.removeAll { $0.fileName == name }
-        items.insert(LocalFile(name: name, fileName: name, addedAt: Date()), at: 0)
-    }
-    /// 下载缓存：mp4 直链完整下载；m3u8 下载清单并改写为本地（分片仍走网络时如实标注）
-    func download(name: String, urlString: String) {
-        guard let url = URL(string: urlString) else { return }
-        downloading[urlString] = 0
-        Task {
-            do {
-                let data = try await DownloadProgress.fetch(url: url) { [weak self] fraction in
-                    DispatchQueue.main.async { self?.downloading[urlString] = fraction }
-                }
-                let isM3U8 = urlString.lowercased().contains(".m3u8")
-                var payload = data
-                if isM3U8, let text = String(data: data, encoding: .utf8) {
-                    // 把相对分片地址改成绝对地址，离线打开清单仍可播（分片需网络）
-                    let base = url.deletingLastPathComponent().absoluteString
-                    let lines = text.components(separatedBy: "\n").map { line -> String in
-                        let t = line.trimmingCharacters(in: .whitespaces)
-                        if t.isEmpty || t.hasPrefix("#") || t.hasPrefix("http") { return line }
-                        return base + t
-                    }
-                    payload = Data(lines.joined(separator: "\n").utf8)
-                }
-                let ext = isM3U8 ? "m3u8" : (url.pathExtension.isEmpty ? "mp4" : url.pathExtension)
-                let fileName = "\(name).\(ext)".replacingOccurrences(of: "/", with: "_")
-                try payload.write(to: Self.directory.appendingPathComponent(fileName))
-                await MainActor.run {
-                    self.items.removeAll { $0.fileName == fileName }
-                    self.items.insert(LocalFile(name: name + (isM3U8 ? "（清单缓存，分片需网络）" : ""),
-                                                fileName: fileName, addedAt: Date(),
-                                                isDownload: true, sourceURL: urlString), at: 0)
-                    self.downloading[urlString] = nil
-                }
-            } catch {
-                await MainActor.run { self.downloading[urlString] = nil }
-            }
-        }
-    }
-    func delete(_ item: LocalFile) {
-        try? FileManager.default.removeItem(at: url(for: item))
-        items.removeAll { $0.id == item.id }
-    }
-    private func save() {
-        if let data = try? JSONEncoder().encode(items) {
-            UserDefaults.standard.set(data, forKey: key)
-        }
-    }
-}
-
 // MARK: - 语音搜索
 
 final class VoiceSearcher: NSObject, ObservableObject {
@@ -373,37 +288,5 @@ final class VoiceSearcher: NSObject, ObservableObject {
         listening = false
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
-    }
-}
-
-
-// MARK: - 下载进度
-final class DownloadProgress: NSObject, URLSessionDownloadDelegate {
-    private var continuation: CheckedContinuation<Data, Error>?
-    private var onProgress: ((Double) -> Void)?
-    static func fetch(url: URL, onProgress: @escaping (Double) -> Void) async throws -> Data {
-        let helper = DownloadProgress()
-        helper.onProgress = onProgress
-        return try await withCheckedThrowingContinuation { cont in
-            helper.continuation = cont
-            let session = URLSession(configuration: .default, delegate: helper, delegateQueue: nil)
-            session.downloadTask(with: Net.request(url, timeout: 600)).resume()
-        }
-    }
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
-                    didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
-                    totalBytesExpectedToWrite: Int64) {
-        if totalBytesExpectedToWrite > 0 {
-            onProgress?(Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))
-        }
-    }
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
-                    didFinishDownloadingTo location: URL) {
-        let data = (try? Data(contentsOf: location)) ?? Data()
-        continuation?.resume(returning: data); continuation = nil
-        session.finishTasksAndInvalidate()
-    }
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if let error = error { continuation?.resume(throwing: error); continuation = nil }
     }
 }

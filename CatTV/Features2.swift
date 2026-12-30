@@ -1,6 +1,5 @@
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 
 struct ShareSheet: UIViewControllerRepresentable {
     var items: [Any]
@@ -119,85 +118,6 @@ func cloudKindName(_ note: String) -> String {
     }
 }
 
-// MARK: - 本地文件 / 下载
-
-struct LocalLibraryView: View {
-    @EnvironmentObject var library: LocalLibrary
-    @State private var showingImporter = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("本地视频 / 下载缓存").font(.headline).foregroundColor(Theme.text)
-                Spacer()
-                Button {
-                    showingImporter = true
-                } label: {
-                    Label("导入文件", systemImage: "square.and.arrow.down")
-                        .font(.caption).foregroundColor(Theme.accent)
-                }
-                .buttonStyle(.plain)
-            }
-            Text("导入的视频和下载缓存都在这里，点开直接播放。m3u8 下载的是清单缓存，分片仍需网络；mp4 是完整离线文件。")
-                .font(.caption).foregroundColor(Theme.secondary)
-            ForEach(Array(library.downloading.sorted(by: { $0.key < $1.key })), id: \.key) { url, fraction in
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "arrow.down.circle").foregroundColor(Theme.accent)
-                        Text("下载中…").foregroundColor(Theme.text).font(.subheadline)
-                        Spacer()
-                        Text("\(Int(fraction * 100))%").font(.caption).monospacedDigit()
-                            .foregroundColor(Theme.accent)
-                    }
-                    ProgressView(value: min(max(fraction, 0), 1))
-                        .progressViewStyle(.linear).tint(Theme.accent)
-                    Text(url).font(.caption2).foregroundColor(Theme.secondary).lineLimit(1)
-                }
-                .padding(.vertical, 8)
-                Divider().background(Theme.text.opacity(0.07))
-            }
-            if library.items.isEmpty && library.downloading.isEmpty {
-                Text("还没有本地文件").foregroundColor(Theme.secondary).font(.subheadline)
-            }
-            ForEach(library.items) { item in
-                HStack(spacing: 10) {
-                    NavigationLink(destination: SimplePlayerView(
-                        title: item.name,
-                        urlString: library.url(for: item).absoluteString)) {
-                        HStack(spacing: 10) {
-                            Image(systemName: item.isDownload ? "arrow.down.circle.fill" : "film.fill")
-                                .foregroundColor(Theme.accent)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(item.name).foregroundColor(Theme.text).lineLimit(1)
-                                Text(item.isDownload ? "下载缓存" : "本地导入")
-                                    .font(.caption2).foregroundColor(Theme.secondary)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    Spacer()
-                    Button {
-                        library.delete(item)
-                    } label: {
-                        Image(systemName: "trash").foregroundColor(.red.opacity(0.8))
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.vertical, 8)
-                Divider().background(Theme.text.opacity(0.07))
-            }
-        }
-        .fileImporter(isPresented: $showingImporter,
-                      allowedContentTypes: [.movie, .video, .mpeg4Movie, .quickTimeMovie],
-                      allowsMultipleSelection: true) { result in
-            if case .success(let urls) = result {
-                urls.forEach { library.importFile(from: $0) }
-            }
-        }
-    }
-}
-
 // MARK: - 豆瓣榜单
 
 struct DoubanHotView: View {
@@ -221,8 +141,8 @@ struct DoubanHotView: View {
             if movies.isEmpty && tvs.isEmpty {
                 Color.clear.frame(height: 8)
             }
-            row(title: "热门电影", items: movies)
             row(title: "热门剧集", items: tvs)
+            row(title: "热门电影", items: movies)
             Text("点海报在当前源匹配后直接播放").font(.caption2).foregroundColor(Theme.secondary)
         }
         .task { if movies.isEmpty { await load() } }
@@ -230,7 +150,7 @@ struct DoubanHotView: View {
 
     private func row(title: String, items: [DoubanItem]) -> some View {
         // 与主页电影行同款海报墙：大圆角卡片、标题居中、不显示源名
-        let columns = UIScreen.main.bounds.width > 700 ? 10 : 4
+        let columns = UIScreen.main.bounds.width > 700 ? 8 : 3
         return VStack(alignment: .leading, spacing: 8) {
             if !items.isEmpty {
                 Text(title).font(.subheadline.bold()).foregroundColor(Theme.text)
