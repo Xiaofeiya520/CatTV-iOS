@@ -650,10 +650,42 @@ struct EmptySourceView: View {
 
 final class PosterCache {
     static let shared = NSCache<NSString, UIImage>()
+    /// 常见图床小图地址升级高清：TMDB w500→original、豆瓣 s_ratio→l_ratio、
+    /// 查询参数宽度放大；升级地址失败时回退原地址，不会没图
+    static func hdCandidates(_ urlString: String) -> [String] {
+        var upgraded = urlString
+        for small in ["/w92/", "/w154/", "/w185/", "/w342/", "/w500/", "/w780/"] {
+            upgraded = upgraded.replacingOccurrences(of: small, with: "/original/")
+        }
+        upgraded = upgraded.replacingOccurrences(of: "s_ratio_poster", with: "l_ratio_poster")
+        upgraded = upgraded.replacingOccurrences(of: "m_ratio_poster", with: "l_ratio_poster")
+        upgraded = upgraded.replacingOccurrences(of: "/small/", with: "/large/")
+        upgraded = upgraded.replacingOccurrences(of: "_small.", with: "_large.")
+        if var comps = URLComponents(string: upgraded), comps.queryItems != nil {
+            comps.queryItems = comps.queryItems?.map { item in
+                if ["w", "width", "h", "height"].contains(item.name.lowercased()) {
+                    return URLQueryItem(name: item.name, value: "1600")
+                }
+                return item
+            }
+            if let rebuilt = comps.string { upgraded = rebuilt }
+        }
+        return upgraded == urlString ? [urlString] : [upgraded, urlString]
+    }
     static func load(_ urlString: String, maxPixel: Int = 480) async -> UIImage? {
         // 高清/普通分开缓存：横幅大图不能被海报墙 480px 版本污染变模糊
         let key = "\(urlString)#\(maxPixel)" as NSString
         if let cached = shared.object(forKey: key) { return cached }
+        let candidates = maxPixel >= 1000 ? hdCandidates(urlString) : [urlString]
+        for candidate in candidates {
+            if let image = await loadOne(candidate, maxPixel: maxPixel) {
+                shared.setObject(image, forKey: key)
+                return image
+            }
+        }
+        return nil
+    }
+    private static func loadOne(_ urlString: String, maxPixel: Int) async -> UIImage? {
         let normalized = urlString.hasPrefix("//") ? "https:" + urlString : urlString
         guard let url = URL(string: normalized) else { return nil }
         var req = URLRequest(url: url)
@@ -682,7 +714,6 @@ final class PosterCache {
             }
         }
         if image == nil { image = UIImage(data: data) }
-        if let image = image { shared.setObject(image, forKey: key) }
         return image
     }
 }
@@ -851,21 +882,23 @@ struct HomeView: View {
                     Image(systemName: store.sourceLocked ? "lock.fill" : "server.rack")
                         .foregroundColor(store.sourceLocked ? Theme.accent : Theme.secondary)
                     Text(store.selectedCMSSources.count > 1
-                         ? "\(store.selectedCMSSources.count) 个源"
+                         ? "\(store.selectedCMSSources.count)源"
                          : (source?.name ?? "选源"))
-                        .font(.subheadline).foregroundColor(Theme.text).lineLimit(1)
-                        .frame(maxWidth: 150, alignment: .leading)
-                    Image(systemName: "chevron.down").font(.caption2).foregroundColor(Theme.secondary)
+                        .font(.caption).fontWeight(.semibold)
+                        .foregroundColor(Theme.text).lineLimit(1)
+                        .frame(maxWidth: 110, alignment: .leading)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundColor(Theme.secondary)
                 }
-                .padding(.horizontal, 12).padding(.vertical, 9)
-                .background(.ultraThinMaterial).clipShape(Capsule())
-                .overlay(Capsule().stroke(Theme.secondary.opacity(0.25), lineWidth: 1))
+                .padding(.horizontal, 11).padding(.vertical, 7)
+                .liquidGlass(cornerRadius: 16)
                 .contentShape(Capsule())
             }
         .buttonStyle(.plain)
-        .shadow(color: .black.opacity(0.25), radius: 8, y: 3)
+        .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
         .padding(.top, 10)
-        .padding(.trailing, 16)
+        .padding(.trailing, 14)
     }
 
     @ViewBuilder
@@ -956,7 +989,7 @@ struct HomeView: View {
                 ForEach(Array(bannerItems.enumerated()), id: \.element.id) { index, item in
                     NavigationLink(destination: DetailView(item: item, source: sourceForItem(item, fallback: source))) {
                         ZStack {
-                            PosterImage(urlString: item.pic, maxPixel: 1400)
+                            PosterImage(urlString: item.pic, maxPixel: 2400)
                                 .frame(maxWidth: .infinity)
                                 .frame(height: bannerHeight)
                                 .clipped()
@@ -1127,16 +1160,14 @@ struct HomeView: View {
     /// 继续观看散开：全部海报网格（液态玻璃卡），点海报播放，收起回叠加
     private var expandedContinueGrid: some View {
         LazyVGrid(columns: Theme.posterGrid, spacing: 18) {
-            ForEach(Array(history.records.enumerated()), id: \.element.id) { offset, record in
+            ForEach(history.records, id: \.id) { record in
                 continueCard(record, isCurrent: false)
                     .overlay(alignment: .topTrailing) {
                         continueDeleteButton(record)
                     }
                     .contentShape(Rectangle())
                     .onTapGesture { continuePlayRecord = record }
-                    .transition(.scale(scale: 0.6).combined(with: .opacity))
-                    .animation(.spring(response: 0.5, dampingFraction: 0.8)
-                        .delay(Double(min(offset, 12)) * 0.03), value: history.records.count)
+                    .transition(.opacity)
             }
         }
     }
@@ -1165,7 +1196,8 @@ struct HomeView: View {
                                          remarks: "", year: "", area: "", actor: "",
                                          director: "", content: "",
                                          typeName: continueSubtitle(record),
-                                         playFrom: "", playURL: ""))
+                                         playFrom: "", playURL: ""),
+                         animateEntrance: false)
             .frame(width: Theme.posterCellWidth)
             .overlay(alignment: .bottom) {
                 if record.duration > 0 {
@@ -1610,7 +1642,17 @@ struct HomeView: View {
 struct VodCell: View {
     @EnvironmentObject var appearance: AppearanceStore // 海报下方文字跟随主题当帧刷新
     var item: VodItem
-    @State private var appeared = false
+    var animateEntrance: Bool = true
+    @State private var appeared: Bool
+    init(item: VodItem, animateEntrance: Bool = true) {
+        self.item = item
+        self.animateEntrance = animateEntrance
+        // 已播过入场/关闭入场/继续观看：首帧就稳定显示，不自动跳不闪
+        let key = item.name + "|" + item.pic
+        _appeared = State(initialValue: !animateEntrance
+                          || Theme.posterEntrance == "off"
+                          || PosterEntranceStore.seen.contains(key))
+    }
     /// 入场动画种子：同一部片方向/延迟固定，不乱跳
     private var seed: Int {
         (item.id + item.name).unicodeScalars.reduce(0) { $0 + Int($1.value) }
@@ -1684,8 +1726,9 @@ struct VodCell: View {
         .offset(x: appeared ? 0 : entranceOffset.width,
                 y: appeared ? 0 : entranceOffset.height)
         .onAppear {
-            let key = item.id + "|" + item.name
-            if Theme.posterEntrance == "off" || PosterEntranceStore.seen.contains(key) {
+            let key = item.name + "|" + item.pic
+            if !animateEntrance || Theme.posterEntrance == "off"
+                || PosterEntranceStore.seen.contains(key) {
                 appeared = true
                 return
             }
