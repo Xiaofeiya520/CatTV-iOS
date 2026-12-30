@@ -1,6 +1,8 @@
 <div align="center">
 
-# 🐱 CatTV iOS 版
+<img src="assets/icon.svg" width="128" alt="CatTV iOS 版图标" />
+
+# CatTV iOS 版
 
 **独立实现的 SwiftUI 影视播放器 · 液态玻璃界面 · 自备源，自由看**
 
