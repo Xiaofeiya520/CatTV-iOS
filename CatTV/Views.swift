@@ -622,7 +622,7 @@ struct SourcePickerView: View {
                         .autocapitalization(.none).disableAutocorrection(true)
                         .foregroundColor(Theme.text)
                     if store.sourceLocked {
-                        Label("已锁定", systemImage: "lock.fill")
+                        Label("全部源", systemImage: "lock.fill")
                             .font(.caption).foregroundColor(Theme.accent)
                     }
                 }
@@ -709,11 +709,8 @@ struct SourcePickerView: View {
                 .listStyle(.insetGrouped)
                 Button {
                     store.sourceLocked.toggle()
-                    if store.sourceLocked, let current = store.currentCMS {
-                        store.selectedCMSID = current.id
-                    }
                 } label: {
-                    Label(store.sourceLocked ? "解锁当前源" : "锁定当前源",
+                    Label(store.sourceLocked ? "取消全部源设定" : "设定全部源",
                           systemImage: store.sourceLocked ? "lock.open" : "lock.fill")
                         .foregroundColor(Theme.text)
                         .frame(maxWidth: .infinity).padding(.vertical, 12)
@@ -3554,8 +3551,10 @@ struct SettingsView: View {
                     Image(systemName: store.sourceLocked ? "lock.fill" : "lock.open")
                         .foregroundColor(store.sourceLocked ? Theme.accent : Theme.secondary)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("锁定当前源").foregroundColor(Theme.text)
-                        Text(store.currentCMS.map { "当前：\($0.name)" } ?? "还没有当前源")
+                        Text("设定全部源").foregroundColor(Theme.text)
+                        Text(store.sourceLocked
+                             ? "已开启：全部 \(store.cmsSources.count) 个源都选取使用"
+                             : "开启后全部源都选取使用")
                             .font(.caption).foregroundColor(Theme.secondary).lineLimit(1)
                     }
                     Spacer()
@@ -3563,9 +3562,6 @@ struct SettingsView: View {
                         get: { store.sourceLocked },
                         set: { locked in
                             store.sourceLocked = locked
-                            if locked, let current = store.currentCMS {
-                                store.selectedCMSID = current.id
-                            }
                         })).labelsHidden()
                 }
                 .padding(.vertical, 4)
@@ -3722,7 +3718,7 @@ struct SettingsView: View {
                 HStack(spacing: 7) {
                     Text(source.name).foregroundColor(Theme.text).lineLimit(1)
                     if source.id == store.selectedCMSID {
-                        Text(store.sourceLocked ? "当前·已锁定" : "当前")
+                        Text(store.sourceLocked ? "当前·全部源" : "当前")
                             .font(.caption2.bold()).foregroundColor(Theme.accent)
                     }
                     if source.stale {

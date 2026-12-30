@@ -14,9 +14,13 @@ final class SourceStore: ObservableObject {
     @Published var selectedLiveID: UUID? {
         didSet { UserDefaults.standard.set(selectedLiveID?.uuidString, forKey: "cattv.selectedLiveID") }
     }
-    /// 锁定当前源：锁定后不自动切换（手动切换需先解锁）
+    /// 设定全部源：开启后全部启用的点播源都选取使用，选取锁定不可取消；
+    /// 关闭后恢复手动选取（保留当时的全部选取，可再自行取消）
     @Published var sourceLocked: Bool {
-        didSet { UserDefaults.standard.set(sourceLocked, forKey: "cattv.sourceLocked") }
+        didSet {
+            UserDefaults.standard.set(sourceLocked, forKey: "cattv.sourceLocked")
+            if sourceLocked { applyAllCMSSources() }
+        }
     }
     @Published var refreshingSubscriptions: Set<UUID> = []
     /// 多源拉取：可同时选取好几个源，主页并行拉取合并
@@ -50,6 +54,19 @@ final class SourceStore: ObservableObject {
             selectedCMSIDs = [id]
         }
         purgeRemovedBuiltin()
+        // 旧版「锁定当前源」开启状态升级后按新语义处理：全部源都选取
+        if sourceLocked { applyAllCMSSources() }
+    }
+
+    /// 设定全部源：把全部启用的点播源都设为已选取
+    func applyAllCMSSources() {
+        let all = cmsSources
+        selectedCMSIDs = Set(all.map { $0.id })
+        if let id = selectedCMSID, all.contains(where: { $0.id == id }) {
+            // 当前源保留，只补齐全部选取
+        } else {
+            selectedCMSID = all.first?.id
+        }
     }
 
     /// 内置源已删除：清理之前自动添加的爱看/懂片帝/厂长资源，不再自动添加
@@ -79,13 +96,9 @@ final class SourceStore: ObservableObject {
     var cloudSources: [MediaSource] { sources.filter { $0.type == .cloud && $0.enabled && !$0.stale } }
     var allCloudSources: [MediaSource] { sources.filter { $0.type == .cloud } }
 
-    /// 当前点播源：优先持久化选中的；锁定且选中源还在就绝不自动换
+    /// 当前点播源：优先持久化选中的；设定全部源时当前源仍是其中之一
     var currentCMS: MediaSource? {
         if let id = selectedCMSID, let found = cmsSources.first(where: { $0.id == id }) {
-            return found
-        }
-        if sourceLocked, let id = selectedCMSID,
-           let found = sources.first(where: { $0.id == id && $0.type == .cms }) {
             return found
         }
         return cmsSources.first
@@ -132,7 +145,13 @@ final class SourceStore: ObservableObject {
         selectedCMSID = nil
     }
     func selectCMS(_ source: MediaSource) {
-        guard !sourceLocked || selectedCMSID == source.id else { return }
+        if sourceLocked {
+            // 设定全部源时只换当前源，全部选取保持不变
+            if cmsSources.contains(where: { $0.id == source.id }) {
+                selectedCMSID = source.id
+            }
+            return
+        }
         selectedCMSID = source.id
         if !selectedCMSIDs.contains(source.id) { selectedCMSIDs.insert(source.id) }
     }
@@ -141,7 +160,8 @@ final class SourceStore: ObservableObject {
     /// 导入/添加后若还没有选取任何源，自动选取第一个点播源，
     /// 首页监听选取变化会自动加载；已有选取时不打扰用户选择
     private func autoSelectIfNone(preferring preferred: MediaSource? = nil) {
-        guard selectedCMSSources.isEmpty, !sourceLocked else { return }
+        if sourceLocked { applyAllCMSSources(); return }
+        guard selectedCMSSources.isEmpty else { return }
         var candidate: MediaSource? = nil
         if let pref = preferred {
             candidate = cmsSources.first(where: { $0.url == pref.url && $0.type == .cms })
@@ -159,7 +179,10 @@ final class SourceStore: ObservableObject {
         let source = MediaSource(name: trimmedName.isEmpty ? "未命名源" : trimmedName,
                                  url: trimmedURL, type: type)
         sources.append(source)
-        if type == .cms { autoSelectIfNone(preferring: source) }
+        if type == .cms {
+            if sourceLocked { applyAllCMSSources() }
+            else { autoSelectIfNone(preferring: source) }
+        }
     }
 
     @discardableResult
@@ -168,7 +191,8 @@ final class SourceStore: ObservableObject {
         for src in newSources where !sources.contains(where: { $0.url == src.url && $0.type == src.type }) {
             sources.append(src); added += 1
         }
-        autoSelectIfNone(preferring: newSources.first(where: { $0.type == .cms }))
+        if sourceLocked { applyAllCMSSources() }
+        else { autoSelectIfNone(preferring: newSources.first(where: { $0.type == .cms })) }
         return added
     }
 
@@ -182,12 +206,14 @@ final class SourceStore: ObservableObject {
 
     func setEnabled(_ source: MediaSource, _ enabled: Bool) {
         if let i = sources.firstIndex(where: { $0.id == source.id }) { sources[i].enabled = enabled }
+        if sourceLocked { applyAllCMSSources() }
     }
 
     func delete(_ source: MediaSource) {
         sources.removeAll { $0.id == source.id }
         selectedCMSIDs.remove(source.id)
-        if selectedCMSID == source.id && !sourceLocked { selectedCMSID = cmsSources.first?.id }
+        if sourceLocked { applyAllCMSSources() }
+        else if selectedCMSID == source.id { selectedCMSID = cmsSources.first?.id }
         if selectedLiveID == source.id { selectedLiveID = liveSources.first?.id }
     }
 
@@ -246,8 +272,11 @@ final class SourceStore: ObservableObject {
             }
         }
         sources = updated
-        // 手动导入后自动选取并加载；订阅自动刷新不抢用户「取消全部」
-        if autoSelect {
+        // 手动导入后自动选取并加载；订阅自动刷新不抢用户「取消全部」；
+        // 设定全部源时新导入/更新的源也全部纳入选取
+        if sourceLocked {
+            applyAllCMSSources()
+        } else if autoSelect {
             autoSelectIfNone(preferring: result.cmsSites.first)
         }
         return (added, incoming.count, staleCount)
@@ -305,6 +334,7 @@ final class SourceStore: ObservableObject {
             }
         }
         subscriptions.removeAll { $0.id == sub.id }
+        if sourceLocked { applyAllCMSSources() }
     }
 
     func renameSubscription(_ sub: SourceSubscription, name: String) {

@@ -6,7 +6,7 @@
 
 **独立实现的 SwiftUI 影视播放器 · 液态玻璃界面 · 自备源，自由看**
 
-![Version](https://img.shields.io/badge/version-4.3.0-blue?style=flat-square)
+![Version](https://img.shields.io/badge/version-4.4.0-blue?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-iPhone%20%7C%20iPad-lightgrey?style=flat-square)
 ![iOS](https://img.shields.io/badge/iOS-15%2B-black?style=flat-square&logo=apple)
 ![SwiftUI](https://img.shields.io/badge/SwiftUI-native-orange?style=flat-square&logo=swift)
@@ -23,7 +23,7 @@
 | 模块 | 亮点 |
 | --- | --- |
 | 🏠 首页 | 5 个大海报全幅轮播、继续观看叠摞散开、热播剧集海报墙、分区独立刷新 |
-| 📡 源管理 | 苹果 CMS / TVBox 配置 / JSON 订阅 / 剪贴板粘贴导入，多源选取与锁定 |
+| 📡 源管理 | 苹果 CMS / TVBox 配置 / JSON 订阅 / 剪贴板粘贴导入，多源选取与设定全部源 |
 | 🔍 搜索与片库 | 聚合搜索、语音搜索；片库合并收藏与历史，叠加散开、票根样式 |
 | ▶️ 播放器 | 网页播放器、失败自动逐个试源并自动播放、选集液态玻璃、演职员头像 |
 | 📺 直播 | M3U 频道分组搜索、多线路去重、点播才播、直播小窗 |
@@ -44,7 +44,7 @@
 - ➕ 自定义添加**苹果 CMS JSON API 源**（type=1）：分类、列表、搜索、详情、选集播放
 - 📥 **TVBox / FongMi JSON 配置导入**：可选其中的 CMS 点播站与直播源；JS / JAR 蜘蛛站与 XML 站在 iOS 上跳过并显示跳过数量
 - 🔗 **JSON 订阅**：命名、批量链接、分组、自动更新、失效标记；粘贴剪贴板导入（自动识别 JSON 文本 / 链接 / M3U）
-- ✅ **多源选取**：全选 / 取消全部、滑动删除、源搜索；选取列表液态玻璃；当前源持久化与「锁定当前源」，回前台自动重试、失败保留已加载内容
+- ✅ **多源选取**：全选 / 取消全部、滑动删除、源搜索；选取列表液态玻璃；当前源持久化与「设定全部源」（开启后全部源都选取使用），回前台自动重试、失败保留已加载内容
 - 🚀 导入或选取后自动加载；还没有选取源时首页显示空状态与「选取源」入口
 
 ## 🔍 搜索与片库
@@ -98,4 +98,4 @@ Made with ❤️ by **FeiXiaofei**
 
 </div>
 
-<!-- v4.3 build retrigger -->
+<!-- v4.4 -->
