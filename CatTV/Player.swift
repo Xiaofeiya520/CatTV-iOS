@@ -234,7 +234,7 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
                     self.onEnded?()
                 }
             case "error":
-                if self.isLoading {
+                if self.isLoading || self.current < 2 {
                     self.fail("播放失败，线路无响应或格式不支持")
                 }
             case "back":
@@ -491,6 +491,7 @@ struct PlayerSurface: View {
     var loadingSources: Bool = false
     var onSelectSource: ((PlayerSourceOption) -> Void)? = nil
     var onAutoSource: (() -> Void)? = nil
+    var onRetry: (() -> Void)? = nil
     @State private var showSourceDrawer = false
 
     var body: some View {
@@ -518,14 +519,26 @@ struct PlayerSurface: View {
                 .allowsHitTesting(false)
             }
             if let error = controller.errorText, !controller.isLoading {
-                VStack(spacing: 8) {
+                VStack(spacing: 10) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange)
                     Text(error).font(.caption).foregroundColor(.white)
                         .multilineTextAlignment(.center)
+                    HStack(spacing: 10) {
+                        Button("重试") { onRetry?() }
+                            .font(.subheadline.bold()).foregroundColor(.black)
+                            .padding(.horizontal, 18).padding(.vertical, 8)
+                            .background(Theme.accent).cornerRadius(10)
+                        Button("换线路/换源") {
+                            withAnimation(.easeInOut(duration: 0.22)) { showSourceDrawer = true }
+                        }
+                        .font(.subheadline.bold()).foregroundColor(.white)
+                        .padding(.horizontal, 18).padding(.vertical, 8)
+                        .background(Color.white.opacity(0.22)).cornerRadius(10)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .padding(16).background(Color.black.opacity(0.65)).cornerRadius(12)
+                .padding(16).background(Color.black.opacity(0.72)).cornerRadius(12)
                 .padding(.horizontal, 30)
-                .allowsHitTesting(false)
             }
             // 原生投屏按钮：右上角，与网页控件同步显隐
             VStack {
@@ -783,17 +796,38 @@ struct PlayPageView: View {
     var body: some View {
         Group {
             if sizeClass == .regular {
-                HStack(alignment: .top, spacing: 14) {
-                    playerArea
-                        .frame(maxWidth: .infinity)
-                    detailPanel
-                        .frame(width: 360)
+                GeometryReader { geo in
+                    let detailWidth = min(400, max(320, geo.size.width * 0.36))
+                    HStack(alignment: .top, spacing: 14) {
+                        VStack(spacing: 10) {
+                            playerArea
+                                .frame(width: geo.size.width - detailWidth - 42)
+                            if let toolMessage = toolMessage {
+                                Text(toolMessage).font(.caption).foregroundColor(.white)
+                                    .padding(.horizontal, 12).padding(.vertical, 7)
+                                    .background(Color.black.opacity(0.55)).cornerRadius(10)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .frame(width: geo.size.width - detailWidth - 42)
+                        detailPanel
+                            .frame(width: detailWidth)
+                            .clipped()
+                    }
+                    .padding(14)
+                    .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
                 }
-                .padding(14)
             } else {
                 ScrollView {
                     VStack(spacing: 14) {
                         playerArea
+                        if let toolMessage = toolMessage {
+                            Text(toolMessage).font(.caption).foregroundColor(.white)
+                                .padding(.horizontal, 12).padding(.vertical, 7)
+                                .background(Color.black.opacity(0.55)).cornerRadius(10)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                         detailPanel
                     }
                     .padding(12)
@@ -855,7 +889,13 @@ struct PlayPageView: View {
             autoSource: autoSource,
             loadingSources: loadingSourceOptions,
             onSelectSource: { option in switchSource(option) },
-            onAutoSource: { Task { await autoSelectSource() } })
+            onAutoSource: { Task { await autoSelectSource() } },
+            onRetry: {
+                triedGroups = []
+                triedSourceURLs = []
+                toolMessage = "正在重试…"
+                playCurrent(resume: false)
+            })
     }
 
     private var detailPanel: some View {
@@ -915,9 +955,11 @@ struct PlayPageView: View {
                 }
             }
             .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(.ultraThinMaterial)
         .cornerRadius(14)
+        .clipped()
     }
 
 
@@ -935,26 +977,43 @@ struct PlayPageView: View {
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Text("选集").font(.headline).foregroundColor(.white)
-                Text("\(group.episodes.count)集").font(.caption).foregroundColor(Theme.secondary)
+                    .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                Text("共\(group.episodes.count)集").font(.caption).foregroundColor(Theme.secondary)
+                    .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                 if let label = lineLabels[group.name] {
                     Text(label).font(.caption2.bold()).foregroundColor(Theme.accent)
+                        .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 6).padding(.vertical, 2)
                         .background(Theme.accent.opacity(0.16)).cornerRadius(5)
                 }
-                Spacer()
+                Spacer(minLength: 4)
                 if pageCount > 1 {
-                    ForEach(0..<pageCount, id: \.self) { p in
-                        Button("\(p * pageSize + 1)-\(min((p + 1) * pageSize, group.episodes.count))") {
-                            episodePage = p
-                        }
-                        .font(.caption)
-                        .foregroundColor(p == page ? .black : Theme.secondary)
-                        .padding(.horizontal, 9).padding(.vertical, 4)
-                        .background(p == page ? Theme.accent : Theme.cardLight)
-                        .cornerRadius(12)
+                    Button {
+                        episodePage = max(0, page - 1)
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.caption.bold())
+                            .frame(width: 30, height: 26)
+                            .background(Theme.cardLight).cornerRadius(8)
                     }
+                    .buttonStyle(.plain).disabled(page == 0)
+                    .opacity(page == 0 ? 0.35 : 1)
+                    Text("\(start + 1)-\(min(start + pageSize, group.episodes.count))")
+                        .font(.caption).foregroundColor(Theme.secondary)
+                        .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                    Button {
+                        episodePage = min(pageCount - 1, page + 1)
+                    } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.caption.bold())
+                            .frame(width: 30, height: 26)
+                            .background(Theme.cardLight).cornerRadius(8)
+                    }
+                    .buttonStyle(.plain).disabled(page >= pageCount - 1)
+                    .opacity(page >= pageCount - 1 ? 0.35 : 1)
                 }
             }
+            .frame(maxWidth: .infinity)
             if groups.count > 1 {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -978,14 +1037,14 @@ struct PlayPageView: View {
                     }
                 }
             }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 5), spacing: 8) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 52), spacing: 8), count: 4), spacing: 8) {
                 ForEach(Array(slice.enumerated()), id: \.element.id) { offset, ep in
                     let index = start + offset
                     Button {
                         selectEpisode(index)
                     } label: {
                         Text(episodeShortName(ep.name, index: index))
-                            .font(.subheadline).lineLimit(1)
+                            .font(.subheadline).lineLimit(1).minimumScaleFactor(0.7)
                             .foregroundColor(index == episodeIndex ? .black : .white)
                             .frame(maxWidth: .infinity).padding(.vertical, 11)
                             .background(index == episodeIndex ? Theme.accent : Theme.cardLight)
@@ -1280,17 +1339,24 @@ struct PlayPageView: View {
                 triedGroups.insert(groupIndex)
                 toolMessage = "\(message)，已自动切换线路"
                 selectGroup(next)
-            } else if autoSource,
-                      let nextOption = sourceOptions.first(where: {
-                          $0.source.url != (effectiveSource?.url ?? shown.sourceURL) &&
-                          !triedSourceURLs.contains($0.source.url)
-                      }) {
+            } else if autoSource {
                 triedSourceURLs.insert(effectiveSource?.url ?? shown.sourceURL)
-                toolMessage = "\(message)，自动切换源：\(nextOption.source.name)"
-                switchSource(nextOption)
-                autoSource = true
+                toolMessage = "\(message)，正在自动换源…"
+                Task {
+                    if sourceOptions.isEmpty { await loadSourceOptions() }
+                    if let nextOption = sourceOptions.first(where: {
+                        $0.source.url != (effectiveSource?.url ?? shown.sourceURL) &&
+                        !triedSourceURLs.contains($0.source.url)
+                    }) {
+                        toolMessage = "\(message)，自动切换源：\(nextOption.source.name)"
+                        switchSource(nextOption)
+                        autoSource = true
+                    } else {
+                        toolMessage = message + "（所有线路都试过了，点播放器里的换线路/换源）"
+                    }
+                }
             } else {
-                toolMessage = message + "（所有线路都试过了）"
+                toolMessage = message + "（点播放器里的换线路/换源）"
             }
         }
         controller.onEnded = { [self] in

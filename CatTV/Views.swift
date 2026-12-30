@@ -1663,15 +1663,15 @@ struct VodCell: View {
                                    "typeName": item.typeName, "score": item.score])
                 } label: {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundColor(.white)
-                        .frame(width: 28, height: 28)
-                        .background(Color.black.opacity(0.45))
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundColor(.white.opacity(0.9))
+                        .frame(width: 20, height: 20)
+                        .background(Color.black.opacity(0.32))
                         .clipShape(Circle())
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .padding(5)
+                .padding(3)
                 .accessibilityLabel("展开海报")
             }
             Text(item.name).font(.subheadline).lineLimit(1).truncationMode(.tail)
@@ -3119,7 +3119,7 @@ struct SettingsView: View {
                             Text("开发者：FeiXiaofei").font(.caption).foregroundColor(Theme.secondary)
                         }
                         Spacer()
-                        Text("2.8.0").foregroundColor(Theme.secondary)
+                        Text("2.9.0").foregroundColor(Theme.secondary)
                     }
                     Link(destination: URL(string: "https://github.com/Xiaofeiya520")!) {
                         HStack(spacing: 8) {
