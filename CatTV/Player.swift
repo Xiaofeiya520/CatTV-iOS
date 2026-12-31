@@ -3548,17 +3548,20 @@ DanmuEngine.prototype.step=function(videoTime,viewportWidth,viewportHeight,optio
   }
   var colorMode=options.colorMode||'original';
   var blocks=this.syncBlockWords(options.blockWords);
-  var jumped=this.lastVideoTime<0||videoTime<this.lastVideoTime-0.15||videoTime-this.lastVideoTime>1.5;
+  // 长按倍速松手/缓冲恢复时平滑时钟可能小幅回退（<0.6 秒）：只冻结一帧，
+  // 不能 reset——reset 会清掉在屏弹幕再集中重发+重建 sprite，正是松手后卡顿的来源。
+  // 真 seek 的回退由 seeked 事件显式 reset，这里只认大跳变。
+  var jumped=this.lastVideoTime<0||videoTime<this.lastVideoTime-0.6||videoTime-this.lastVideoTime>1.5;
   if(jumped)this.reset(videoTime);
-  var dt=jumped?0:Math.max(0,Math.min(0.25,videoTime-this.lastVideoTime));
-  this.lastVideoTime=videoTime;
+  var dt=jumped?0:Math.max(0,Math.min(1.5,videoTime-this.lastVideoTime));
+  this.lastVideoTime=Math.max(this.lastVideoTime,videoTime);
   var layout=this.arrange(viewportWidth,viewportHeight,options,videoTime,dt,measure);
   var duration=SCROLL_BASE_DURATION_SEC/layout.speed;
   // 同屏上限自适应：字号越大/轨道越少上限越低（字号30半屏约45条），避免满屏绘制卡顿
   var maxActive=Math.max(24,Math.min(MAX_ACTIVE_ITEMS,layout.upperLanes*5));
   if(layout.fontSize>=26)maxActive=Math.min(maxActive,48);
   else if(layout.fontSize>=22)maxActive=Math.min(maxActive,60);
-  var maxSpawn=maxActive>=60?8:6;
+  var maxSpawn=maxActive>=60?6:4; // 每帧少发几条，摊开 sprite 创建，避免集中发射掉帧
   var spawnedThisTick=0;
   while(this.cursor<this.comments.length){
     var tuple=this.comments[this.cursor];
@@ -3589,6 +3592,7 @@ DanmuEngine.prototype.step=function(videoTime,viewportWidth,viewportHeight,optio
   }
   return this.active;
 };
+var dmSpriteCache={},dmSpriteCacheSize=0,dmSpriteBudget=0;
 DanmuEngine.prototype.spriteFor=function(item,options){
   // 离屏预渲染：文字+阴影只画一次，之后每帧 drawImage。
   // 原来每帧 fillText+shadowBlur 是 WKWebView Canvas 最贵的操作，满屏必卡。
@@ -3596,6 +3600,14 @@ DanmuEngine.prototype.spriteFor=function(item,options){
   var key=fontSize+'|'+item.colorHex+'|'+dmDpr;
   if(item.sprite&&item.spriteKey===key)return item.sprite;
   if(item.width>900){item.sprite=null;item.spriteKey=key;return null;}
+  // 相同文本+颜色复用 sprite（哈哈哈/前排等高频弹幕），免重复建 canvas
+  var cacheKey=key+'|'+item.text;
+  var cached=dmSpriteCache[cacheKey];
+  if(cached){item.sprite=cached.c;item.spriteKey=key;item.spritePad=cached.pad;
+    item.spriteCssW=cached.w;item.spriteCssH=cached.h;return cached.c;}
+  // 单帧新建 sprite 限额：超额的这帧先不画，下一帧再建，摊开分配开销
+  if(dmSpriteBudget<=0)return undefined;
+  dmSpriteBudget--;
   var pad=6,cssW=Math.ceil(item.width)+pad*2,cssH=fontSize+pad*2;
   var c=document.createElement('canvas');
   c.width=Math.ceil(cssW*dmDpr);c.height=Math.ceil(cssH*dmDpr);
@@ -3609,6 +3621,8 @@ DanmuEngine.prototype.spriteFor=function(item,options){
   g.fillText(item.text,pad,pad);
   item.sprite=c;item.spriteKey=key;item.spritePad=pad;
   item.spriteCssW=cssW;item.spriteCssH=cssH;
+  if(dmSpriteCacheSize>=160){dmSpriteCache={};dmSpriteCacheSize=0;}
+  dmSpriteCache[cacheKey]={c:c,pad:pad,w:cssW,h:cssH};dmSpriteCacheSize++;
   return c;
 };
 DanmuEngine.prototype.paint=function(ctx,viewportWidth,viewportHeight,options){
@@ -3624,10 +3638,12 @@ DanmuEngine.prototype.paint=function(ctx,viewportWidth,viewportHeight,options){
   ctx.globalAlpha=Math.max(0.2,Math.min(1,options.opacity));
   ctx.textBaseline='top';
   ctx.shadowBlur=0;ctx.shadowOffsetY=0;
+  dmSpriteBudget=4;
   for(var i=0;i<this.active.length;i++){
     var item=this.active[i];
     var y=Math.round(item.y);
     var sprite=this.spriteFor(item,options);
+    if(sprite===undefined)continue; // 本帧 sprite 预算用完，下一帧再画
     if(sprite)ctx.drawImage(sprite,item.x-item.spritePad,y-item.spritePad,item.spriteCssW,item.spriteCssH);
     else{ctx.fillStyle=item.colorHex;ctx.fillText(item.text,item.x,y);}
   }
@@ -3656,7 +3672,7 @@ DanmuEngine.prototype.draw=function(ctx,videoTime,viewportWidth,viewportHeight,o
 // ===== 弹幕层驱动（移植自 PandaTv DanmuOverlay.tsx，MIT License）=====
 var dmEngine=new DanmuEngine();
 var dmRaf=0,dmWidth=0,dmHeight=0;
-var dmSmoothTime=0,dmLastFrameAt=0,dmLastMediaTime=0,dmSmoothReady=false;
+var dmSmoothTime=0,dmLastFrameAt=0,dmLastMediaTime=0,dmSmoothReady=false,dmLastRate=1,dmWaiting=false;
 function dmResize(){
   var w=Math.floor(wrap.clientWidth),h=Math.floor(wrap.clientHeight);
   dmWidth=w;dmHeight=h;
@@ -3670,17 +3686,31 @@ function dmResize(){
 }
 function dmFrameTime(now){
   var actual=v.currentTime||0;
-  if(!dmSmoothReady||!dmLastFrameAt||v.seeking||Math.abs(actual-dmLastMediaTime)>0.35){
-    dmSmoothTime=actual;dmLastMediaTime=actual;dmSmoothReady=true;dmLastFrameAt=now;
+  var rate=v.playbackRate||1;
+  if(!dmSmoothReady||v.seeking){
+    dmSmoothTime=actual;dmLastMediaTime=actual;dmSmoothReady=true;dmLastFrameAt=now;dmLastRate=rate;
     return dmSmoothTime;
   }
+  if(!dmLastFrameAt){dmLastFrameAt=now;dmLastRate=rate;dmLastMediaTime=actual;return dmSmoothTime;}
   var elapsed=Math.min(0.1,Math.max(0,(now-dmLastFrameAt)/1000));
   dmLastFrameAt=now;dmLastMediaTime=actual;
-  // 用 rAF 时间推进，粗糙的媒体时钟更新不渗入运动；再轻轻向真实时钟靠拢防漂移（他原版）
-  dmSmoothTime+=elapsed*(v.playbackRate||1);
+  // 倍速切换（长按开始/松手）那一帧：跨切换的间隔不能按新速率整段推进，
+  // 先把平滑时钟钳回真实时钟附近，避免松手瞬间弹幕窜动/回退触发引擎 reset
+  if(rate!==dmLastRate){
+    dmLastRate=rate;
+    dmSmoothTime=Math.max(actual-0.3,Math.min(actual+0.1,dmSmoothTime));
+    return dmSmoothTime;
+  }
+  // 用 rAF 时间推进，粗糙的媒体时钟更新不渗入运动；漂移按时间常数修正
+  // （旧版每帧固定 4% 在 60/120Hz 下修正速度不一致，松手后弹幕忽快忽慢）
+  var prev=dmSmoothTime;
+  dmSmoothTime+=elapsed*rate;
   var drift=actual-dmSmoothTime;
-  if(Math.abs(drift)>0.25)dmSmoothTime=actual;
-  else dmSmoothTime+=drift*0.04;
+  if(drift>0.35)dmSmoothTime=actual-0.05;        // 真落后太多才追赶，且不跳到真实时钟前面
+  else dmSmoothTime+=drift*(1-Math.exp(-elapsed/0.6));
+  // 单调不回退、领先真实时钟不超过 0.12 秒：回退会让引擎误判 seek 而清屏重发
+  if(dmSmoothTime<prev)dmSmoothTime=prev;
+  if(dmSmoothTime>actual+0.12)dmSmoothTime=Math.max(prev,actual+0.12);
   return dmSmoothTime;
 }
 function dmStopLoop(){
@@ -3694,17 +3724,20 @@ function dmTick(now){
   if(now-dmLastPaintAt<15){dmRaf=requestAnimationFrame(dmTick);return;}
   dmLastPaintAt=now;
   // readyState<3（缓冲中）不能停循环：停了没人重启，弹幕就再也不出来
-  if(v.readyState>=2&&dmWidth>0&&dmHeight>0)
+  // 缓冲中冻结最后一帧（不推进、不回退平滑时钟）；旧版 waiting 把平滑时钟
+  // 重置到真实时钟，恢复时引擎误判跳变清屏重发，弹幕堆积掉帧
+  if(!dmWaiting&&v.readyState>=2&&dmWidth>0&&dmHeight>0)
     dmEngine.draw(dmCtx,dmFrameTime(now),dmWidth,dmHeight,dmRenderOptions());
+  else dmLastFrameAt=0;
   dmRaf=requestAnimationFrame(dmTick);
 }
 function dmStartLoop(){
   if(dmRaf||!danmakuOn||document.hidden||v.paused||v.ended)return;
   dmRaf=requestAnimationFrame(dmTick);
 }
-v.addEventListener('waiting',function(){dmSmoothReady=false;dmLastFrameAt=0;dmStartLoop();});
-v.addEventListener('canplay',dmStartLoop);
-v.addEventListener('playing',dmStartLoop);
+v.addEventListener('waiting',function(){dmWaiting=true;dmLastFrameAt=0;dmStartLoop();});
+v.addEventListener('canplay',function(){dmWaiting=false;dmStartLoop();});
+v.addEventListener('playing',function(){dmWaiting=false;dmStartLoop();});
 v.addEventListener('pause',dmStopLoop);
 v.addEventListener('ended',dmStopLoop);
 v.addEventListener('seeked',function(){
