@@ -4019,13 +4019,13 @@ struct EditSourceView: View {
                                     Image(systemName: "square.and.arrow.down.fill")
                                 }
                                 Text(importing ? "导入中…" : "粘贴并直接导入")
-                                    .font(.headline)
+                                    .font(.subheadline.weight(.semibold))
                             }
                             .foregroundColor(.white)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 16)
+                            .padding(.vertical, 10)
                             .background(Theme.accent.opacity(importing ? 0.5 : 0.9))
-                            .liquidGlass(cornerRadius: 20)
+                            .liquidGlass(cornerRadius: 16)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -4036,8 +4036,8 @@ struct EditSourceView: View {
                             Label("从剪贴板粘贴填入", systemImage: "doc.on.clipboard")
                                 .font(.subheadline)
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .liquidGlass(cornerRadius: 18)
+                                .padding(.vertical, 10)
+                                .liquidGlass(cornerRadius: 16)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -4085,10 +4085,10 @@ struct EditSourceView: View {
                                 Task { await importTVBox() }
                             } label: {
                                 Text(importing ? "导入中…" : "导入配置")
-                                    .font(.headline)
+                                    .font(.subheadline.weight(.semibold))
                                     .foregroundColor(.white)
                                     .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 14)
+                                    .padding(.vertical, 10)
                                     .background(Theme.accent.opacity(
                                         importing || url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.4 : 0.9))
                                     .liquidGlass(cornerRadius: 18)
@@ -4122,10 +4122,10 @@ struct EditSourceView: View {
                                 successMessage = "已添加 1 个\(type.rawValue)源「\(name.isEmpty ? url : name)」，已经加进去了。"
                             } label: {
                                 Text("保存")
-                                    .font(.headline)
+                                    .font(.subheadline.weight(.semibold))
                                     .foregroundColor(.white)
                                     .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 14)
+                                    .padding(.vertical, 10)
                                     .background(Theme.accent.opacity(
                                         url.trimmingCharacters(in: .whitespaces).isEmpty ? 0.4 : 0.9))
                                     .liquidGlass(cornerRadius: 18)
