@@ -1578,7 +1578,7 @@ struct PlayPageView: View {
     private func surface(isFullscreen: Bool) -> some View {
         PlayerSurface(
             controller: controller,
-            title: "\(shown.name) \(playingName)",
+            title: shown.name,
             lineNames: groups.map { $0.name },
             resolutionLabels: resolutionLabels,
             speedLabels: speedLabels,
@@ -2422,7 +2422,7 @@ struct PlayPageView: View {
             selectEpisode(playingEpisodeIndex + 1, forceStart: true)
         }
         playingEpisodeName = ep.name
-        controller.title = "\(shown.name) \(ep.name)"
+        controller.title = shown.name
         controller.load(urlString: ep.url, resumeAt: resumeAt)
         let activity = NSUserActivity(activityType: "app.cattv.ios.continueWatching")
         activity.title = "继续看 \(shown.name)"
@@ -2857,10 +2857,10 @@ function showOsd(icon,text){
   osdTimer=setTimeout(function(){osdEl.removeAttribute('data-open');},900);
 }
 function setTitleText(t){
-  // 他的顶栏：片名（16px semibold）+ 集数（14px 次要色）分开排
+  // 播放器顶栏只显示片名，不显示集数
   var m=/^(.*?)\s+(第[^\s]+集)$/.exec(t||'');
-  if(m){titleEl.textContent=m[1];epEl.textContent=m[2];}
-  else{titleEl.textContent=t||'';epEl.textContent='';}
+  titleEl.textContent=m?m[1]:(t||'');
+  epEl.textContent='';
 }
 var seeking=false,hideTimer=null,danmakuOn=true,lastPost=0;
 function post(type,extra){
