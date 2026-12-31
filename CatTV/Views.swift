@@ -1055,6 +1055,7 @@ struct HomeView: View {
     @State private var continuePlayRecord: WatchRecord?
     // 继续观看点击散开/拉开全部，收起回叠加（跟片库收藏一样）
     @State private var continueExpanded = false
+    @State private var showClearContinueConfirm = false
     @State private var sectionRefreshCounters: [String: Int] = [:]
     @State private var refreshingSections: Set<String> = []
     @State private var bannerState: [VodItem] = []
@@ -1343,6 +1344,16 @@ struct HomeView: View {
                 Text("继续观看").font(.title3.bold()).foregroundColor(Theme.text)
                 Text("\(history.records.count) 部").font(.caption).foregroundColor(Theme.secondary)
                 Spacer()
+                Button {
+                    showClearContinueConfirm = true
+                } label: {
+                    Text("清空")
+                        .font(.subheadline).foregroundColor(Theme.secondary)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .liquidGlass(cornerRadius: 18)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清空继续观看")
                 if continueExpanded {
                     Button {
                         withAnimation(.spring(response: 0.5, dampingFraction: 0.82)) {
@@ -1380,7 +1391,7 @@ struct HomeView: View {
                         .allowsHitTesting(depth == 0)
                 }
                 // 首页继续观看叠摞卡不显示删除×；删除走点击散开后长按海报，
-                // 或到历史播放页用右上角「清空」键
+                // 全部清空用标题旁的「清空」键
             }
             .frame(width: cardWidth + 78, height: cardHeight + 21, alignment: .topLeading)
             .frame(maxWidth: .infinity, alignment: .center)
@@ -1416,6 +1427,18 @@ struct HomeView: View {
             if continueIndex >= count { continueIndex = max(0, count - 1) }
             if count == 0 { continueExpanded = false }
             continueDragX = 0
+        }
+        .confirmationDialog("清空继续观看？", isPresented: $showClearContinueConfirm,
+                            titleVisibility: .visible) {
+            Button("清空全部", role: .destructive) {
+                continueDragX = 0
+                continueIndex = 0
+                continueExpanded = false
+                history.clear()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将删除全部 \(history.records.count) 条观看记录，历史播放也会一并清空。")
         }
     }
 
