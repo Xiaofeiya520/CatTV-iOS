@@ -702,7 +702,7 @@ struct PlayerSurface: View {
         // 全屏走原生 fullScreenCover（带一起看/投屏），不走系统视频全屏
         controller.onFullscreenRequest = onFullscreen
         if isFullscreen { controller.controlsVisible = true }
-        controller.setPictureFill(isFullscreen)
+        controller.setPictureFill(false) // 全屏完整显示不裁剪，想满屏点「画面」手动填充
         controller.onLinesRequest = {
             if showSourceDrawer {
                 withAnimation(.easeInOut(duration: 0.22)) { showSourceDrawer = false }
