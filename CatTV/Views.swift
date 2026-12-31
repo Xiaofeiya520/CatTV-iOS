@@ -4005,19 +4005,59 @@ struct EditSourceView: View {
 
     var body: some View {
         NavigationView {
-            ScrollView {
-                VStack(spacing: 16) {
-                    pasteCard
-                    typeCard
-                    if type == .tvbox {
-                        tvboxCard
-                    } else {
-                        manualCard
+            Form {
+                Section(header: Text("粘贴配置导入"),
+                        footer: Text("复制 TVBox/FongMi JSON 链接、JSON 文本或 M3U 直播链接后，点下面按钮自动识别填入；也可以粘贴并直接导入。")) {
+                    Button {
+                        pasteFromClipboard(autoImport: false)
+                    } label: {
+                        Label("从剪贴板粘贴填入", systemImage: "doc.on.clipboard")
+                    }
+                    Button {
+                        pasteFromClipboard(autoImport: true)
+                    } label: {
+                        Label("粘贴并直接导入", systemImage: "square.and.arrow.down")
+                    }
+                    .disabled(importing)
+                    if let message = message, type != .tvbox {
+                        Text(message).font(.footnote).foregroundColor(.secondary)
                     }
                 }
-                .padding(16)
+                Section(header: Text("源类型")) {
+                    Picker("类型", selection: $type) {
+                        ForEach(SourceType.allCases.filter { $0 != .cloud }) { t in Text(t.rawValue).tag(t) }
+                    }.pickerStyle(.segmented)
+                }
+                if type == .tvbox {
+                    Section(header: Text("TVBox / FongMi JSON 接口"),
+                            footer: Text("给配置起个名字，导入的源会按这个名字分组折叠展示，不会全部平铺。支持一行一个 JSON 链接批量导入；开启自动更新后，启动时会自动重新拉取合并，失效站点会标记。也可以直接粘贴 JSON 文本（文本导入不能自动更新）。type=1 苹果CMS 站点可选；lives 导入直播源；danmaku 导入弹幕源；JS/JAR 蜘蛛站（type=3）iOS 不支持，跳过并说明。")) {
+                        TextField("配置名称（例如：单仓聚合）", text: $configName)
+                        ZStack(alignment: .topLeading) {
+                            if url.isEmpty {
+                                Text("JSON 链接，一行一个").foregroundColor(.secondary)
+                                    .padding(.top, 8).padding(.leading, 5)
+                            }
+                            TextEditor(text: $url).frame(height: 56)
+                                .autocapitalization(.none).disableAutocorrection(true)
+                        }
+                        Toggle("自动更新（JSON 链接）", isOn: $autoUpdate)
+                        Button(importing ? "导入中…" : "导入配置") {
+                            Task { await importTVBox() }
+                        }.disabled(importing || url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        if let message = message {
+                            Text(message).font(.footnote).foregroundColor(.secondary)
+                        }
+                    }
+                } else {
+                    Section(header: Text("源信息"), footer: Text(footerText)) {
+                        TextField("名称（例如：我的源）", text: $name)
+                        TextField("地址 https://…", text: $url)
+                            .autocapitalization(.none)
+                            .keyboardType(.URL)
+                            .disableAutocorrection(true)
+                    }
+                }
             }
-            .background(Theme.bg.ignoresSafeArea())
             .alert(successTitle, isPresented: Binding(
                 get: { successMessage != nil },
                 set: { if !$0 { successMessage = nil } })) {
@@ -4036,148 +4076,18 @@ struct EditSourceView: View {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button("取消") { presentationMode.wrappedValue.dismiss() }
                 }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    if type != .tvbox {
+                        Button("保存") {
+                            store.add(name: name, url: url, type: type)
+                            successTitle = "添加成功"
+                            successMessage = "已添加 1 个\(type.rawValue)源「\(name.isEmpty ? url : name)」，已经加进去了。"
+                        }.disabled(url.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                }
             }
         }
         .preferredColorScheme(Theme.mode == "light" ? .light : (Theme.mode == "system" ? nil : .dark))
-    }
-
-
-    private var pasteCard: some View {
-    // 一键导入：复制链接后点这里即可，不用选类型
-    VStack(spacing: 12) {
-        Button {
-            pasteFromClipboard(autoImport: true)
-        } label: {
-            HStack(spacing: 10) {
-                if importing {
-                    ProgressView()
-                } else {
-                    Image(systemName: "square.and.arrow.down.fill")
-                }
-                Text(importing ? "导入中…" : "粘贴并直接导入")
-                    .font(.subheadline.weight(.semibold))
-            }
-            .foregroundColor(.white)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 10)
-            .background(Theme.accent.opacity(importing ? 0.5 : 0.9))
-            .liquidGlass(cornerRadius: 16)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(importing)
-        Button {
-            pasteFromClipboard(autoImport: false)
-        } label: {
-            Label("从剪贴板粘贴填入", systemImage: "doc.on.clipboard")
-                .font(.subheadline)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
-                .liquidGlass(cornerRadius: 16)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        Text("复制 TVBox/FongMi JSON 链接、JSON 文本或 M3U 直播链接，点上面按钮自动识别导入，不用选类型。")
-            .font(.footnote).foregroundColor(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        if let message = message, type != .tvbox {
-            Text(message).font(.footnote).foregroundColor(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-    .padding(16)
-    .liquidGlass(cornerRadius: 24)
-    }
-
-    private var typeCard: some View {
-    // 源类型（自动识别，一般不用改）
-    VStack(alignment: .leading, spacing: 10) {
-        Text("源类型").font(.headline)
-        Picker("类型", selection: $type) {
-            ForEach(SourceType.allCases.filter { $0 != .cloud }) { t in Text(t.rawValue).tag(t) }
-        }.pickerStyle(.segmented)
-        Text("粘贴导入会自动识别类型，手动添加时才需要选。")
-            .font(.footnote).foregroundColor(.secondary)
-    }
-    .padding(16)
-    .liquidGlass(cornerRadius: 24)
-    }
-
-    private var tvboxCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("TVBox / FongMi 配置").font(.headline)
-            TextField("配置名称（可选，例如：单仓聚合）", text: $configName)
-                .padding(12)
-                .liquidGlass(cornerRadius: 14)
-            ZStack(alignment: .topLeading) {
-                if url.isEmpty {
-                    Text("JSON 链接，一行一个").foregroundColor(.secondary)
-                        .padding(.top, 12).padding(.leading, 12)
-                }
-                TextEditor(text: $url).frame(height: 64)
-                    .padding(6)
-                    .autocapitalization(.none).disableAutocorrection(true)
-            }
-            .liquidGlass(cornerRadius: 14)
-            Toggle("自动更新（JSON 链接）", isOn: $autoUpdate)
-            Button {
-                Task { await importTVBox() }
-            } label: {
-                Text(importing ? "导入中…" : "导入配置")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(.white)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(Theme.accent.opacity(
-                        importing || url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.4 : 0.9))
-                    .liquidGlass(cornerRadius: 18)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(importing || url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            if let message = message {
-                Text(message).font(.footnote).foregroundColor(.secondary)
-            }
-            Text("只导入 iOS 能用的苹果 CMS 点播站、直播和弹幕；JS/JAR 蜘蛛站（type=3）iOS 不支持，会跳过并在结果里说明。")
-                .font(.footnote).foregroundColor(.secondary)
-        }
-        .padding(16)
-        .liquidGlass(cornerRadius: 24)
-    }
-
-    private var manualCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("源信息").font(.headline)
-            TextField("名称（例如：我的源）", text: $name)
-                .padding(12)
-                .liquidGlass(cornerRadius: 14)
-            TextField("地址 https://…", text: $url)
-                .padding(12)
-                .liquidGlass(cornerRadius: 14)
-                .autocapitalization(.none)
-                .keyboardType(.URL)
-                .disableAutocorrection(true)
-            Button {
-                store.add(name: name, url: url, type: type)
-                successTitle = "添加成功"
-                successMessage = "已添加 1 个\(type.rawValue)源「\(name.isEmpty ? url : name)」，已经加进去了。"
-            } label: {
-                Text("保存")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(.white)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(Theme.accent.opacity(
-                        url.trimmingCharacters(in: .whitespaces).isEmpty ? 0.4 : 0.9))
-                    .liquidGlass(cornerRadius: 18)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(url.trimmingCharacters(in: .whitespaces).isEmpty)
-            Text(footerText).font(.footnote).foregroundColor(.secondary)
-        }
-        .padding(16)
-        .liquidGlass(cornerRadius: 24)
     }
 
     private var footerText: String {
