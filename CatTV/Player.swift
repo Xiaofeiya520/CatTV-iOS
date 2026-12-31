@@ -466,7 +466,11 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
         js("window.__setDanmakuSettings && window.__setDanmakuSettings(\(json))")
     }
 
-    func loadDanmaku(sources: [MediaSource], title: String, episode: String) {
+    /// year/typeName/episodeIndex/episodeCount 供五平台对集区分同名不同年、
+    /// 电影与剧集、综艺期数（集名解析不出集号时用集序号兜底）
+    func loadDanmaku(sources: [MediaSource], title: String, episode: String,
+                     year: String = "", typeName: String = "",
+                     episodeIndex: Int = 0, episodeCount: Int = 0) {
         danmakuItems = []
         pushDanmakuItems() // 切集先清掉网页层上一集弹幕
         danmakuStatus = "弹幕加载中…"
@@ -475,7 +479,9 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
         Task {
             // 五大平台弹幕优先，无结果再走用户添加的弹幕源
             // generation 校验：切集后上一集的慢请求回来不能覆盖当前集弹幕
-            let platformItems = await PlatformDanmakuService.fetch(title: title, episode: episode)
+            let platformItems = await PlatformDanmakuService.fetch(
+                title: title, episode: episode, year: year, typeName: typeName,
+                episodeIndex: episodeIndex, episodeCount: episodeCount)
             if !platformItems.isEmpty {
                 await MainActor.run {
                     guard generation == self.danmakuGeneration else { return }
@@ -705,6 +711,10 @@ struct PlayerSurface: View {
     /// 弹幕手动匹配：当前片名/集数，及上层重拉弹幕回调（带弹幕源）；为空时只走平台弹幕
     var danmakuTitle: String = ""
     var danmakuEpisode: String = ""
+    var danmakuYear: String = ""
+    var danmakuTypeName: String = ""
+    var danmakuEpisodeIndex: Int = 0
+    var danmakuEpisodeCount: Int = 0
     var onRematchDanmaku: ((String) -> Void)? = nil
     @State private var showSourceDrawer = false
     @State private var showEpisodeDrawer = false
@@ -1054,7 +1064,13 @@ struct PlayerSurface: View {
             onRematchDanmaku(name)
         } else {
             // 直播/简单播放页没有弹幕源回调：只走五大平台弹幕
-            controller.loadDanmaku(sources: [], title: name, episode: danmakuEpisode)
+            // 手动改了片名就不再带原片的年份/类型打分，避免纠正被旧元数据否掉
+            let sameTitle = name == danmakuTitle
+            controller.loadDanmaku(sources: [], title: name, episode: danmakuEpisode,
+                                   year: sameTitle ? danmakuYear : "",
+                                   typeName: sameTitle ? danmakuTypeName : "",
+                                   episodeIndex: danmakuEpisodeIndex,
+                                   episodeCount: danmakuEpisodeCount)
             controller.danmakuOn = true
             controller.syncDanmakuButton()
         }
@@ -1372,6 +1388,8 @@ struct PlayPageView: View {
     /// 实际在播的线路/集序号：标题、网格高亮、选集抽屉都以它为准，避免与 episodeIndex 脱节
     @State private var playingGroupIndex = 0
     @State private var playingEpisodeIndex = 0
+    /// 手动重匹配的弹幕片名：切集后继续用它对集，不能每集退回原片名
+    @State private var danmakuTitleOverride: String? = nil
     @State private var resolutionLabels: [String: String] = [:]
     @State private var related: [VodItem] = []
     @State private var expandedIntro = false
@@ -1409,11 +1427,34 @@ struct PlayPageView: View {
     private var playingName: String {
         playingEpisodeName.isEmpty ? (currentEpisode?.name ?? "") : playingEpisodeName
     }
-    /// 网格/抽屉高亮判定：与标题同一数据源（实际在播集）
-    private func isPlayingEpisode(group: PlayGroup, index: Int, episode: Episode) -> Bool {
-        if playingEpisodeName.isEmpty { return index == episodeIndex }
-        if groupIndex == playingGroupIndex { return index == playingEpisodeIndex }
-        return Self.sameEpisode(episode.name, playingEpisodeName)
+    /// 网格/抽屉共用的高亮序号（当前线路内）：与标题同一数据源（实际在播集）。
+    /// 跨线路时按集名定位（期数/日期/上中下都算），定位不到返回 nil 不高亮，
+    /// 不能退回 episodeIndex 高亮另一集；上/下集也不能同时高亮两格。
+    private var highlightedEpisodeIndex: Int? {
+        guard let group = currentGroup else { return nil }
+        if playingEpisodeName.isEmpty {
+            return group.episodes.indices.contains(episodeIndex) ? episodeIndex : nil
+        }
+        if groupIndex == playingGroupIndex,
+           group.episodes.indices.contains(playingEpisodeIndex) {
+            return playingEpisodeIndex
+        }
+        return locateEpisodeIndex(in: group, name: playingEpisodeName)
+    }
+    private func isPlayingEpisode(index: Int) -> Bool {
+        index == highlightedEpisodeIndex
+    }
+    /// 弹幕对集用的片名（手动重匹配优先）
+    private var danmakuQueryTitle: String { danmakuTitleOverride ?? shown.name }
+    /// 弹幕对集用的集序号/总集数以实际在播线路为准（不是当前浏览线路的位置）
+    private var danmakuEpisodePosition: Int {
+        (playingEpisodeName.isEmpty ? episodeIndex : playingEpisodeIndex) + 1
+    }
+    private var danmakuEpisodeTotal: Int {
+        if !playingEpisodeName.isEmpty, groups.indices.contains(playingGroupIndex) {
+            return groups[playingGroupIndex].episodes.count
+        }
+        return currentGroup?.episodes.count ?? 0
     }
 
     var body: some View {
@@ -1540,17 +1581,22 @@ struct PlayPageView: View {
             watchActor: shown.actor,
             onSyncEpisode: { episodeName in syncEpisode(named: episodeName) },
             episodeNames: currentGroup?.episodes.map { $0.name } ?? [],
-            currentEpisodeIndex: playingEpisodeName.isEmpty ? episodeIndex
-                : (groupIndex == playingGroupIndex ? playingEpisodeIndex
-                   : (currentGroup?.episodes.firstIndex(where: {
-                        Self.sameEpisode($0.name, playingEpisodeName)
-                      }) ?? episodeIndex)),
+            currentEpisodeIndex: highlightedEpisodeIndex ?? -1,
             onSelectEpisode: { index in selectEpisode(index) },
-            danmakuTitle: shown.name,
+            danmakuTitle: danmakuQueryTitle,
             danmakuEpisode: playingName,
+            danmakuYear: shown.year,
+            danmakuTypeName: shown.typeName,
+            danmakuEpisodeIndex: danmakuEpisodePosition,
+            danmakuEpisodeCount: danmakuEpisodeTotal,
             onRematchDanmaku: { name in
-                controller.loadDanmaku(sources: store.danmakuSources,
-                                       title: name, episode: playingName)
+                danmakuTitleOverride = name == shown.name ? nil : name
+                controller.loadDanmaku(
+                    sources: store.danmakuSources, title: name, episode: playingName,
+                    year: danmakuTitleOverride == nil ? shown.year : "",
+                    typeName: danmakuTitleOverride == nil ? shown.typeName : "",
+                    episodeIndex: danmakuEpisodePosition,
+                    episodeCount: danmakuEpisodeTotal)
                 controller.danmakuOn = true
                 controller.syncDanmakuButton()
             })
@@ -1812,12 +1858,12 @@ struct PlayPageView: View {
                         selectEpisode(index)
                     } label: {
                         Text(episodeShortName(ep.name, index: index))
-                            .font(isPlayingEpisode(group: group, index: index, episode: ep)
+                            .font(isPlayingEpisode(index: index)
                                   ? .subheadline.bold() : .subheadline)
                             .lineLimit(1).minimumScaleFactor(0.7)
                             .foregroundColor(Theme.text)
                             .frame(maxWidth: .infinity).padding(.vertical, 11)
-                            .background(isPlayingEpisode(group: group, index: index, episode: ep)
+                            .background(isPlayingEpisode(index: index)
                                         ? Theme.accent.opacity(0.45) : Color.clear)
                             .liquidGlass(cornerRadius: 9)
                     }
@@ -1828,9 +1874,17 @@ struct PlayPageView: View {
     }
 
     private func episodeShortName(_ name: String, index: Int) -> String {
-        let digits = name.filter { $0.isNumber }
-        if name.count <= 4 { return name }
-        if !digits.isEmpty && name.contains("集") { return digits }
+        // 与弹幕对集同一套集名解析：日期显示月-日，集号保留上/中/下，
+        // 不能把集名里所有数字拼起来（2024-01-05 会变成 20240105，
+        // 第12集上/下会变成两个一样的 12）
+        let label = PlatformDanmakuService.episodeLabel(name)
+        if let date = label.date, date.count == 8 {
+            let md = "\(date.dropFirst(4).prefix(2))-\(date.suffix(2))"
+            return md + (label.part ?? "")
+        }
+        if let number = label.number ?? label.issue {
+            return "\(number)\(label.part ?? "")"
+        }
         return name
     }
 
@@ -1869,28 +1923,53 @@ struct PlayPageView: View {
     }
 
 
-    /// 集数编号：第03集/第3集/03 都归一成 3，避免 03 与 3 对不上选错集
-    private static func episodeNumber(_ name: String) -> Int? {
-        if let start = name.firstIndex(of: "第"),
-           let end = name[start...].firstIndex(of: "集") {
-            let digits = name[name.index(after: start)..<end].filter { $0.isNumber }
-            if let n = Int(digits) { return n }
-        }
-        let digits = name.filter { $0.isNumber }
-        return Int(digits)
-    }
+    /// 同一集判定与弹幕对集共用 PlatformDanmakuService.episodeLabel：
+    /// 第03集=第3集=EP3=第三集，第2期上≠第2期下≠第2期，日期按日期对，
+    /// 加更/花絮等版别不同不算同一集。以前只拼数字，上下集会串集、
+    /// 中文数字集名对不上、日期集名拼成八位数。
     private static func sameEpisode(_ a: String, _ b: String) -> Bool {
         if a == b { return true }
-        guard let na = episodeNumber(a), let nb = episodeNumber(b) else { return false }
+        let la = PlatformDanmakuService.episodeLabel(a)
+        let lb = PlatformDanmakuService.episodeLabel(b)
+        if la.part != lb.part || la.edition != lb.edition { return false }
+        if let da = la.date, let db = lb.date { return da == db }
+        if la.date != nil || lb.date != nil { return false }
+        guard let na = la.number ?? la.issue, let nb = lb.number ?? lb.issue
+        else { return false }
         return na == nb
     }
 
-    /// 在某条线路里定位同一集：集名/集数优先，找不到才退回同序号（夹紧）
-    private func locateEpisode(in group: PlayGroup, name: String, fallbackIndex: Int) -> Int {
-        if !name.isEmpty,
-           let index = group.episodes.firstIndex(where: { Self.sameEpisode($0.name, name) }) {
+    /// 只对集号/日期（忽略上中下）：对方线路没拆上下集时定位整集用
+    private static func sameEpisodeNumber(_ a: String, _ b: String) -> Bool {
+        let la = PlatformDanmakuService.episodeLabel(a)
+        let lb = PlatformDanmakuService.episodeLabel(b)
+        if let da = la.date, let db = lb.date { return da == db }
+        if la.date != nil || lb.date != nil { return false }
+        guard let na = la.number ?? la.issue, let nb = lb.number ?? lb.issue
+        else { return false }
+        return na == nb
+    }
+
+    /// 在某条线路里定位同一集：精确同集优先；其次对方未拆上下集时的
+    /// 唯一整集；都定位不到返回 nil（高亮用），不猜。
+    private func locateEpisodeIndex(in group: PlayGroup, name: String) -> Int? {
+        if name.isEmpty { return nil }
+        if let index = group.episodes.firstIndex(where: { Self.sameEpisode($0.name, name) }) {
             return index
         }
+        let wanted = PlatformDanmakuService.episodeLabel(name)
+        guard wanted.edition == nil else { return nil }
+        let whole = group.episodes.indices.filter { index in
+            let label = PlatformDanmakuService.episodeLabel(group.episodes[index].name)
+            return label.part == nil && label.edition == nil
+                && Self.sameEpisodeNumber(group.episodes[index].name, name)
+        }
+        return whole.count == 1 ? whole[0] : nil
+    }
+
+    /// 切线路/换源定位同一集：定位不到才退回同序号（夹紧）
+    private func locateEpisode(in group: PlayGroup, name: String, fallbackIndex: Int) -> Int {
+        if let index = locateEpisodeIndex(in: group, name: name) { return index }
         return min(max(0, fallbackIndex), max(0, group.episodes.count - 1))
     }
 
@@ -1914,11 +1993,10 @@ struct PlayPageView: View {
         }
         // 换源后地址不同：按集名/集数定位同一集
         if !located, !initialEpisodeName.isEmpty {
-            outer2: for (gi, group) in groups.enumerated() {
-                for (ei, ep) in group.episodes.enumerated()
-                where Self.sameEpisode(ep.name, initialEpisodeName) {
+            for (gi, group) in groups.enumerated() {
+                if let ei = locateEpisodeIndex(in: group, name: initialEpisodeName) {
                     groupIndex = gi; episodeIndex = ei; episodePage = ei / 20
-                    break outer2
+                    break
                 }
             }
         }
@@ -2090,11 +2168,10 @@ struct PlayPageView: View {
         // 在新源里定位同一集：集名/集数优先，其次同序号
         var locatedGroup = 0
         var locatedEpisode = min(oldIndex, max(0, (groups.first?.episodes.count ?? 1) - 1))
-        outer: for (gi, group) in groups.enumerated() {
-            for (ei, ep) in group.episodes.enumerated()
-            where Self.sameEpisode(ep.name, episodeName) {
+        for (gi, group) in groups.enumerated() {
+            if let ei = locateEpisodeIndex(in: group, name: episodeName) {
                 locatedGroup = gi; locatedEpisode = ei
-                break outer
+                break
             }
         }
         groupIndex = locatedGroup
@@ -2110,9 +2187,9 @@ struct PlayPageView: View {
         let episodeName = playingName
         let groups = CMSService.playGroups(from: option.item)
         for g in groups {
-            if let ep = g.episodes.first(where: {
-                Self.sameEpisode($0.name, episodeName)
-            }) { return ep.url }
+            if let ei = locateEpisodeIndex(in: g, name: episodeName) {
+                return g.episodes[ei].url
+            }
         }
         return groups.first?.episodes.first?.url
     }
@@ -2227,12 +2304,9 @@ struct PlayPageView: View {
         let recordID = "title|" + HistoryStore.titleKey(shown.name)
         if resume {
             // 同源记录优先；换源后按片名+集数找回上次进度续播
-            let epDigits = ep.name.filter { $0.isNumber }
             let record = history.records.first(where: { $0.id == recordID })
                 ?? history.records.first(where: {
-                    $0.name == shown.name &&
-                    ($0.episodeName == ep.name ||
-                     (!epDigits.isEmpty && $0.episodeName.filter { $0.isNumber } == epDigits))
+                    $0.name == shown.name && Self.sameEpisode($0.episodeName, ep.name)
                 })
             if let record = record, record.position > 5,
                record.duration == 0 || record.position < record.duration - 10 {
@@ -2263,9 +2337,12 @@ struct PlayPageView: View {
         controller.onEnded = { [self] in
             // 自动下一集（设置→播放→自动连播，默认开）
             let autoNext = UserDefaults.standard.object(forKey: "cattv.playback.autoNext") as? Bool ?? true
-            guard autoNext, let group = currentGroup,
-                  playingEpisodeIndex + 1 < group.episodes.count else { return }
+            guard autoNext, groups.indices.contains(playingGroupIndex),
+                  playingEpisodeIndex + 1 < groups[playingGroupIndex].episodes.count
+            else { return }
             toolMessage = "自动播放下一集"
+            // 下一集以实际在播线路为准，groupIndex 与在播线路脱节时先对齐
+            groupIndex = playingGroupIndex
             selectEpisode(playingEpisodeIndex + 1)
         }
         playingEpisodeName = ep.name
@@ -2277,10 +2354,22 @@ struct PlayPageView: View {
         activity.isEligibleForPrediction = true
         activity.becomeCurrent()
         controller.updateNowPlaying(title: "\(shown.name) \(ep.name)")
-        controller.loadDanmaku(sources: store.danmakuSources, title: shown.name, episode: ep.name)
+        // 弹幕对集与标题/高亮同一集：片名（手动重匹配优先）+年份/类型+集名+集序号
+        controller.loadDanmaku(
+            sources: store.danmakuSources, title: danmakuQueryTitle, episode: ep.name,
+            year: danmakuTitleOverride == nil ? shown.year : "",
+            typeName: danmakuTitleOverride == nil ? shown.typeName : "",
+            episodeIndex: actualIndex + 1, episodeCount: group.episodes.count)
         controller.onDanmakuToggle = { [self] on in
             if on && controller.danmakuItems.isEmpty {
-                controller.loadDanmaku(sources: store.danmakuSources, title: shown.name, episode: ep.name)
+                // 读当前重匹配片名，不能用起播时捕获的旧片名覆盖手动纠正
+                controller.loadDanmaku(
+                    sources: store.danmakuSources, title: danmakuQueryTitle,
+                    episode: playingName,
+                    year: danmakuTitleOverride == nil ? shown.year : "",
+                    typeName: danmakuTitleOverride == nil ? shown.typeName : "",
+                    episodeIndex: danmakuEpisodePosition,
+                    episodeCount: danmakuEpisodeTotal)
             }
         }
         // 周期保存进度
@@ -2293,7 +2382,7 @@ struct PlayPageView: View {
     }
 
     private func saveProgress() {
-        guard let ep = currentEpisode else { return }
+        guard !playingName.isEmpty else { return }
         let recordID = "title|" + HistoryStore.titleKey(shown.name)
         if controller.current > 0 {
             history.updateProgress(id: recordID, position: controller.current, duration: controller.duration)
@@ -2314,8 +2403,7 @@ struct PlayPageView: View {
 
     private func selectEpisode(_ index: Int) {
         guard let group = currentGroup, group.episodes.indices.contains(index),
-              !isPlayingEpisode(group: group, index: index, episode: group.episodes[index])
-              || episodeIndex != index else { return }
+              !isPlayingEpisode(index: index) || episodeIndex != index else { return }
         saveProgress()
         episodeIndex = index
         episodePage = index / 20
@@ -2325,8 +2413,7 @@ struct PlayPageView: View {
     /// 一起看：观众跟随房主切到同一集（集名/集数定位，跨线路找）
     private func syncEpisode(named name: String) {
         for (gi, group) in groups.enumerated() {
-            for (ei, ep) in group.episodes.enumerated()
-            where Self.sameEpisode(ep.name, name) {
+            if let ei = locateEpisodeIndex(in: group, name: name) {
                 if gi == playingGroupIndex && ei == playingEpisodeIndex
                     && !playingEpisodeName.isEmpty { return }
                 saveProgress()

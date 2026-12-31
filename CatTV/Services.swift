@@ -601,7 +601,7 @@ enum DanmakuService {
     }
 
     private static func fetchTemplate(base: String, title: String, episode: String) async -> [DanmakuItem] {
-        let epNumber = episode.filter { $0.isNumber }
+        let epNumber = String(PlatformDanmakuService.danmakuEpisodeNumber(episode))
         var urlString = base
             .replacingOccurrences(of: "{name}", with: title.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? title)
             .replacingOccurrences(of: "{episode}", with: epNumber.isEmpty ? "1" : epNumber)
@@ -618,7 +618,7 @@ enum DanmakuService {
 
     private static func fetchDandan(base: String, title: String, episode: String) async -> [DanmakuItem] {
         let root = apiRoot(base)
-        let epNumber = Int(episode.filter { $0.isNumber }) ?? 1
+        let epNumber = PlatformDanmakuService.danmakuEpisodeNumber(episode)
         // 1) match 匹配剧集
         var commentID: String?
         if let matchURL = URL(string: root + "/api/v2/match") {
@@ -710,79 +710,687 @@ enum DanmakuService {
 }
 
 // MARK: - 五大平台弹幕（腾讯/爱奇艺/优酷/芒果TV/B站）
-// 参考 PandaTv（MIT, 7788dev）danmu 实现的接口与匹配逻辑，Swift 简化重写。
-// 流程：各平台并行 搜片 -> 对集 -> 分段拉弹幕，合并去重后返回。
+//
+// 对集逻辑移植自 PandaTv（https://github.com/7788dev/PandaTv，MIT License，
+// Copyright (c) 2026 7788dev）的 src/main/danmu/matcher.ts、service.ts 与
+// sources/{tencent,iqiyi,youku,mango,bilibili}.ts；PandaTv 的 matcher 本身
+// 又改编自 huangxd-/danmu_api 的 utils/common-util.js。接口请求与弹幕解析
+// 沿用本文件原有实现，仅把「搜片候选打分 / 选集」换成 PandaTv 的算法：
+// 五平台统一产出 Candidate（标题/年份/类型/集数/别名）与 EpisodeLink
+// （集号/集名/id），共用 scoreCandidate 选片、pickEpisode 选集，不再各平台
+// 用「标题包含 + 集名字符串里抠数字」猜集（日期/期数/上中下/中文数字都会错）。
+// 与 PandaTv 的差异（调用方信息更少）：无别名/首选平台输入，类型与年份由
+// 播放器从 CMS 元数据传入，缺失时按集名/集数推断；五平台结果合并去重
+// （PandaTv 只取一个平台），故每平台只试打分前 3 的候选、选不到集或无弹幕
+// 再试下一个，避免错片弹幕混入。
 
 enum PlatformDanmakuService {
 
-    // MARK: 入口
+// MARK: 类型（对应 PandaTv danmu/types.ts 的 DanmuCandidate/DanmuEpisodeLink）
 
-    static func fetch(title: String, episode: String) async -> [DanmakuItem] {
-        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanTitle.isEmpty else { return [] }
-        let epNumber = episodeNumber(episode)
-        var all: [DanmakuItem] = []
-        await withTaskGroup(of: [DanmakuItem].self) { group in
-            group.addTask { await PlatformDanmakuService.fetchMango(title: cleanTitle, ep: epNumber) }
-            group.addTask { await PlatformDanmakuService.fetchBilibili(title: cleanTitle, ep: epNumber) }
-            group.addTask { await PlatformDanmakuService.fetchTencent(title: cleanTitle, ep: epNumber) }
-            group.addTask { await PlatformDanmakuService.fetchYouku(title: cleanTitle, ep: epNumber) }
-            group.addTask { await PlatformDanmakuService.fetchIqiyi(title: cleanTitle, ep: epNumber) }
-            for await items in group { all.append(contentsOf: items) }
+enum MediaKind {
+case movie, tv, anime, variety, doc, unknown
+/// scoreCandidate 里与候选 type 比对的中文类型名（mapMediaTypeToChinese）
+var chineseName: String? {
+switch self {
+case.movie: return "电影"
+case.tv: return "电视剧"
+case.anime: return "动漫"
+case.variety: return "综艺"
+case.doc: return "纪录片"
+case.unknown: return nil
+}
+}
+}
+
+struct Candidate {
+var mediaId: String
+var title: String
+var year: Int? = nil
+var type: String? = nil
+var episodeCount: Int? = nil
+var aliases: [String] = []
+/// 平台附加 id（爱奇艺 playQipuId 等）
+var extra: String = ""
+}
+
+struct EpisodeLink {
+/// 平台给的集号：标题解析优先、平台序号其次，解析不出为 nil（爱奇艺）
+var number: Int?
+var title: String
+/// 平台视频 id（B站为 "cid|aid"）
+var id: String
+var duration: Double = 0
+}
+
+struct Query {
+var title: String
+var year: Int?
+var kind: MediaKind
+/// 目标集号（集名解析不出时用播放器集序号兜底）
+var episode: Int
+var episodeTitle: String
+}
+
+/// 集名标签（PandaTv matcher.issueLabel + extractEpisodeNumberFromTitle）：
+/// 播放器选集高亮/同集判定也用它，保证标题、网格、弹幕对同一集的理解一致。
+struct EpisodeLabel {
+var date: String? = nil // 综艺播出日期 yyyyMMdd
+var issue: Int? = nil // 第X期 的 X
+var part: String? = nil // 上/中/下
+var edition: String? = nil // 先导/加更/花絮…等非正片版别
+var number: Int? = nil // 第X集/EPx/纯数字 解析出的集号
+var normalizedTitle: String = ""
+}
+
+// MARK: 入口
+
+/// year/typeName/episodeIndex/episodeCount 由播放器传入（CMS 元数据），
+/// 用于同名不同年、电影与剧集、综艺期数的区分；缺失时按集名推断。
+static func fetch(title: String, episode: String, year: String = "",
+typeName: String = "", episodeIndex: Int = 0,
+episodeCount: Int = 0) async -> [DanmakuItem] {
+var cleanTitle = sanitizeSearchKeyword(title)
+guard!cleanTitle.isEmpty else { return []}
+var queryYear = parseYear(year)
+// 片名尾部的（2024）/是年份标注不是片名：抽出来当年份，
+// 否则搜片关键词带年份、与平台候选标题也对不上
+if let groups = regexGroups(#"^(.*?)\s*[（(【\[]\s*((?:19|20)\d{2})\s*[）)】\]]\s*$"#,
+in: cleanTitle),
+let name = groups[1],!name.isEmpty, let y = groups[2].flatMap({ Int($0)}) {
+cleanTitle = name.trimmingCharacters(in:.whitespaces)
+if queryYear == nil { queryYear = y}
+}
+let label = episodeLabel(episode)
+let epNumber = [label.number, label.issue, episodeIndex > 0? episodeIndex: nil]
+.compactMap { $0}.first(where: { $0 > 0})?? 1
+let kind = mediaKind(typeName: typeName, episodeTitle: episode,
+episodeNumber: epNumber, episodeCount: episodeCount)
+let query = Query(title: cleanTitle, year: queryYear, kind: kind,
+episode: epNumber, episodeTitle: episode)
+var all: [DanmakuItem] = []
+await withTaskGroup(of: [DanmakuItem].self) { group in
+group.addTask {
+await PlatformDanmakuService.fetchPlatform(
+query: query,
+search: { await PlatformDanmakuService.searchMango(keyword: $0)},
+episodes: { await PlatformDanmakuService.mangoEpisodes(candidate: $0)},
+comments: { await PlatformDanmakuService.mangoComments(candidate: $0, link: $1)})
+}
+group.addTask {
+await PlatformDanmakuService.fetchPlatform(
+query: query,
+search: { await PlatformDanmakuService.searchBilibili(keyword: $0)},
+episodes: { await PlatformDanmakuService.bilibiliEpisodes(candidate: $0)},
+comments: { await PlatformDanmakuService.bilibiliComments(link: $1)})
+}
+group.addTask {
+await PlatformDanmakuService.fetchPlatform(
+query: query,
+search: { await PlatformDanmakuService.searchTencent(keyword: $0)},
+episodes: { await PlatformDanmakuService.tencentEpisodes(candidate: $0)},
+comments: { await PlatformDanmakuService.tencentComments(link: $1)})
+}
+group.addTask {
+await PlatformDanmakuService.fetchPlatform(
+query: query,
+search: { await PlatformDanmakuService.searchYouku(keyword: $0)},
+episodes: { await PlatformDanmakuService.youkuEpisodes(candidate: $0)},
+comments: { await PlatformDanmakuService.youkuComments(link: $1)})
+}
+group.addTask {
+await PlatformDanmakuService.fetchPlatform(
+query: query,
+search: { await PlatformDanmakuService.searchIqiyi(keyword: $0)},
+episodes: { await PlatformDanmakuService.iqiyiEpisodes(candidate: $0)},
+comments: { await PlatformDanmakuService.iqiyiComments(link: $1)})
+}
+for await items in group { all.append(contentsOf: items)}
+}
+// 去重：同一 30 秒桶内相同文本只留一条（多平台重复弹幕很多）
+var seen = Set<String>()
+var deduped: [DanmakuItem] = []
+for item in all.sorted(by: { $0.time < $1.time}) {
+let text = item.text.trimmingCharacters(in:.whitespacesAndNewlines)
+if text.isEmpty || item.time < 0 { continue}
+let key = "\(Int(item.time / 30)):\(text)"
+if seen.contains(key) { continue}
+seen.insert(key)
+deduped.append(DanmakuItem(time: item.time, text: text, color: item.color, mode: item.mode))
+}
+// 太多时均匀抽稀，避免渲染卡顿
+let cap = 8000
+if deduped.count > cap {
+let step = Double(deduped.count) / Double(cap)
+var thinned: [DanmakuItem] = []
+var i = 0.0
+while Int(i) < deduped.count {
+thinned.append(deduped[Int(i)])
+i += step
+}
+return thinned
+}
+return deduped
+}
+
+/// 单平台流程（PandaTv service.ts）：搜片→scoreCandidate 排名→逐个候选
+/// 对集拉弹幕，第一个有弹幕的胜出；带季数搜不到时去掉季数后缀再搜一次
+/// （打分仍按原片名，季数守卫在 scoreCandidate/titleMatches 里）。
+private static func fetchPlatform(
+query: Query,
+search: (String) async -> [Candidate],
+episodes: (Candidate) async -> [EpisodeLink],
+comments: (Candidate, EpisodeLink) async -> [DanmakuItem]
+) async -> [DanmakuItem] {
+func ranked(_ candidates: [Candidate]) -> [Candidate] {
+var seen = Set<String>()
+return candidates
+.map { (candidate: $0, score: scoreCandidate(candidate: $0, query: query))}
+.filter { $0.score >= 0 && seen.insert($0.candidate.mediaId).inserted}
+.sorted { $0.score > $1.score}
+.prefix(3)
+.map { $0.candidate}
+}
+var candidates = ranked(await search(query.title))
+if candidates.isEmpty {
+let seasonless = stripSeasonSuffix(query.title)
+if!seasonless.isEmpty && seasonless!= query.title {
+candidates = ranked(await search(seasonless))
+}
+}
+for candidate in candidates {
+let links = await episodes(candidate)
+guard let link = pickEpisode(links: links, query: query,
+candidateType: candidate.type) else { continue}
+let items = await comments(candidate, link)
+if!items.isEmpty { return items}
+}
+return []
+}
+
+private static func parseYear(_ raw: String) -> Int? {
+guard let groups = regexGroups(#"((?:19|20)\d{2})"#, in: raw),
+let text = groups[1], let year = Int(text) else { return nil}
+return year
+}
+
+/// CMS typeName → MediaKind；没有类型时按集名/集数推断（正片=电影，
+/// 多集或集号>1 不是电影），推断不出保持 unknown，选集时再看候选类型。
+private static func mediaKind(typeName: String, episodeTitle: String,
+episodeNumber: Int, episodeCount: Int) -> MediaKind {
+let t = typeName
+if t.contains("综艺") || t.contains("真人秀") { return.variety}
+if t.contains("纪录") { return.doc}
+if t.contains("动漫") || t.contains("动画") || t.contains("番剧") || t.contains("国创") { return.anime}
+if t.contains("电影") { return.movie}
+if t.contains("电视剧") || t.contains("连续剧") || t.contains("网剧")
+|| t.contains("短剧") || t.contains("剧集") { return.tv}
+let ep = episodeTitle.trimmingCharacters(in:.whitespaces)
+if episodeCount > 1 || episodeNumber > 1 { return.tv}
+if ["正片", "HD", "高清", "完整版", "超清", "蓝光"].contains(where: { ep == $0})
+|| ep.isEmpty {
+return episodeCount <= 1?.movie:.unknown
+}
+return.unknown
+}
+
+/// 用户弹幕源（弹弹play 等）也要同一个集号：日期集名不能抠成 20240101
+static func danmakuEpisodeNumber(_ episode: String) -> Int {
+let label = episodeLabel(episode)
+return [label.number, label.issue].compactMap { $0}.first(where: { $0 > 0})?? 1
+}
+
+// MARK: matcher 移植（PandaTv src/main/danmu/matcher.ts，MIT）
+
+private static let chineseDigits: [Character: Int] = [
+"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6,
+"七": 7, "八": 8, "九": 9, "壹": 1, "貳": 2, "參": 3, "肆": 4, "伍": 5,
+"陸": 6, "柒": 7, "捌": 8, "玖": 9,
+]
+private static let chineseUnits: [Character: Int] = [
+"十": 10, "百": 100, "千": 1000, "拾": 10, "佰": 100, "仟": 1000,
+]
+
+static func convertChineseNumber(_ raw: String) -> Int {
+if!raw.isEmpty && raw.allSatisfy({ $0.isNumber}) { return Int(raw)?? 0}
+var result = 0
+var current = 0
+var lastUnit = 1
+for char in raw {
+if let digit = chineseDigits[char] {
+current = digit
+} else if let unit = chineseUnits[char] {
+if current == 0 { current = 1}
+if unit >= lastUnit { result = current * unit} else { result += current * unit}
+lastUnit = unit
+current = 0
+}
+}
+if current > 0 { result += current}
+return result
+}
+
+static func sanitizeSearchKeyword(_ str: String) -> String {
+str.unicodeScalars
+.filter {!((0x200B...0x200F).contains($0.value) || $0.value == 0xFEFF)}
+.map { Character($0)}
+.reduce(into: "") { $0.append($1)}
+.trimmingCharacters(in:.whitespacesAndNewlines)
+}
+
+/// 标题归一化：NFKC 后只留中日韩文字与字母数字并小写（去标点/空格/符号）
+static func stripNonTitleChars(_ str: String) -> String {
+if str.isEmpty { return ""}
+let normalized = str.applyingTransform(StringTransform(rawValue: "Any-NFKC"),
+reverse: false)?? str
+var out = ""
+for scalar in normalized.unicodeScalars {
+let v = scalar.value
+let keep = (0x4E00...0x9FA5).contains(v) || (0x3400...0x4DBF).contains(v)
+|| (0x3040...0x30FF).contains(v) || (0xAC00...0xD7AF).contains(v)
+|| (0x61...0x7A).contains(v) || (0x41...0x5A).contains(v)
+|| (0x30...0x39).contains(v)
+if keep { out.unicodeScalars.append(scalar)}
+}
+return out.lowercased()
+}
+
+/// 显式季数：第X季/期/部、Season X、Sx、Part X（中文数字可）
+static func explicitSeasonNumber(_ text: String) -> Int? {
+if text.isEmpty { return nil}
+guard let groups = regexGroups(
+#"(?:第\s*([0-9一二两三四五六七八九十百千万]+)\s*[季期部])|(?:S(?:eason)?\s*(\d+))|(?:Part\s*(\d+))"#,
+in: text, caseInsensitive: true) else { return nil}
+guard let token = groups[1]?? groups[2]?? groups[3] else { return nil}
+let num = convertChineseNumber(token)
+return num > 0? num: nil
+}
+
+static func stripSeasonSuffix(_ text: String) -> String {
+regexReplace(#"(?:season|s|第)\s*[0-9一二两三四五六七八九十]+\s*(?:季|期|部(?!分))?"#,
+in: text, template: "", caseInsensitive: true)
+.trimmingCharacters(in:.whitespaces)
+}
+
+/// 集号解析：纯数字 / 第X集·话·回·期 / EPx·Ex / 尾部 _NN。
+/// 比 PandaTv 多认中文数字（第十二集），CMS 集名常见，平台集名也不吃亏。
+static func extractEpisodeNumber(fromTitle title: String) -> Int? {
+let clean = title.trimmingCharacters(in:.whitespaces)
+if clean.isEmpty { return nil}
+if let groups = regexGroups(#"^(\d{1,4})$"#, in: clean),
+let text = groups[1] { return Int(text)}
+if let groups = regexGroups(#"第\s*0*(\d{1,4})\s*[集话回期]"#, in: clean),
+let text = groups[1] { return Int(text)}
+if let groups = regexGroups(#"第\s*([零一二两三四五六七八九十百千]+)\s*[集话回期]"#, in: clean),
+let text = groups[1] {
+let num = convertChineseNumber(text)
+if num > 0 { return num}
+}
+if let groups = regexGroups(#"(?:^|\b)(?:EP|E)\s*0*(\d{1,4})(?:\b|$)"#,
+in: clean, caseInsensitive: true),
+let text = groups[1] { return Int(text)}
+if let groups = regexGroups(#"_0*(\d{1,4})$"#, in: clean),
+let text = groups[1] { return Int(text)}
+return nil
+}
+
+/// 标题匹配：归一化后包含，或有序字符相似度 ≥0.8；带季数时季数必须对得上
+static func titleMatches(title: String, query: String,
+parsedSeason: Int? = nil, threshold: Double = 0.8) -> Bool {
+if title.isEmpty || query.isEmpty { return false}
+let t = stripNonTitleChars(title)
+let q = stripNonTitleChars(query)
+if t.isEmpty || q.isEmpty { return false}
+let querySeason = parsedSeason?? explicitSeasonNumber(query)
+if let querySeason = querySeason, let titleSeason = explicitSeasonNumber(title) {
+if querySeason > 1 && titleSeason!= querySeason { return false}
+if querySeason == 1 && titleSeason!= 1 { return false}
+}
+var qList = [q]
+if querySeason!= nil && parsedSeason == nil {
+let stripped = stripNonTitleChars(stripSeasonSuffix(query))
+if!stripped.isEmpty && stripped!= q { qList.append(stripped)}
+}
+if qList.contains(where: { t.contains($0) || $0.contains(t)}) { return true}
+let tChars = Array(t)
+return qList.contains { kw in
+let kwChars = Array(kw)
+if abs(tChars.count - kwChars.count) > Int(Double(max(tChars.count, kwChars.count)) * 0.7)
+|| kw.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber)}) {
+return false
+}
+var matched = 0
+var idx = 0
+for ch in kwChars {
+if idx < tChars.count, let found = tChars[idx...].firstIndex(of: ch) {
+matched += 1
+idx = found + 1
+}
+}
+return Double(matched) / Double(kwChars.count) >= threshold
+}
+}
+
+/// 电影标题只去掉版别词（剧场版/国语版等），副标题与续集序号保留：
+/// 系列名前缀是弱标识，不能靠包含关系认电影
+private static func movieTitle(_ value: String) -> String {
+var t = stripNonTitleChars(value)
+t = regexReplace(#"剧场版|劇場版|电影版|電影版"#, in: t, template: "")
+t = regexReplace(#"(?:普通话|普通話|国语|國語|日语|日語|原声|原聲|粤语|粵語|英语|英語)(?:配音)?版?$"#,
+in: t, template: "")
+return t
+}
+
+private static func movieScore(candidate: Candidate, title: String) -> Int {
+if let type = candidate.type,
+regexContains(#"电视剧|剧集|综艺|连续剧"#, in: type) { return -1}
+// 电影合集里预告/花絮也计数，集数>1 又不是电影类型的基本是剧集
+if (candidate.episodeCount?? 0) > 1 &&!(candidate.type?.contains("电影")?? false) {
+return -1
+}
+let main = movieTitle(title)
+let actual = movieTitle(candidate.title)
+if main.isEmpty || actual.isEmpty { return -1}
+if actual == main { return 100}
+if main.hasPrefix(actual) || actual.hasPrefix(main) { return -1}
+if candidate.aliases.contains(where: { movieTitle($0) == main}) { return 90}
+return -1
+}
+
+/// 候选打分（PandaTv scoreCandidate）：标题 100/75/55/45，季数 ±，
+/// 年份同年 +30/差一年 +10/差得越多扣越多，类型对上 +20、电影与剧集互斥 -35。
+/// 返回 -1 表示不是同一部片。
+static func scoreCandidate(candidate: Candidate, query: Query) -> Int {
+let normCand = stripNonTitleChars(candidate.title)
+let normQuery = stripNonTitleChars(query.title)
+if normCand.isEmpty || normQuery.isEmpty { return -1}
+var score = 0
+if query.kind ==.movie {
+score = movieScore(candidate: candidate, title: query.title)
+if score < 0 { return -1}
+} else if normCand == normQuery {
+score += 100
+} else if normCand.hasPrefix(normQuery) || normQuery.hasPrefix(normCand) {
+score += 75
+} else if titleMatches(title: candidate.title, query: query.title) {
+score += 55
+} else if candidate.aliases.contains(where: { titleMatches(title: $0, query: query.title)}) {
+score += 45
+} else {
+return -1
+}
+let querySeason = explicitSeasonNumber(query.title)
+let candSeason = explicitSeasonNumber(candidate.title)
+if let querySeason = querySeason {
+if candSeason == querySeason {
+score += 25
+} else if querySeason == 1 && candSeason == nil {
+score += 15
+} else if let candSeason = candSeason, candSeason!= querySeason {
+if query.kind ==.variety { return -1}
+score -= 60
+}
+} else if let candSeason = candSeason, candSeason > 1 {
+score -= 20
+}
+if let year = query.year, let candYear = candidate.year {
+let diff = abs(year - candYear)
+if diff == 0 { score += 30}
+else if diff == 1 { score += 10}
+else { score -= min(40, diff * 10)}
+}
+if let wantedType = query.kind.chineseName, let candType = candidate.type {
+if candType.contains(wantedType) {
+score += 20
+} else if query.kind ==.movie &&!candType.contains("动漫") {
+score -= 35
+} else if query.kind!=.movie && candType.contains("电影") {
+score -= 35
+}
+}
+return score
+}
+
+/// 综艺集名拼全：短标签带日期、长标题才带上/下与版别，几段拼起来再解析
+static func varietyEpisodeTitle(_ fields: [String]) -> String {
+var seen = Set<String>()
+return fields
+.map { $0.trimmingCharacters(in:.whitespaces)}
+.filter {!$0.isEmpty && seen.insert($0).inserted}
+.joined(separator: " ")
+}
+
+    /// 集名标签解析（PandaTv issueLabel）：日期统一成 yyyyMMdd，认期数
+    /// （阿拉伯/中文数字）、版别（先导/加更/花絮…）与上中下。
+    /// 上中下要求有边界，避免「第2期：下乡体验」被误读成下集。
+    static func episodeLabel(_ title: String) -> EpisodeLabel {
+        var text = sanitizeSearchKeyword(title)
+        text = text.applyingTransform(StringTransform(rawValue: "Any-NFKC"), reverse: false) ?? text
+        if let groups = regexGroups(#"(20\d{2})[-./年](\d{1,2})[-./月](\d{1,2})日?"#, in: text),
+           let y = groups[1], let m = groups[2], let d = groups[3],
+           let range = regexRange(#"(20\d{2})[-./年](\d{1,2})[-./月](\d{1,2})日?"#, in: text) {
+            let compact = y + String(repeating: "0", count: max(0, 2 - m.count)) + m
+                + String(repeating: "0", count: max(0, 2 - d.count)) + d
+            text.replaceSubrange(range, with: compact)
         }
-        // 去重：同一 30 秒桶内相同文本只留一条（多平台重复弹幕很多）
-        var seen = Set<String>()
-        var deduped: [DanmakuItem] = []
-        for item in all.sorted(by: { $0.time < $1.time }) {
-            let text = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if text.isEmpty || item.time < 0 { continue }
-            let key = "\(Int(item.time / 30)):\(text)"
-            if seen.contains(key) { continue }
-            seen.insert(key)
-            deduped.append(DanmakuItem(time: item.time, text: text, color: item.color, mode: item.mode))
+        var label = EpisodeLabel()
+        label.date = regexGroups(#"(?:^|\D)(20\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))(?!\d)"#,
+                                 in: text)?[1] ?? nil
+        if let issueText = regexGroups(#"(?:^|\D)(\d{1,4}|[零一二两三四五六七八九十百]+)\s*期"#,
+                                       in: text)?[1] ?? nil {
+            label.issue = convertChineseNumber(issueText)
         }
-        // 太多时均匀抽稀，避免渲染卡顿
-        let cap = 8000
-        if deduped.count > cap {
-            let step = Double(deduped.count) / Double(cap)
-            var thinned: [DanmakuItem] = []
-            var i = 0.0
-            while Int(i) < deduped.count {
-                thinned.append(deduped[Int(i)])
-                i += step
+        label.edition = regexGroups(
+            #"(先导|加更|预告|花絮|纯享|番外|特辑|特别篇|彩蛋|抢先|衍生|幕后|未播|加长|会员专享|精编|速看)"#,
+            in: text)?[1] ?? nil
+        label.part = regexGroups(#"[(（【\[]\s*([上中下])(?:半[场集部]|篇|集|部)?\s*[)）】\]]"#,
+                                 in: text)?[1] ?? nil
+        if label.part == nil {
+            label.part = regexGroups(
+                #"(?:^|期|集|先导片?|加更版?|20\d{6})[\s·:_.-]*([上中下])(?=$|[\s:·,。!_.(（【\[-]|半[场集部]|篇|集|部|加更)"#,
+                in: text)?[1] ?? nil
+        }
+        label.number = extractEpisodeNumber(fromTitle: text)
+        label.normalizedTitle = stripNonTitleChars(text)
+        return label
+    }
+
+    /// 综艺对集（PandaTv matchIssue）：平台序号常把先导/加更/上下集都数进去，
+    /// 先认期数标签；只有集名是纯计数（第3集）且平台没有期数时才按序号对，
+    /// 混合列表里序号不可信就宁可不对（换下一个候选/平台）也不猜错集。
+    private static func matchIssue(links: [EpisodeLink], episode: Int,
+                                   wanted: EpisodeLabel) -> EpisodeLink? {
+        let counter = regexGroups(#"^(?:第|ep?)?(\d{1,4})集?$"#, in: wanted.normalizedTitle)?[1] ?? nil
+        let number: Int? = wanted.normalizedTitle.isEmpty ? episode
+            : (counter.flatMap { Int($0) } ?? wanted.issue)
+        let candidates = links.map { (link: $0, label: episodeLabel($0.title)) }
+        let wholeIssue = number != nil && wanted.date == nil
+            && wanted.part == nil && wanted.edition == nil
+        if wholeIssue, let number = number,
+           !candidates.contains(where: { $0.label.issue != nil }) {
+            let main = candidates.filter { $0.label.edition == nil && $0.label.part == nil }
+            let explicit = main.filter { extractEpisodeNumber(fromTitle: $0.link.title) == number }
+            if !explicit.isEmpty {
+                return explicit.count == 1 ? explicit[0].link : nil
             }
-            return thinned
+            if main.count != links.count
+                || main.contains(where: { extractEpisodeNumber(fromTitle: $0.link.title) != nil }) {
+                return nil
+            }
+            let numbered = main.filter { $0.link.number == number }
+            if !numbered.isEmpty {
+                return numbered.count == 1 ? numbered[0].link : nil
+            }
+            return links.allSatisfy { $0.number == nil }
+                ? (links.indices.contains(number - 1) ? links[number - 1] : nil) : nil
         }
-        return deduped
+        var best: EpisodeLink?
+        var bestScore = 0
+        for (link, label) in candidates {
+            if wanted.part != label.part || wanted.edition != label.edition { continue }
+            if let wantedDate = wanted.date, let date = label.date, wantedDate != date { continue }
+            if let number = number, let issue = label.issue, number != issue { continue }
+            // 精确集名 > 日期+期数 > 单一标识；并列最高分不猜，换下一个候选
+            let sameDate = wanted.date != nil && wanted.date == label.date
+            let sameIssue = number != nil && number == label.issue
+            let exact = !wanted.normalizedTitle.isEmpty
+                && wanted.normalizedTitle == label.normalizedTitle
+            let named = wanted.date == nil && number == nil
+                && wanted.normalizedTitle.count >= 3
+                && label.normalizedTitle.contains(wanted.normalizedTitle)
+            let score = exact ? 4 : (sameDate ? 2 : 0) + ((sameIssue || named) ? 1 : 0)
+            if score > bestScore {
+                bestScore = score
+                best = link
+            } else if score == bestScore && best?.id != link.id {
+                best = nil
+            }
+        }
+        return best
+    }
+
+    /// 电影对集（PandaTv movieFeature）：剔掉预告/花絮等，只剩一条正片才认；
+    /// 多条带集号的是剧集不是电影，宁可不对。
+    private static func movieFeature(links: [EpisodeLink]) -> EpisodeLink? {
+        let features = links.filter {
+            !regexContains(#"预告片?|花絮|特辑|片花|幕后制作|彩蛋|片段|非正片|\b(?:trailer|teaser)\b"#,
+                           in: $0.title, caseInsensitive: true)
+        }
+        if features.count == 1 { return features[0] }
+        if features.contains(where: { extractEpisodeNumber(fromTitle: $0.title) != nil }) {
+            return nil
+        }
+        let main = features.filter { $0.title.contains("正片") }
+        return main.count == 1 ? main[0] : nil
+    }
+
+    /// 选集（PandaTv pickEpisodeLink）：电影认正片；综艺或集名带期数/日期
+    /// 走 matchIssue；其余依次按日期、集名、平台集号、标题集号、位置对。
+    /// 比 PandaTv 多一道上中下/版别守卫：剧集「第1集下」不能对到「第1集上」，
+    /// 加更/花絮集不能拿正片弹幕顶替，平台没有对应版别就返回 nil。
+    static func pickEpisode(links: [EpisodeLink], query: Query,
+                            candidateType: String?) -> EpisodeLink? {
+        if links.isEmpty { return nil }
+        if query.kind == .movie { return movieFeature(links: links) }
+        let wanted = episodeLabel(query.episodeTitle)
+        let isVariety: Bool? = query.kind == .variety ? true
+            : (query.kind == .unknown ? (candidateType?.contains("综艺") ?? false) : false)
+        if isVariety != false {
+            if isVariety == true || wanted.issue != nil || wanted.date != nil {
+                return matchIssue(links: links, episode: query.episode, wanted: wanted)
+            }
+        }
+        var pool = links
+        var positionalAllowed = true
+        if wanted.part != nil || wanted.edition != nil {
+            let matching = links.filter {
+                let label = episodeLabel($0.title)
+                return label.part == wanted.part && label.edition == wanted.edition
+            }
+            if matching.isEmpty { return nil }
+            if wanted.number == nil && wanted.date == nil {
+                // 只有「上集/下集/加更」这类集名：集号是目录位置，
+                // 先看同位置那条版别对不对，再看是否唯一
+                if links.indices.contains(query.episode - 1) {
+                    let atPosition = links[query.episode - 1]
+                    let label = episodeLabel(atPosition.title)
+                    if label.part == wanted.part && label.edition == wanted.edition {
+                        return atPosition
+                    }
+                }
+                return matching.count == 1 ? matching[0] : nil
+            }
+            pool = matching
+            positionalAllowed = false
+        }
+        if query.episode == 1 && pool.count == 1 { return pool[0] }
+        if !query.episodeTitle.isEmpty {
+            if let date = wanted.date {
+                if let byDate = pool.first(where: {
+                    $0.title.replacingOccurrences(of: "-", with: "")
+                        .replacingOccurrences(of: ".", with: "")
+                        .replacingOccurrences(of: "/", with: "")
+                        .contains(date)
+                }) { return byDate }
+            }
+            let cleanTarget = wanted.normalizedTitle
+            if cleanTarget.count >= 3,
+               let byTitle = pool.first(where: {
+                   let norm = stripNonTitleChars($0.title)
+                   return norm == cleanTarget || norm.contains(cleanTarget)
+                       || cleanTarget.contains(norm)
+               }) { return byTitle }
+        }
+        if let byNumber = pool.first(where: { $0.number == query.episode }) {
+            return byNumber
+        }
+        if let byParsed = pool.first(where: {
+            extractEpisodeNumber(fromTitle: $0.title) == query.episode
+        }) { return byParsed }
+        if positionalAllowed && pool.indices.contains(query.episode - 1) {
+            return pool[query.episode - 1]
+        }
+        return nil
     }
 
     // MARK: 通用工具
 
     private static let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
-    private static func episodeNumber(_ episode: String) -> Int {
-        let digits = episode.filter { $0.isNumber }
-        if let n = Int(digits), n > 0 { return n }
-        return 1
-    }
-
-    private static func normalize(_ s: String) -> String {
-        var t = s.lowercased()
-        for ch in [" ", "　", "：", ":", "《", "》", "·", "-", "_", "（", "）", "(", ")"] {
-            t = t.replacingOccurrences(of: ch, with: "")
+    /// 正则首个匹配的分组（[0]=整段，未参与的组为 nil）；无匹配返回 nil
+    static func regexGroups(_ pattern: String, in text: String,
+                            caseInsensitive: Bool = false) -> [String?]? {
+        guard let regex = try? NSRegularExpression(
+            pattern: pattern, options: caseInsensitive ? [.caseInsensitive] : []),
+              let match = regex.firstMatch(
+                in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
+        let ns = text as NSString
+        return (0..<match.numberOfRanges).map { i in
+            let range = match.range(at: i)
+            return range.location == NSNotFound ? nil : ns.substring(with: range)
         }
-        return t
     }
 
-    /// 候选标题打分：完全相等最高，包含次之，不相关返回 -1
-    private static func titleScore(candidate: String, wanted: String) -> Int {
-        let c = normalize(candidate)
-        let w = normalize(wanted)
-        if c.isEmpty || w.isEmpty { return -1 }
-        if c == w { return 100 }
-        if c.hasPrefix(w) || w.hasPrefix(c) { return 80 }
-        if c.contains(w) || w.contains(c) { return 60 }
-        return -1
+    private static func regexRange(_ pattern: String, in text: String) -> Range<String.Index>? {
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.firstMatch(
+                in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
+        return Range(match.range, in: text)
+    }
+
+    private static func regexContains(_ pattern: String, in text: String,
+                                      caseInsensitive: Bool = false) -> Bool {
+        regexGroups(pattern, in: text, caseInsensitive: caseInsensitive) != nil
+    }
+
+    private static func regexReplace(_ pattern: String, in text: String,
+                                     template: String,
+                                     caseInsensitive: Bool = false) -> String {
+        guard let regex = try? NSRegularExpression(
+            pattern: pattern, options: caseInsensitive ? [.caseInsensitive] : []) else {
+            return text
+        }
+        return regex.stringByReplacingMatches(
+            in: text, range: NSRange(text.startIndex..., in: text), withTemplate: template)
+    }
+
+    /// 各平台类型字符串统一成 电影/电视剧/动漫/综艺/纪录片（sources/*.ts 的 map*Type）
+    private static func mapCandidateType(_ raw: String) -> String {
+        let lower = raw.lowercased()
+        if lower.contains("电影") || lower.contains("movie") { return "电影" }
+        if lower.contains("番剧") || lower.contains("国创") || lower.contains("动漫")
+            || lower.contains("动画") || lower.contains("anime") { return "动漫" }
+        if lower.contains("纪录片") || lower.contains("documentary") { return "纪录片" }
+        if lower.contains("综艺") || lower.contains("真人秀") || lower.contains("variety") {
+            return "综艺"
+        }
+        return "电视剧"
+    }
+
+    private static func yearInText(_ text: String) -> Int? {
+        guard let groups = regexGroups(#"([12][890]\d\d)"#, in: text),
+              let value = groups[1] else { return nil }
+        return Int(value)
     }
 
     private static func stripTags(_ s: String) -> String {
@@ -869,84 +1477,118 @@ enum PlatformDanmakuService {
         return parts[0]
     }
 
-    // MARK: 芒果TV
+    // MARK: 芒果TV（sources/mango.ts）
 
-    private static func fetchMango(title: String, ep: Int) async -> [DanmakuItem] {
+    private static func searchMango(keyword: String) async -> [Candidate] {
         let hour = Int(Date().timeIntervalSince1970 / 3600)
         let did = md5Hex("panda-danmu-mango-\(hour)")
         let seq = md5Hex("\(did).\(Int(Date().timeIntervalSince1970 * 1000))")
-        let searchURL = "https://mobileso.bz.mgtv.com/aphone/search/rebirth/v2?q=\(enc(title))&_support=10100001&device=23127PN0CC&osVersion=16&appVersion=9.3.3&did=\(did)&mac=\(did)&seqId=\(seq)&ticket=&userId=0&osType=android&type=10&abroad=0"
+        let searchURL = "https://mobileso.bz.mgtv.com/aphone/search/rebirth/v2?q=\(enc(keyword))&_support=10100001&device=23127PN0CC&osVersion=16&appVersion=9.3.3&did=\(did)&mac=\(did)&seqId=\(seq)&ticket=&userId=0&osType=android&type=10&abroad=0"
         guard let obj = await getJSON(searchURL, headers: ["User-Agent": "Dalvik/2.1.0 (Linux; U; Android 16; 23127PN0CC Build/AP1A.240505.003)"]),
               let data = obj["data"] as? [String: Any],
               let contents = data["contents"] as? [[String: Any]] else { return [] }
-        // 优先 mediaRebirthV2 媒体块；没有时退化为出现最多的 clipId（合集 ID）
-        var bestID = ""
-        var bestScore = -1
-        var clipCounts: [String: Int] = [:]
-        for block in contents {
-            let items = block["data"] as? [[String: Any]] ?? []
-            for item in items {
+        var results: [Candidate] = []
+        var seen = Set<String>()
+        for block in contents where stringValue(block["type"]) == "mediaRebirthV2" {
+            for item in block["data"] as? [[String: Any]] ?? [] {
+                let source = stringValue(item["source"])
+                if !source.isEmpty && source != "imgo" { continue }
                 let clipId = stringValue(item["clipId"])
-                if clipId.isEmpty { continue }
-                clipCounts[clipId, default: 0] += 1
-                if stringValue(block["type"]) == "mediaRebirthV2" {
-                    let name = stripTags(stringValue(item["title"]))
-                    let score = titleScore(candidate: name, wanted: title)
-                    if score > bestScore { bestScore = score; bestID = clipId }
+                let name = stripTags(stringValue(item["title"]))
+                    .replacingOccurrences(of: ":", with: "：")
+                if clipId.isEmpty || name.isEmpty || seen.contains(clipId) { continue }
+                seen.insert(clipId)
+                let descText: String
+                if let desc = item["desc"] as? [Any] {
+                    descText = desc.first.map { stringValue($0) } ?? ""
+                } else {
+                    descText = stringValue(item["desc"])
                 }
+                let typeStr = descText.split(separator: "/").first.map(String.init) ?? ""
+                let count = Int(stringValue(item["videoCount"])) ?? 0
+                results.append(Candidate(
+                    mediaId: clipId, title: name,
+                    year: yearInText(descText),
+                    type: mapCandidateType(typeStr.replacingOccurrences(of: "类型:", with: "")
+                        .replacingOccurrences(of: "类型：", with: "")),
+                    episodeCount: count > 0 ? count : nil))
             }
         }
-        if bestID.isEmpty {
-            // 搜索结果里反复出现的 clipId 即该剧合集
-            if let top = clipCounts.max(by: { $0.value < $1.value }), top.value >= 2 {
-                bestID = top.key
-            } else { return [] }
-        }
-        let cid = bestID
-        // 剧集列表（可能按月分页）
+        return results
+    }
+
+    private static func mangoEpisodes(candidate: Candidate) async -> [EpisodeLink] {
+        let cid = candidate.mediaId
         func fetchMonth(_ month: String) async -> [String: Any]? {
             let url = "https://pcweb.api.mgtv.com/variety/showlist?allowedRC=1&collection_id=\(cid)&month=\(month)&page=1&_support=10000000"
             let obj = await getJSON(url, headers: ["Referer": "https://www.mgtv.com/"])
             return obj?["data"] as? [String: Any]
         }
-        guard let first = await fetchMonth(""), let firstList = first["list"] as? [[String: Any]], !firstList.isEmpty else { return [] }
-        var episodes = firstList
-        let months = (first["tab_m"] as? [[String: Any]] ?? []).dropFirst().prefix(5).map { stringValue($0["m"]) }.filter { !$0.isEmpty }
-        for month in months {
-            if let page = await fetchMonth(month), let list = page["list"] as? [[String: Any]] {
-                episodes.append(contentsOf: list)
+        guard let first = await fetchMonth(""),
+              let firstList = first["list"] as? [[String: Any]], !firstList.isEmpty else { return [] }
+        if candidate.type == "电影" {
+            let main = firstList.first { stringValue($0["isIntact"]) == "1" }
+                ?? firstList.first { stringValue($0["isnew"]) != "2" }
+                ?? firstList.first
+            guard let main = main, !stringValue(main["video_id"]).isEmpty else { return [] }
+            let title = stringValue(main["t3"]).isEmpty
+                ? stringValue(main["t1"]) : stringValue(main["t3"])
+            return [EpisodeLink(number: 1, title: title.isEmpty ? "正片" : title,
+                                id: stringValue(main["video_id"]),
+                                duration: timeToSeconds(stringValue(main["time"])))]
+        }
+        // 只留本合集的条目（src_clip_id 指向别的合集的是混入的推荐）
+        func ownItems(_ list: [[String: Any]]) -> [[String: Any]] {
+            list.filter {
+                let src = stringValue($0["src_clip_id"])
+                return src.isEmpty || src == cid
             }
         }
-        let blacklist = ["抢先", "加更", "花絮", "预告", "特辑", "彩蛋", "专访", "幕后", "纯享", "未播", "番外", "片花", "看点", "速看", "解读"]
+        var episodes = ownItems(firstList)
+        let months = (first["tab_m"] as? [[String: Any]] ?? []).dropFirst().prefix(5)
+            .map { stringValue($0["m"]) }.filter { !$0.isEmpty }
+        for month in months {
+            if let page = await fetchMonth(month), let list = page["list"] as? [[String: Any]] {
+                episodes.append(contentsOf: ownItems(list))
+            }
+        }
+        // 芒果的非正片黑名单（PandaTv MANGO_BLACKLIST）：综艺的先导/加更也剔，
+        // 与 matchIssue 的版别守卫叠加——CMS 那集若是加更，芒果这边宁可无弹幕
+        let blacklist = #"抢先(看|版)|加更(版)?|花絮|预告|特辑|(特别|惊喜|纳凉)?企划|彩蛋|专访|幕后(花絮)?|直播|纯享|未播|衍生|番外|会员(专享|加长)|片花|精华|看点|速看|解读|reaction|超前营业|超前(vlog)?|陪看(记)?|影评"#
         var seenVid = Set<String>()
-        var picked: (vid: String, duration: Double)?
-        var fallback: (vid: String, duration: Double)?
-        var index = 0
+        var links: [EpisodeLink] = []
         for item in episodes {
             let vid = stringValue(item["video_id"])
             if vid.isEmpty || seenVid.contains(vid) || stringValue(item["isnew"]) == "2" { continue }
-            let full = stringValue(item["t2"]) + " " + stringValue(item["t1"]) + " " + stringValue(item["t3"])
-            if blacklist.contains(where: { full.contains($0) }) { continue }
+            let fullTitle = candidate.type == "综艺"
+                ? varietyEpisodeTitle([stringValue(item["t2"]), stringValue(item["t1"]),
+                                       stringValue(item["t3"])])
+                : "\(stringValue(item["t2"])) \(stringValue(item["t1"]))"
+                    .trimmingCharacters(in: .whitespaces)
+            if regexContains(blacklist, in: fullTitle, caseInsensitive: true) { continue }
             seenVid.insert(vid)
-            index += 1
-            let num = Int(stringValue(item["t2"]).filter { $0.isNumber }) ?? index
-            let dur = timeToSeconds(stringValue(item["time"]))
-            if fallback == nil { fallback = (vid, dur) }
-            if num == ep { picked = (vid, dur); break }
+            links.append(EpisodeLink(
+                number: extractEpisodeNumber(fromTitle: fullTitle) ?? (links.count + 1),
+                title: fullTitle.isEmpty ? "第\(links.count + 1)集" : fullTitle,
+                id: vid,
+                duration: timeToSeconds(stringValue(item["time"]))))
         }
-        guard let target = picked ?? (ep == 1 ? fallback : nil) else { return [] }
-        var duration = target.duration
+        return links
+    }
+
+    private static func mangoComments(candidate: Candidate, link: EpisodeLink) async -> [DanmakuItem] {
+        let cid = candidate.mediaId
+        var duration = link.duration
         if duration <= 0 {
-            if let info = await getJSON("https://pcweb.api.mgtv.com/video/info?cid=\(cid)&vid=\(target.vid)"),
+            if let info = await getJSON("https://pcweb.api.mgtv.com/video/info?cid=\(cid)&vid=\(link.id)"),
                let d = info["data"] as? [String: Any], let i = d["info"] as? [String: Any] {
                 duration = timeToSeconds(stringValue(i["time"]))
             }
         }
         if duration <= 0 { duration = 3600 }
-        // CDN 分段地址
         var cdnHost = ""
         var cdnVersion = ""
-        if let ctl = await getJSON("https://galaxy.bz.mgtv.com/getctlbarrage?version=8.1.39&abroad=0&uuid=&os=10.15.7&platform=0&mac=&vid=\(target.vid)&pid=&cid=\(cid)&ticket="),
+        if let ctl = await getJSON("https://galaxy.bz.mgtv.com/getctlbarrage?version=8.1.39&abroad=0&uuid=&os=10.15.7&platform=0&mac=&vid=\(link.id)&pid=&cid=\(cid)&ticket="),
            let d = ctl["data"] as? [String: Any] {
             cdnHost = stringValue(d["cdn_list"]).split(separator: ",").first.map(String.init) ?? ""
             cdnVersion = stringValue(d["cdn_version"])
@@ -957,7 +1599,7 @@ enum PlatformDanmakuService {
             if !cdnHost.isEmpty && !cdnVersion.isEmpty {
                 urls.append("https://\(cdnHost)/\(cdnVersion)/\(i).json")
             } else {
-                urls.append("https://galaxy.bz.mgtv.com/rdbarrage?vid=\(target.vid)&cid=\(cid)&time=\(i * 60000)")
+                urls.append("https://galaxy.bz.mgtv.com/rdbarrage?vid=\(link.id)&cid=\(cid)&time=\(i * 60000)")
             }
         }
         var items: [DanmakuItem] = []
@@ -988,10 +1630,9 @@ enum PlatformDanmakuService {
         return items
     }
 
-    // MARK: B站
+    // MARK: B站（sources/bilibili.ts）
 
-    private static func fetchBilibili(title: String, ep: Int) async -> [DanmakuItem] {
-        // WBI 签名 key
+    private static func searchBilibili(keyword: String) async -> [Candidate] {
         var mixinKey = "dba4a5925b345b4598b7452c75070bca"
         if let nav = await getJSON("https://api.bilibili.com/x/web-interface/nav", headers: ["Referer": "https://www.bilibili.com/"]),
            let d = nav["data"] as? [String: Any], let wbi = d["wbi_img"] as? [String: Any] {
@@ -1010,51 +1651,119 @@ enum PlatformDanmakuService {
             let query = p.keys.sorted().map { "\(enc($0))=\(enc(p[$0] ?? ""))" }.joined(separator: "&")
             return query + "&w_rid=" + md5Hex(query + mixinKey)
         }
-        var bestSeason = ""
-        var bestScore = -1
+        var results: [Candidate] = []
+        var seen = Set<String>()
         for type in ["media_bangumi", "media_ft"] {
-            let qs = signedQuery(["keyword": title, "search_type": type])
+            let qs = signedQuery(["keyword": keyword, "search_type": type])
             guard let obj = await getJSON("https://api.bilibili.com/x/web-interface/wbi/search/type?\(qs)",
                                           headers: ["Referer": "https://www.bilibili.com/"]),
                   let d = obj["data"] as? [String: Any],
                   let result = d["result"] as? [[String: Any]] else { continue }
             for item in result {
                 let seasonId = stringValue(item["season_id"])
-                if seasonId.isEmpty { continue }
+                let bvid = stringValue(item["bvid"])
+                let mediaId = !seasonId.isEmpty ? "ss\(seasonId)"
+                    : (!bvid.isEmpty ? "bv\(bvid)" : "")
                 let name = stripTags(stringValue(item["title"]))
-                let score = titleScore(candidate: name, wanted: title)
-                if score > bestScore { bestScore = score; bestSeason = seasonId }
+                    .replacingOccurrences(of: ":", with: "：")
+                if mediaId.isEmpty || name.isEmpty || seen.contains(mediaId) { continue }
+                seen.insert(mediaId)
+                var year: Int?
+                let pubtime = Double(stringValue(item["pubtime"])) ?? 0
+                let pubdate = stringValue(item["pubdate"])
+                if pubtime > 0 {
+                    year = Calendar.current.component(
+                        .year, from: Date(timeIntervalSince1970: pubtime))
+                } else if let stamp = Double(pubdate), stamp > 0, pubdate.count > 4 {
+                    year = Calendar.current.component(
+                        .year, from: Date(timeIntervalSince1970: stamp))
+                } else {
+                    year = parseYear(pubdate)
+                }
+                let mediaType = mapCandidateType(stringValue(item["season_type_name"]))
+                let orgTitle = stripTags(stringValue(item["org_title"]))
+                let epSize = Int(stringValue(item["ep_size"])) ?? 0
+                results.append(Candidate(
+                    mediaId: mediaId, title: name, year: year, type: mediaType,
+                    episodeCount: mediaType == "电影" ? 1 : (epSize > 0 ? epSize : nil),
+                    aliases: (!orgTitle.isEmpty && orgTitle != name) ? [orgTitle] : []))
             }
         }
-        guard !bestSeason.isEmpty, bestScore >= 0 else { return [] }
-        // 剧集列表
-        var cid = ""
-        var aid = ""
-        var duration = 0.0
-        for api in ["https://api.bilibili.com/pgc/view/web/season?season_id=\(bestSeason)",
-                    "https://api.bilibili.com/pgc/web/season/section?season_id=\(bestSeason)"] {
-            guard let obj = await getJSON(api, headers: ["Referer": "https://www.bilibili.com/"]),
-                  let result = obj["result"] as? [String: Any] else { continue }
-            var rawEps: [[String: Any]] = []
-            if let main = result["main_section"] as? [String: Any], let eps = main["episodes"] as? [[String: Any]] {
-                rawEps = eps
-            } else if let eps = result["episodes"] as? [[String: Any]] {
-                rawEps = eps
-            }
-            if rawEps.isEmpty { continue }
-            for (idx, item) in rawEps.enumerated() {
-                let num = Int(stringValue(item["title"]).filter { $0.isNumber }) ?? (idx + 1)
-                if num == ep || (ep == 1 && idx == 0) {
-                    cid = stringValue(item["cid"])
-                    aid = stringValue(item["aid"])
-                    duration = (Double(stringValue(item["duration"])) ?? 0) / 1000
-                    break
+        return results
+    }
+
+    private static func bilibiliEpisodes(candidate: Candidate) async -> [EpisodeLink] {
+        if candidate.mediaId.hasPrefix("ss") {
+            let seasonId = String(candidate.mediaId.dropFirst(2))
+            for api in ["https://api.bilibili.com/pgc/view/web/season?season_id=\(seasonId)",
+                        "https://api.bilibili.com/pgc/web/season/section?season_id=\(seasonId)"] {
+                guard let obj = await getJSON(api, headers: ["Referer": "https://www.bilibili.com/"]),
+                      let result = obj["result"] as? [String: Any] else { continue }
+                var rawEps: [[String: Any]] = []
+                if let main = result["main_section"] as? [String: Any],
+                   let eps = main["episodes"] as? [[String: Any]] {
+                    rawEps = eps
+                } else if let eps = result["episodes"] as? [[String: Any]] {
+                    rawEps = eps
+                }
+                let usable = rawEps.filter {
+                    !stringValue($0["id"]).isEmpty && !stringValue($0["cid"]).isEmpty
+                }
+                if usable.isEmpty { continue }
+                return usable.enumerated().map { idx, item in
+                    let rawTitle = stringValue(item["title"])
+                    let label: String
+                    let showTitle = stringValue(item["show_title"])
+                    if !showTitle.isEmpty {
+                        label = showTitle
+                    } else {
+                        let head = (!rawTitle.isEmpty
+                            && rawTitle.allSatisfy({ $0.isNumber }))
+                            ? "第\(rawTitle)话"
+                            : (rawTitle.isEmpty ? "第\(idx + 1)话" : rawTitle)
+                        label = "\(head) \(stringValue(item["long_title"]))"
+                            .trimmingCharacters(in: .whitespaces)
+                    }
+                    return EpisodeLink(
+                        number: extractEpisodeNumber(fromTitle: rawTitle.isEmpty ? label : rawTitle)
+                            ?? (idx + 1),
+                        title: label,
+                        id: "\(stringValue(item["cid"]))|\(stringValue(item["aid"]))",
+                        duration: (Double(stringValue(item["duration"])) ?? 0) / 1000)
                 }
             }
-            if !cid.isEmpty { break }
+            return []
         }
+        if candidate.mediaId.hasPrefix("bv") {
+            // UGC 多 P（电影/综艺常以投稿形式在 B站）
+            let bvid = String(candidate.mediaId.dropFirst(2))
+            guard let obj = await getJSON(
+                    "https://api.bilibili.com/x/web-interface/view?bvid=\(enc(bvid))",
+                    headers: ["Referer": "https://www.bilibili.com/"]),
+                  let d = obj["data"] as? [String: Any],
+                  let pages = d["pages"] as? [[String: Any]] else { return [] }
+            let aid = stringValue(d["aid"])
+            return pages.enumerated().compactMap { idx, page in
+                let cid = stringValue(page["cid"])
+                if cid.isEmpty { return nil }
+                let pageNo = Int(stringValue(page["page"])) ?? (idx + 1)
+                let part = stringValue(page["part"]).trimmingCharacters(in: .whitespaces)
+                return EpisodeLink(
+                    number: pageNo,
+                    title: part.isEmpty ? "P\(pageNo)" : part,
+                    id: "\(cid)|\(aid)",
+                    duration: Double(stringValue(page["duration"])) ?? 0)
+            }
+        }
+        return []
+    }
+
+    private static func bilibiliComments(link: EpisodeLink) async -> [DanmakuItem] {
+        let parts = link.id.split(separator: "|", omittingEmptySubsequences: false)
+        let cid = parts.first.map(String.init) ?? ""
+        let aid = parts.count > 1 ? String(parts[1]) : ""
         guard !cid.isEmpty else { return [] }
-        let segmentCount = duration > 0 ? min(25, Int(ceil(duration / 360))) : 12
+        let segmentCount = link.duration > 0 ? min(25, Int(ceil(link.duration / 360))) : 12
         var urls: [String] = []
         for i in 1...segmentCount {
             if aid.isEmpty {
@@ -1153,12 +1862,12 @@ enum PlatformDanmakuService {
         }
     }
 
-    // MARK: 腾讯视频
+    // MARK: 腾讯视频（sources/tencent.ts）
 
-    private static func fetchTencent(title: String, ep: Int) async -> [DanmakuItem] {
+    private static func searchTencent(keyword: String) async -> [Candidate] {
         let payload: [String: Any] = [
             "version": "25071701", "clientType": 1, "filterValue": "",
-            "uuid": "0379274D-05A0-4EB6-A89C-878C9A460426", "query": title,
+            "uuid": "0379274D-05A0-4EB6-A89C-878C9A460426", "query": keyword,
             "retry": 0, "pagenum": 0, "isPrefetch": true, "pagesize": 20,
             "queryFrom": 0, "searchDatakey": "", "transInfo": "", "isneedQc": true,
             "preQid": "", "adClientInfo": "",
@@ -1167,7 +1876,7 @@ enum PlatformDanmakuService {
         guard let body = try? JSONSerialization.data(withJSONObject: payload),
               let obj = await getJSON("https://pbaccess.video.qq.com/trpc.videosearch.mobile_search.MultiTerminalSearch/MbSearch?vplatform=2",
                                       headers: ["Content-Type": "application/json", "Origin": "https://v.qq.com",
-                                                "Referer": "https://v.qq.com/x/search/?q=\(enc(title))",
+                                                "Referer": "https://v.qq.com/x/search/?q=\(enc(keyword))",
                                                 "Cookie": "tvfe_boss_uuid=ee8f05103d59226f; pgv_pvid=3155633511; video_platform=2; ptag=v_qq_com; main_login=qq"],
                                       body: body),
               let data = obj["data"] as? [String: Any] else { return [] }
@@ -1181,89 +1890,152 @@ enum PlatformDanmakuService {
         if rows.isEmpty, let normal = data["normalList"] as? [String: Any] {
             rows = normal["itemList"] as? [[String: Any]] ?? []
         }
-        var bestCID = ""
-        var bestScore = -1
+        let allowedTypes: Set<String> = ["电视剧", "动漫", "电影", "纪录片", "综艺", "综艺节目"]
+        let movieNoise = ["花絮", "彩蛋", "幕后", "独家", "解说", "特辑", "探班",
+                          "拍摄", "制作", "导演", "记录", "回顾", "盘点", "混剪", "解析", "抢先"]
+        var results: [Candidate] = []
+        var seen = Set<String>()
         for row in rows {
-            guard let doc = row["doc"] as? [String: Any], let info = row["videoInfo"] as? [String: Any] else { continue }
+            guard let doc = row["doc"] as? [String: Any],
+                  let info = row["videoInfo"] as? [String: Any] else { continue }
             let cid = stringValue(doc["id"])
             let name = stripTags(stringValue(info["title"]))
-            if cid.isEmpty || name.isEmpty { continue }
-            let score = titleScore(candidate: name, wanted: title)
-            if score > bestScore { bestScore = score; bestCID = cid }
+            let typeName = stringValue(info["typeName"])
+            let year = Int(stringValue(info["year"])) ?? 0
+            // PandaTv 的候选过滤：无年份/全网搜/不可播/短剧/非腾讯站内播放都不要，
+            // 电影标题带花絮解说等字样的不是正片
+            if cid.isEmpty || name.isEmpty || seen.contains(cid) { continue }
+            if year <= 0 || stringValue(info["subTitle"]) == "全网搜"
+                || stringValue(info["playFlag"]) == "2" { continue }
+            if !allowedTypes.contains(typeName) || typeName.contains("短剧") { continue }
+            let sites = (info["playSites"] as? [[String: Any]] ?? [])
+                + (info["episodeSites"] as? [[String: Any]] ?? [])
+            if !sites.isEmpty
+                && !sites.contains(where: { stringValue($0["enName"]) == "qq" }) { continue }
+            if typeName == "电影" && movieNoise.contains(where: { name.contains($0) }) { continue }
+            seen.insert(cid)
+            var aliases: [String] = []
+            if let groups = regexGroups(#"(?:又名|别名)\s*[：:]\s*(.+)$"#,
+                                        in: stringValue(info["hintWords"])),
+               let tail = groups[1] {
+                aliases = tail
+                    .components(separatedBy: CharacterSet(charactersIn: "、,，/|"))
+                    .map { stripTags($0) }
+                    .filter { !$0.isEmpty && $0 != name }
+            }
+            let videoNum = Int(stringValue(
+                (info["subjectDoc"] as? [String: Any])?["videoNum"])) ?? 0
+            results.append(Candidate(
+                mediaId: cid, title: name, year: year, type: typeName,
+                episodeCount: typeName == "电影" ? 1 : (videoNum > 0 ? videoNum : nil),
+                aliases: aliases))
         }
-        guard !bestCID.isEmpty, bestScore >= 0 else { return [] }
-        // 剧集列表
+        return results
+    }
+
+    private static func tencentEpisodes(candidate: Candidate) async -> [EpisodeLink] {
+        let cid = candidate.mediaId
         func fetchPage(_ context: String) async -> [String: Any]? {
             let pagePayload: [String: Any] = [
                 "has_cache": 1,
                 "page_params": [
                     "req_from": "web_vsite", "page_id": "vsite_episode_list",
                     "page_type": "detail_operation", "id_type": "1", "page_size": "",
-                    "cid": bestCID, "vid": "", "lid": "", "page_num": "",
+                    "cid": cid, "vid": "", "lid": "", "page_num": "",
                     "page_context": context, "detail_page_type": "1",
                 ],
             ]
             guard let b = try? JSONSerialization.data(withJSONObject: pagePayload) else { return nil }
             let obj = await getJSON("https://pbaccess.video.qq.com/trpc.universal_backend_service.page_server_rpc.PageServer/GetPageData?video_appid=3000010&vversion_name=8.2.96&vversion_platform=2",
                                     headers: ["Content-Type": "application/json", "Origin": "https://v.qq.com",
-                                              "Referer": "https://v.qq.com/x/cover/\(bestCID).html"],
+                                              "Referer": "https://v.qq.com/x/cover/\(cid).html"],
                                     body: b)
             return obj?["data"] as? [String: Any]
         }
-        func extractEpisodes(_ root: [String: Any]?) -> [(vid: String, title: String)] {
-            var out: [(String, String)] = []
+        struct Meta { var vid, title, playTitle, unionTitle, subtitle: String }
+        func extract(_ root: [String: Any]?, into out: inout [Meta],
+                     seen: inout Set<String>) {
             for mList in root?["module_list_datas"] as? [[String: Any]] ?? [] {
                 for mData in mList["module_datas"] as? [[String: Any]] ?? [] {
                     guard let lists = mData["item_data_lists"] as? [String: Any] else { continue }
                     for item in lists["item_datas"] as? [[String: Any]] ?? [] {
                         guard let p = item["item_params"] as? [String: Any] else { continue }
                         let vid = stringValue(p["vid"])
-                        if vid.isEmpty || stringValue(p["is_trailer"]) == "1" { continue }
-                        let t = stringValue(p["play_title"]).isEmpty
-                            ? stringValue(p["union_title"]) + " " + stringValue(p["title"])
-                            : stringValue(p["play_title"])
-                        out.append((vid, t))
+                        if vid.isEmpty || stringValue(p["is_trailer"]) == "1"
+                            || seen.contains(vid) { continue }
+                        seen.insert(vid)
+                        out.append(Meta(
+                            vid: vid,
+                            title: stringValue(p["title"]),
+                            playTitle: stringValue(p["play_title"]),
+                            unionTitle: stringValue(p["union_title"]).isEmpty
+                                ? stringValue(p["title"]) : stringValue(p["union_title"]),
+                            subtitle: stringValue(p["video_subtitle"])))
                     }
                 }
             }
-            return out
         }
-        guard let initial = await fetchPage("cid=\(bestCID)&detail_page_type=1&req_from=web_vsite&req_from_second_type=&req_type=0") else { return [] }
+        guard let initial = await fetchPage("cid=\(cid)&detail_page_type=1&req_from=web_vsite&req_from_second_type=&req_type=0") else { return [] }
         var contexts: [String] = []
-        for mList in initial["module_list_datas"] as? [[String: Any]] ?? [] {
+        outer: for mList in initial["module_list_datas"] as? [[String: Any]] ?? [] {
             for mData in mList["module_datas"] as? [[String: Any]] ?? [] {
                 if let params = mData["module_params"] as? [String: Any],
                    let tabsText = params["tabs"] as? String,
                    let tabsData = tabsText.data(using: .utf8),
-                   let tabs = try? JSONSerialization.jsonObject(with: tabsData) as? [[String: Any]] {
-                    contexts = tabs.map { stringValue($0["page_context"]) }.filter { !$0.isEmpty }
+                   let tabs = try? JSONSerialization.jsonObject(with: tabsData) as? [[String: Any]],
+                   !tabs.isEmpty {
+                    contexts = tabs.map { stringValue($0["page_context"]) }
+                        .filter { !$0.isEmpty }
+                    break outer
                 }
             }
         }
-        var episodes: [(vid: String, title: String)] = []
+        var metas: [Meta] = []
+        var seenVid = Set<String>()
         if contexts.isEmpty {
-            episodes = extractEpisodes(initial)
+            extract(initial, into: &metas, seen: &seenVid)
         } else {
             for context in contexts.prefix(12) {
-                episodes.append(contentsOf: extractEpisodes(await fetchPage(context)))
+                extract(await fetchPage(context), into: &metas, seen: &seenVid)
             }
         }
-        var seenVid = Set<String>()
-        var targetVid = ""
-        var fallbackVid = ""
-        var index = 0
-        for item in episodes {
-            if seenVid.contains(item.vid) { continue }
-            seenVid.insert(item.vid)
-            index += 1
-            if fallbackVid.isEmpty { fallbackVid = item.vid }
-            let num = Int(item.title.filter { $0.isNumber }) ?? index
-            if num == ep { targetVid = item.vid; break }
+        // 集名组装（PandaTv buildEpisodeTitle）：play_title 优先，union_title
+        // 的「片名_03」转「片名 第3集」，纯数字标题转「第N集」，副标题补在后面
+        return metas.enumerated().map { idx, ep in
+            let title: String
+            if candidate.type?.contains("综艺") == true {
+                title = varietyEpisodeTitle([ep.playTitle, ep.title, ep.unionTitle, ep.subtitle])
+            } else {
+                var base = ep.playTitle.trimmingCharacters(in: .whitespaces)
+                if base.isEmpty && !ep.unionTitle.isEmpty {
+                    let union = ep.unionTitle.trimmingCharacters(in: .whitespaces)
+                    if let groups = regexGroups(#"^(.*?)_0*(\d+)$"#, in: union),
+                       let head = groups[1], !head.isEmpty, let num = groups[2] {
+                        base = "\(head) 第\(num)集"
+                    } else {
+                        base = union
+                    }
+                }
+                if base.isEmpty && !ep.title.isEmpty {
+                    let raw = ep.title.trimmingCharacters(in: .whitespaces)
+                    base = (!raw.isEmpty && raw.allSatisfy({ $0.isNumber }))
+                        ? "第\(Int(raw) ?? idx + 1)集" : raw
+                }
+                if base.isEmpty { base = "第\(idx + 1)集" }
+                base = regexReplace(#"第0+(\d+)([集话回期])"#, in: base, template: "第$1$2")
+                if !ep.subtitle.isEmpty && !base.contains(ep.subtitle) {
+                    base = "\(base) \(ep.subtitle)"
+                }
+                title = base
+            }
+            return EpisodeLink(
+                number: extractEpisodeNumber(fromTitle: title) ?? (idx + 1),
+                title: title, id: ep.vid)
         }
-        if targetVid.isEmpty && ep == 1 { targetVid = fallbackVid }
-        guard !targetVid.isEmpty else { return [] }
-        // 弹幕分段
-        guard let base = await getJSON("https://dm.video.qq.com/barrage/base/\(targetVid)"),
+    }
+
+    private static func tencentComments(link: EpisodeLink) async -> [DanmakuItem] {
+        guard let base = await getJSON("https://dm.video.qq.com/barrage/base/\(link.id)"),
               let indexMap = base["segment_index"] as? [String: Any] else { return [] }
         var names: [String] = []
         for (_, value) in indexMap {
@@ -1272,7 +2044,7 @@ enum PlatformDanmakuService {
                 if !name.isEmpty { names.append(name) }
             }
         }
-        let urls = names.prefix(200).map { "https://dm.video.qq.com/barrage/segment/\(targetVid)/\($0)" }
+        let urls = names.prefix(200).map { "https://dm.video.qq.com/barrage/segment/\(link.id)/\($0)" }
         var items: [DanmakuItem] = []
         for data in await fetchSegments(Array(urls)) {
             guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -1300,51 +2072,77 @@ enum PlatformDanmakuService {
         return items
     }
 
-    // MARK: 优酷
+    // MARK: 优酷（sources/youku.ts）
 
-    private static func fetchYouku(title: String, ep: Int) async -> [DanmakuItem] {
-        let appKey = "24679788"
-        let clientId = "53e6cc67237fc59a"
-        let salt = "MkmC9SoIw6xCkSKHhJ7b5D2r51kBiREr"
-        let searchURL = "https://search.youku.com/api/search?keyword=\(enc(title))&userAgent=\(enc(ua))&site=1&categories=0&ftype=0&ob=0&pg=1"
+    private static func searchYouku(keyword: String) async -> [Candidate] {
+        let searchURL = "https://search.youku.com/api/search?keyword=\(enc(keyword))&userAgent=\(enc(ua))&site=1&categories=0&ftype=0&ob=0&pg=1"
         guard let obj = await getJSON(searchURL, headers: ["Referer": "https://www.youku.com/"]),
               let comps = obj["pageComponentList"] as? [[String: Any]] else { return [] }
-        var bestShow = ""
-        var bestScore = -1
+        let skipKeywords = ["中配版", "抢先看", "非正片", "解读", "揭秘", "赏析", "《"]
+        var results: [Candidate] = []
+        var seen = Set<String>()
         for comp in comps {
             guard let cd = comp["commonData"] as? [String: Any] else { continue }
             let showId = stringValue(cd["showId"])
-            let isYouku = Int(stringValue(cd["isYouku"])) ?? 0
-            let hasYouku = Int(stringValue(cd["hasYouku"])) ?? 0
-            if showId.isEmpty || (isYouku != 1 && hasYouku != 1) { continue }
-            let name = stripTags(stringValue((cd["titleDTO"] as? [String: Any])?["displayName"]))
-            if name.contains("解读") || name.contains("揭秘") || name.contains("抢先看") { continue }
-            let score = titleScore(candidate: name, wanted: title)
-            if score > bestScore { bestScore = score; bestShow = showId }
+            let rawTitle = stringValue((cd["titleDTO"] as? [String: Any])?["displayName"])
+            if showId.isEmpty || rawTitle.isEmpty || seen.contains(showId) { continue }
+            if stringValue(cd["isYouku"]) != "1" && stringValue(cd["hasYouku"]) != "1" { continue }
+            if skipKeywords.contains(where: { rawTitle.contains($0) }) { continue }
+            let name = regexReplace(#"【.+?】"#, in: stripTags(rawTitle), template: "")
+                .replacingOccurrences(of: ":", with: "：")
+                .trimmingCharacters(in: .whitespaces)
+            if name.isEmpty { continue }
+            seen.insert(showId)
+            let feature = stringValue(cd["feature"])
+            let count = Int(stringValue(cd["episodeTotal"])) ?? 0
+            results.append(Candidate(
+                mediaId: showId, title: name,
+                year: yearInText(feature),
+                type: mapCandidateType(stringValue(cd["cats"]) + " " + feature),
+                episodeCount: count > 0 ? count : nil))
         }
-        guard !bestShow.isEmpty, bestScore >= 0 else { return [] }
-        // 剧集
+        return results
+    }
+
+    private static func youkuEpisodes(candidate: Candidate) async -> [EpisodeLink] {
+        let clientId = "53e6cc67237fc59a"
         var videos: [[String: Any]] = []
         var page = 1
         while page <= 4 {
-            let url = "https://openapi.youku.com/v2/shows/videos.json?client_id=\(clientId)&package=com.huawei.hwvplayer.youku&ext=show&show_id=\(enc(bestShow))&page=\(page)&count=100"
-            guard let pageObj = await getJSON(url), let list = pageObj["videos"] as? [[String: Any]], !list.isEmpty else { break }
+            let url = "https://openapi.youku.com/v2/shows/videos.json?client_id=\(clientId)&package=com.huawei.hwvplayer.youku&ext=show&show_id=\(enc(candidate.mediaId))&page=\(page)&count=100"
+            guard let pageObj = await getJSON(url),
+                  let list = pageObj["videos"] as? [[String: Any]], !list.isEmpty else { break }
             videos.append(contentsOf: list)
             let total = Int(stringValue(pageObj["total"])) ?? videos.count
             if videos.count >= total { break }
             page += 1
         }
-        var targetVid = ""
-        var fallbackVid = ""
-        for (idx, video) in videos.enumerated() {
+        return videos.enumerated().compactMap { idx, video in
             let vid = stringValue(video["id"])
-            if vid.isEmpty { continue }
-            if fallbackVid.isEmpty { fallbackVid = vid }
-            let seq = Int(stringValue(video["seq"])) ?? (idx + 1)
-            if seq == ep { targetVid = vid; break }
+            if vid.isEmpty { return nil }
+            let displayName = stringValue(video["displayName"])
+            let rawTitle = stringValue(video["title"])
+            let label = candidate.type == "综艺"
+                ? varietyEpisodeTitle([displayName, rawTitle])
+                : (displayName.isEmpty ? rawTitle : displayName)
+            let title = label.trimmingCharacters(in: .whitespaces).isEmpty
+                ? "第\(idx + 1)集" : label.trimmingCharacters(in: .whitespaces)
+            // 优酷 seq 是平台集序，优先于标题解析（PandaTv 同序）
+            let seqText = stringValue(video["seq"])
+            let seq = (!seqText.isEmpty && seqText.allSatisfy({ $0.isNumber }))
+                ? Int(seqText) : nil
+            return EpisodeLink(
+                number: (seq != nil && seq! > 0) ? seq
+                    : (extractEpisodeNumber(fromTitle: title) ?? (idx + 1)),
+                title: title, id: vid)
         }
-        if targetVid.isEmpty && ep == 1 { targetVid = fallbackVid }
-        guard !targetVid.isEmpty else { return [] }
+    }
+
+    private static func youkuComments(link: EpisodeLink) async -> [DanmakuItem] {
+        let appKey = "24679788"
+        let clientId = "53e6cc67237fc59a"
+        let salt = "MkmC9SoIw6xCkSKHhJ7b5D2r51kBiREr"
+        let targetVid = link.id
         var duration = 3600.0
         if let info = await getJSON("https://openapi.youku.com/v2/videos/show.json?client_id=\(clientId)&video_id=\(enc(targetVid))&package=com.huawei.hwvplayer.youku&ext=show"),
            let d = Double(stringValue(info["duration"])), d > 0 {
@@ -1420,11 +2218,11 @@ enum PlatformDanmakuService {
         return items
     }
 
-    // MARK: 爱奇艺
+    // MARK: 爱奇艺（sources/iqiyi.ts）
 
-    private static func fetchIqiyi(title: String, ep: Int) async -> [DanmakuItem] {
+    private static func searchIqiyi(keyword: String) async -> [Candidate] {
         let params: [(String, String)] = [
-            ("key", title), ("current_page", "1"), ("mode", "1"), ("source", "input"),
+            ("key", keyword), ("current_page", "1"), ("mode", "1"), ("source", "input"),
             ("suggest", ""), ("pcv", "13.074.22699"), ("version", "13.074.22699"),
             ("pageNum", "1"), ("pageSize", "20"), ("pu", ""),
             ("u", "f6440fc5d919dca1aea12b6aff56e1c7"), ("scale", "200"), ("token", ""),
@@ -1438,9 +2236,8 @@ enum PlatformDanmakuService {
                                       headers: ["Origin": "https://www.iqiyi.com", "Referer": "https://www.iqiyi.com/"]),
               let data = obj["data"] as? [String: Any],
               let templates = data["templates"] as? [[String: Any]] else { return [] }
-        var bestPlayID = ""
-        var bestLinkID = ""
-        var bestScore = -1
+        var results: [Candidate] = []
+        var seen = Set<String>()
         for tpl in templates {
             var albums: [[String: Any]] = []
             let templateNo = Int(stringValue(tpl["template"])) ?? 0
@@ -1450,33 +2247,66 @@ enum PlatformDanmakuService {
                 albums = [album]
             }
             for album in albums {
+                let rawTitle = stringValue(album["title"])
+                if rawTitle.isEmpty || stringValue(album["btnText"]) == "外站付费播放" { continue }
                 let channel = stringValue(album["channel"])
-                if !(channel.contains("电视剧") || channel.contains("电影") || channel.contains("动漫") || channel.contains("综艺") || channel.contains("纪录片")) { continue }
-                let pageUrl = stringValue(album["pageUrl"])
-                // 外站播放（如芒果/腾讯独播）爱奇艺没有弹幕，跳过
-                if !pageUrl.contains("iqiyi.com") { continue }
-                let name = stripTags(stringValue(album["title"]))
-                let score = titleScore(candidate: name, wanted: title)
-                if score <= bestScore { continue }
-                var linkID = ""
-                if let range = pageUrl.range(of: "v_"), let end = pageUrl[range.upperBound...].firstIndex(of: ".") {
-                    linkID = String(pageUrl[range.upperBound..<end])
+                let mediaType: String?
+                if channel.contains("电影") { mediaType = "电影" }
+                else if channel.contains("动漫") { mediaType = "动漫" }
+                else if channel.contains("综艺") { mediaType = "综艺" }
+                else if channel.contains("纪录片") { mediaType = "纪录片" }
+                else if channel.contains("电视剧") { mediaType = "电视剧" }
+                else { mediaType = nil }
+                guard let mediaType = mediaType else { continue }
+                let name = stripTags(rawTitle).replacingOccurrences(of: ":", with: "：")
+                if name.isEmpty { continue }
+                var yearText = ""
+                if let yearObj = album["year"] as? [String: Any] {
+                    yearText = stringValue(yearObj["value"]).isEmpty
+                        ? stringValue(yearObj["name"]) : stringValue(yearObj["value"])
                 }
-                bestScore = score
-                bestLinkID = linkID
-                bestPlayID = stringValue(album["playQipuId"])
-                if bestPlayID.isEmpty { bestPlayID = stringValue(album["qipuId"]) }
+                if yearText.isEmpty { yearText = stringValue(album["superscript"]) }
+                let year = (yearText.count == 4 && yearText.allSatisfy({ $0.isNumber }))
+                    ? Int(yearText) : nil
+                if mediaType == "电影" {
+                    var qipuId = stringValue(album["qipuId"])
+                    if qipuId.isEmpty { qipuId = stringValue(album["playQipuId"]) }
+                    if qipuId.isEmpty || seen.contains("movie_\(qipuId)") { continue }
+                    seen.insert("movie_\(qipuId)")
+                    results.append(Candidate(mediaId: "movie_\(qipuId)", title: name,
+                                             year: year, type: mediaType, episodeCount: 1))
+                } else {
+                    let pageUrl = stringValue(album["pageUrl"])
+                    // 外站播放（如芒果/腾讯独播）爱奇艺没有弹幕，跳过
+                    guard let range = pageUrl.range(of: "v_"),
+                          let end = pageUrl[range.upperBound...].firstIndex(of: ".") else { continue }
+                    let linkId = String(pageUrl[range.upperBound..<end])
+                    if linkId.isEmpty || seen.contains(linkId) { continue }
+                    seen.insert(linkId)
+                    let videos = album["videos"] as? [Any] ?? []
+                    results.append(Candidate(
+                        mediaId: linkId, title: name, year: year, type: mediaType,
+                        episodeCount: videos.isEmpty ? nil : videos.count,
+                        extra: stringValue(album["playQipuId"])))
+                }
             }
         }
-        guard bestScore >= 0, !bestPlayID.isEmpty || !bestLinkID.isEmpty else { return [] }
-        // 剧集列表（签名接口）
-        func decodeTvid(_ raw: String) async -> String? {
-            if !raw.isEmpty && raw.allSatisfy({ $0.isNumber }) { return raw }
-            guard let obj = await getJSON("https://pcw-api.iq.com/api/decode/\(enc(raw))?platformId=3&modeCode=intl&langCode=sg") else { return nil }
-            let decoded = stringValue(obj["data"])
-            return (!decoded.isEmpty && decoded.allSatisfy({ $0.isNumber })) ? decoded : nil
+        return results
+    }
+
+    private static func decodeIqiyiTvid(_ raw: String) async -> String? {
+        if !raw.isEmpty && raw.allSatisfy({ $0.isNumber }) { return raw }
+        guard let obj = await getJSON("https://pcw-api.iq.com/api/decode/\(enc(raw))?platformId=3&modeCode=intl&langCode=sg") else { return nil }
+        let decoded = stringValue(obj["data"])
+        return (!decoded.isEmpty && decoded.allSatisfy({ $0.isNumber })) ? decoded : nil
+    }
+
+    private static func iqiyiEpisodes(candidate: Candidate) async -> [EpisodeLink] {
+        if candidate.mediaId.hasPrefix("movie_") {
+            return [EpisodeLink(number: 1, title: "正片",
+                                id: String(candidate.mediaId.dropFirst(6)))]
         }
-        func fetchEpisodes(entityId: String) async -> [(num: Int, tvid: String)] {
+        func fetchEpisodes(entityId: String) async -> [EpisodeLink] {
             var p: [String: String] = [
                 "entity_id": entityId, "device_id": "qd5fwuaj4hunxxdgzwkcqmefeb3ww5hx",
                 "auth_cookie": "", "user_id": "0", "vip_type": "-1", "vip_status": "0",
@@ -1494,7 +2324,7 @@ enum PlatformDanmakuService {
                   let template = d["template"] as? [String: Any],
                   let tabs = template["tabs"] as? [[String: Any]],
                   let blocks = tabs.first?["blocks"] as? [[String: Any]] else { return [] }
-            var out: [(Int, String)] = []
+            var out: [EpisodeLink] = []
             var seen = Set<String>()
             func pushEpisode(_ epData: [String: Any]) {
                 if Int(stringValue(epData["content_type"])) != 1 { return }
@@ -1507,18 +2337,38 @@ enum PlatformDanmakuService {
                     let qipu = stringValue(epData["qipu_id"])
                     if !qipu.isEmpty && qipu.allSatisfy({ $0.isNumber }) { tvid = qipu }
                 }
+                if tvid.isEmpty {
+                    let pageUrl = stringValue(epData["page_url"])
+                    if let r = pageUrl.range(of: "v_") {
+                        tvid = String(pageUrl[r.upperBound...].prefix {
+                            $0.isLetter || $0.isNumber || $0 == "_"
+                        })
+                    }
+                }
                 if tvid.isEmpty || seen.contains(tvid) { return }
                 seen.insert(tvid)
+                let title = candidate.type == "综艺"
+                    ? varietyEpisodeTitle([stringValue(epData["short_display_name"]),
+                                           stringValue(epData["title"])])
+                    : (stringValue(epData["short_display_name"]).isEmpty
+                        ? stringValue(epData["title"])
+                        : stringValue(epData["short_display_name"]))
+                // album_order 是平台集序，优先；没有再解析标题，解析不出留 nil
+                // （选集时按位置/期数对，不能拿列表序号冒充集号）
                 let order = Int(stringValue(epData["album_order"])) ?? 0
-                let name = stringValue(epData["short_display_name"]) + stringValue(epData["title"])
-                let num = order > 0 ? order : (Int(name.filter { $0.isNumber }) ?? (out.count + 1))
-                out.append((num, tvid))
+                let num = order > 0 ? order : extractEpisodeNumber(fromTitle: title)
+                out.append(EpisodeLink(
+                    number: num,
+                    title: title.isEmpty
+                        ? (num.map { "第\($0)集" } ?? "第\(out.count + 1)集") : title,
+                    id: tvid))
             }
             for block in blocks {
                 let bkType = stringValue(block["bk_type"])
                 guard let blockData = block["data"] as? [String: Any],
                       let groups = blockData["data"] as? [[String: Any]] else { continue }
-                if bkType == "video_list" {
+                if bkType == "video_list" && (stringValue(block["tag"]).isEmpty
+                    || stringValue(block["tag"]).contains("episodes")) {
                     for group in groups {
                         for vg in group["videos"] as? [[String: Any]] ?? [] {
                             for epData in vg["data"] as? [[String: Any]] ?? [] { pushEpisode(epData) }
@@ -1536,24 +2386,24 @@ enum PlatformDanmakuService {
             }
             return out
         }
-        var episodes: [(num: Int, tvid: String)] = []
         var tried = Set<String>()
-        for raw in [bestPlayID, bestLinkID] where !raw.isEmpty {
-            guard let entityId = await decodeTvid(raw), !tried.contains(entityId) else { continue }
+        for raw in [candidate.extra, candidate.mediaId] where !raw.isEmpty {
+            guard let entityId = await decodeIqiyiTvid(raw),
+                  !tried.contains(entityId) else { continue }
             tried.insert(entityId)
-            episodes = await fetchEpisodes(entityId: entityId)
-            if !episodes.isEmpty { break }
+            let episodes = await fetchEpisodes(entityId: entityId)
+            if !episodes.isEmpty { return episodes }
         }
-        var targetTvid = ""
-        if let hit = episodes.first(where: { $0.num == ep }) {
-            targetTvid = hit.tvid
-        } else if ep == 1, let first = episodes.first {
-            targetTvid = first.tvid
-        } else if episodes.isEmpty, ep == 1 {
-            // 剧集接口失败时，playQipuId 本身通常就是第 1 集 tvid
-            targetTvid = await decodeTvid(bestPlayID) ?? ""
+        // 剧集接口失败时 playQipuId 本身通常就是第 1 集 tvid（只对第 1 集成立，
+        // 选集时单条列表只会在 episode==1 时被选中）
+        if !candidate.extra.isEmpty {
+            return [EpisodeLink(number: 1, title: "第1集", id: candidate.extra)]
         }
-        guard !targetTvid.isEmpty else { return [] }
+        return []
+    }
+
+    private static func iqiyiComments(link: EpisodeLink) async -> [DanmakuItem] {
+        guard let targetTvid = await decodeIqiyiTvid(link.id) else { return [] }
         var duration = 3600.0
         if let info = await getJSON("https://pcw-api.iqiyi.com/video/video/baseinfo/\(targetTvid)"),
            let d = info["data"] as? [String: Any] {
