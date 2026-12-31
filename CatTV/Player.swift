@@ -443,10 +443,10 @@ struct DanmakuOverlay: View {
     @AppStorage("cattv.danmaku.blockWords") private var blockWords = ""
     var body: some View {
         // TimelineView 本地插值时间：弹幕平滑滚动，不再每 0.5 秒跳一格
-        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !controller.danmakuOn || !controller.isPlaying)) { timeline in
+        TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !controller.danmakuOn || !controller.isPlaying)) { timeline in
             GeometryReader { geo in
                 let now = controller.current + (controller.isPlaying
-                    ? min(1.0, timeline.date.timeIntervalSince(controller.currentUpdatedAt)) : 0)
+                    ? min(2.0, timeline.date.timeIntervalSince(controller.currentUpdatedAt) * Double(controller.rate)) : 0)
                 ZStack(alignment: .topLeading) {
                     if controller.danmakuOn {
                         ForEach(visibleItems(now: now), id: \.id) { item in
