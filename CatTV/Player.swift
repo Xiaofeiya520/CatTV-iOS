@@ -510,6 +510,8 @@ struct PlayerSurface: View {
     var loadingSources: Bool = false
     var onSelectSource: ((PlayerSourceOption) -> Void)? = nil
     var onAutoSource: (() -> Void)? = nil
+    /// 打开线路/换源抽屉时回调：上层借此加载全部影视源供手动选取
+    var onShowSources: (() -> Void)? = nil
     var onRetry: (() -> Void)? = nil
     var watchManager: WatchTogetherManager? = nil
     var watchFilmTitle: String = ""
@@ -566,9 +568,7 @@ struct PlayerSurface: View {
                             .font(.subheadline.bold()).foregroundColor(.black)
                             .padding(.horizontal, 18).padding(.vertical, 8)
                             .background(Theme.accent).cornerRadius(10)
-                        Button("换线路/换源") {
-                            withAnimation(.easeInOut(duration: 0.22)) { showSourceDrawer = true }
-                        }
+                        Button("换线路/换源") { openSourceDrawer() }
                         .font(.subheadline.bold()).foregroundColor(.white)
                         .padding(.horizontal, 18).padding(.vertical, 8)
                         .background(Color.white.opacity(0.22)).cornerRadius(10)
@@ -652,6 +652,12 @@ struct PlayerSurface: View {
         }
     }
 
+    /// 打开线路/换源抽屉，并通知上层加载影视源列表（打开就能看到、能选取）
+    private func openSourceDrawer() {
+        withAnimation(.easeInOut(duration: 0.22)) { showSourceDrawer = true }
+        onShowSources?()
+    }
+
     /// 网页播放器控件（返回/线路/弹幕/倍速/全屏）在 HTML 里，回调接回原生抽屉与返回
     private func wireController() {
         // 一起看上下文持续同步（面板关着切集也要广播新集）
@@ -665,7 +671,11 @@ struct PlayerSurface: View {
         controller.onFullscreenRequest = onFullscreen
         if isFullscreen { controller.controlsVisible = true }
         controller.onLinesRequest = {
-            withAnimation(.easeInOut(duration: 0.22)) { showSourceDrawer.toggle() }
+            if showSourceDrawer {
+                withAnimation(.easeInOut(duration: 0.22)) { showSourceDrawer = false }
+            } else {
+                openSourceDrawer()
+            }
         }
         controller.onEpisodesRequest = {
             withAnimation(.easeInOut(duration: 0.22)) { showEpisodeDrawer.toggle() }
@@ -730,7 +740,7 @@ struct PlayerSurface: View {
                 }
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
-                    Text("线路").font(.headline).foregroundColor(.white)
+                    Text("线路 / 换源").font(.headline).foregroundColor(.white)
                     Spacer()
                     Button {
                         withAnimation(.easeInOut(duration: 0.22)) { showSourceDrawer = false }
@@ -760,6 +770,9 @@ struct PlayerSurface: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        Text("影视源（点选切换，播同一集）")
+                            .font(.caption.bold()).foregroundColor(.white.opacity(0.55))
+                            .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 2)
                         if loadingSources {
                             HStack(spacing: 8) {
                                 ProgressView().tint(.white)
@@ -774,19 +787,35 @@ struct PlayerSurface: View {
                                 withAnimation(.easeInOut(duration: 0.22)) { showSourceDrawer = false }
                             } label: {
                                 HStack(spacing: 8) {
-                                    Text(option.source.name).font(.subheadline).lineLimit(1)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(option.source.name).font(.subheadline).lineLimit(1)
+                                        Text("\(option.lineCount) 条线路 · 共 \(option.episodeCount) 集")
+                                            .font(.caption2).foregroundColor(.white.opacity(0.55))
+                                    }
                                     Spacer()
-                                    if isCurrent && !autoSource { Image(systemName: "checkmark") }
+                                    if isCurrent {
+                                        Text("当前").font(.caption2.bold())
+                                            .foregroundColor(Theme.accent)
+                                        Image(systemName: "checkmark")
+                                    }
                                 }
-                                .foregroundColor(isCurrent && !autoSource ? Theme.accent : .white.opacity(0.92))
-                                .padding(.horizontal, 14).padding(.vertical, 13)
-                                .background(isCurrent && !autoSource ? Theme.accent.opacity(0.18) : Color.clear)
+                                .foregroundColor(isCurrent ? Theme.accent : .white.opacity(0.92))
+                                .padding(.horizontal, 14).padding(.vertical, 11)
+                                .background(isCurrent ? Theme.accent.opacity(0.18) : Color.clear)
                                 .cornerRadius(10)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                         }
+                        if !loadingSources && sourceOptions.isEmpty {
+                            Text("还没找到其他源，可点上方「自动选择」重试查找")
+                                .font(.caption).foregroundColor(.white.opacity(0.6))
+                                .padding(.horizontal, 14).padding(.vertical, 8)
+                        }
                         if !lineNames.isEmpty {
+                            Text("当前源线路")
+                                .font(.caption.bold()).foregroundColor(.white.opacity(0.55))
+                                .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 2)
                             ForEach(Array(lineNames.enumerated()), id: \.offset) { index, name in
                                 Button {
                                     onSelectLine?(index)
@@ -795,11 +824,11 @@ struct PlayerSurface: View {
                                     HStack(spacing: 8) {
                                         Text(lineTitle(name)).font(.subheadline).lineLimit(1)
                                         Spacer()
-                                        if index == selectedLine && sourceOptions.isEmpty {
+                                        if index == selectedLine {
                                             Image(systemName: "checkmark")
                                         }
                                     }
-                                    .foregroundColor(.white.opacity(0.92))
+                                    .foregroundColor(index == selectedLine ? Theme.accent : .white.opacity(0.92))
                                     .padding(.horizontal, 14).padding(.vertical, 13)
                                     .contentShape(Rectangle())
                                 }
@@ -945,6 +974,9 @@ struct PlayPageView: View {
     @State private var activeSource: MediaSource?
     @State private var autoSource = true
     @State private var loadingSourceOptions = false
+    /// 影视源列表是否已完整加载过（打开换源入口时加载一次，之后直接选取）
+    @State private var sourceOptionsLoaded = false
+    @State private var showSourcePicker = false
     @State private var triedSourceURLs: Set<String> = []
     // v3.4 失败自动逐个试源：候选队列只在失败时建，成功就不继续加载
     @State private var autoCandidateQueue: [MediaSource] = []
@@ -1013,6 +1045,7 @@ struct PlayPageView: View {
             }
             .preferredColorScheme(.dark)
         }
+        .sheet(isPresented: $showSourcePicker) { sourcePickerSheet }
         .task { await setup() }
         .onAppear {
             NotificationCenter.default.post(name: Notification.Name("cattv.playerPresented"), object: true)
@@ -1061,6 +1094,7 @@ struct PlayPageView: View {
             loadingSources: loadingSourceOptions,
             onSelectSource: { option in switchSource(option) },
             onAutoSource: { Task { await autoSelectSource() } },
+            onShowSources: { Task { await loadSourceOptionsIfNeeded() } },
             onRetry: {
                 triedGroups = []
                 triedSourceURLs = []
@@ -1146,6 +1180,88 @@ struct PlayPageView: View {
     }
 
 
+    /// 选取影视源（详情栏点当前源打开）：自动选择 + 全部可播源，点选切换播同一集；
+    /// 不能播放时仍会自动逐个试源换源，这里只是把手动选取入口找回来
+    private var sourcePickerSheet: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("选取影视源").font(.headline).foregroundColor(Theme.text)
+                    Text(shown.name).font(.caption).foregroundColor(Theme.secondary).lineLimit(1)
+                }
+                Spacer()
+                Button { showSourcePicker = false } label: {
+                    Image(systemName: "xmark").foregroundColor(Theme.text)
+                        .frame(width: 36, height: 36).liquidGlass(cornerRadius: 18)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(18)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 4) {
+                    Button {
+                        showSourcePicker = false
+                        Task { await autoSelectSource() }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text("自动选择（测速选最快，不能播自动换源）")
+                                .font(.subheadline).lineLimit(1)
+                            Spacer()
+                            if autoSource { Image(systemName: "checkmark") }
+                        }
+                        .foregroundColor(autoSource ? Theme.accent : Theme.text)
+                        .padding(.horizontal, 14).padding(.vertical, 13)
+                        .background(autoSource ? Theme.accent.opacity(0.18) : Color.clear)
+                        .cornerRadius(10)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    if loadingSourceOptions {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text("正在查找可播源…").font(.caption).foregroundColor(Theme.secondary)
+                        }
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                    }
+                    ForEach(sourceOptions) { option in
+                        let isCurrent = option.source.url == (effectiveSource?.url ?? shown.sourceURL)
+                        Button {
+                            switchSource(option)
+                            showSourcePicker = false
+                        } label: {
+                            HStack(spacing: 8) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(option.source.name).font(.subheadline).lineLimit(1)
+                                    Text("\(option.lineCount) 条线路 · 共 \(option.episodeCount) 集")
+                                        .font(.caption2).foregroundColor(Theme.secondary)
+                                }
+                                Spacer()
+                                if isCurrent {
+                                    Text("当前").font(.caption2.bold()).foregroundColor(Theme.accent)
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                            .foregroundColor(isCurrent ? Theme.accent : Theme.text)
+                            .padding(.horizontal, 14).padding(.vertical, 11)
+                            .background(isCurrent ? Theme.accent.opacity(0.18) : Color.clear)
+                            .cornerRadius(10)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if !loadingSourceOptions && sourceOptions.isEmpty {
+                        Text("还没找到其他源，可点上方「自动选择」重试查找")
+                            .font(.caption).foregroundColor(Theme.secondary)
+                            .padding(.horizontal, 14).padding(.vertical, 8)
+                    }
+                }
+                .padding(.horizontal, 10).padding(.bottom, 20)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(GlassBackground())
+    }
+
     private func timeLabel(_ seconds: Double) -> String {
         let t = Int(seconds)
         return String(format: "%02d:%02d", t / 60, t % 60)
@@ -1176,13 +1292,25 @@ struct PlayPageView: View {
                         .padding(.horizontal, 8).padding(.vertical, 4)
                         .liquidGlass(cornerRadius: 8)
                 }
-                // 延迟后面显示当前选取的源
+                // 延迟后面显示当前选取的源；点它打开源列表手动选取/换源
                 let currentSourceName = effectiveSource?.name ?? shown.sourceName
                 if !currentSourceName.isEmpty {
-                    Text(currentSourceName).font(.caption2.bold()).foregroundColor(Theme.text)
-                        .lineLimit(1)
+                    Button {
+                        showSourcePicker = true
+                        Task { await loadSourceOptionsIfNeeded() }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(currentSourceName).lineLimit(1)
+                            Text("换源").foregroundColor(Theme.accent)
+                            Image(systemName: "chevron.down").font(.caption2.bold())
+                                .foregroundColor(Theme.accent)
+                        }
+                        .font(.caption2.bold()).foregroundColor(Theme.text)
                         .padding(.horizontal, 8).padding(.vertical, 4)
                         .liquidGlass(cornerRadius: 8)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
                 Spacer(minLength: 4)
                 if pageCount > 1 {
@@ -1411,7 +1539,14 @@ struct PlayPageView: View {
             .filter { seenURLs.insert($0.url).inserted }
     }
 
-    /// 手动点「自动选择」时才加载源列表找同一部影片（播放成功时不预加载，v3.4）
+    /// 打开换源入口（线路抽屉/详情栏源标签）时加载一次源列表，
+    /// 打开就能看到全部源并手动选取；播放成功时仍不预加载，不打扰起播
+    private func loadSourceOptionsIfNeeded() async {
+        guard !sourceOptionsLoaded, !loadingSourceOptions else { return }
+        await loadSourceOptions()
+    }
+
+    /// 加载源列表找同一部影片（手动选取/自动选择时）
     private func loadSourceOptions() async {
         guard !loadingSourceOptions else { return }
         loadingSourceOptions = true
@@ -1437,12 +1572,19 @@ struct PlayPageView: View {
                old.episodeCount >= option.episodeCount { continue }
             bestByURL[option.source.url] = option
         }
+        // 当前源搜不到同名时也把当前源放进列表，保证列表里能看到正在播的源
+        if let current = effectiveSource, bestByURL[current.url] == nil, !groups.isEmpty {
+            bestByURL[current.url] = PlayerSourceOption(
+                source: current, item: shown, lineCount: groups.count,
+                episodeCount: groups.map { $0.episodes.count }.max() ?? 0)
+        }
         sourceOptions = Array(bestByURL.values).sorted {
             if ($0.source.url == currentURL) != ($1.source.url == currentURL) {
                 return $0.source.url == currentURL
             }
             return $0.episodeCount > $1.episodeCount
         }
+        sourceOptionsLoaded = true
         loadingSourceOptions = false
     }
 
@@ -1517,7 +1659,7 @@ struct PlayPageView: View {
     /// 自动选择：测速各可播源同一集，选最快的切换
     private func autoSelectSource() async {
         autoSource = true
-        if sourceOptions.isEmpty { await loadSourceOptions() }
+        if !sourceOptionsLoaded { await loadSourceOptions() }
         guard sourceOptions.count > 1 else {
             toolMessage = "只有一个可播源"
             return
