@@ -449,20 +449,22 @@ struct DanmakuOverlay: View {
             GeometryReader { geo in
                 let now = controller.current + (controller.isPlaying
                     ? min(2.0, timeline.date.timeIntervalSince(controller.currentUpdatedAt) * Double(controller.rate)) : 0)
-                ZStack(alignment: .topLeading) {
-                    if controller.danmakuOn {
-                        ForEach(visibleItems(now: now), id: \.id) { item in
+                // Canvas 直接绘制：每帧只画图，不创建 90 个 Text View 重排，
+                // 长按倍速时弹幕移动更快也不再一抖一抖
+                Canvas { context, size in
+                    guard controller.danmakuOn else { return }
+                    context.opacity = opacity
+                    for item in visibleItems(now: now) {
+                        let point = CGPoint(x: xOffset(item, width: size.width, now: now),
+                                            y: laneY(item, height: size.height))
+                        context.draw(
                             Text(item.text)
                                 .font(.system(size: fontSize, weight: .medium))
-                                .foregroundColor(color(item))
-                                .opacity(opacity)
-                                .lineLimit(1)
-                                .fixedSize()
-                                .offset(x: xOffset(item, width: geo.size.width, now: now),
-                                        y: laneY(item, height: geo.size.height))
-                        }
+                                .foregroundColor(color(item)),
+                            at: point, anchor: .topLeading)
                     }
                 }
+                .frame(width: geo.size.width, height: geo.size.height)
             }
         }
         .allowsHitTesting(false)
@@ -473,9 +475,17 @@ struct DanmakuOverlay: View {
         // 弹幕按时间排序，只取最近窗口，避免每帧全量过滤几千条
         let items = controller.danmakuItems
         let blocked = blockWords.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        // 二分定位当前时刻：之前从数组尾部往回扫，每帧要跳过全部未来弹幕（几千条），倍速时更卡
+        var lo = 0, hi = items.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if items[mid].time <= now { lo = mid + 1 } else { hi = mid }
+        }
         var result: [DanmakuItem] = []
-        for item in items.reversed() {
-            if item.time > now { continue }
+        var index = lo - 1
+        while index >= 0 {
+            let item = items[index]
+            index -= 1
             if now - item.time >= speed { break }
             if blocked.contains(where: { item.text.contains($0) }) { continue }
             result.append(item)
