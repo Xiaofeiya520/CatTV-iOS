@@ -6,7 +6,7 @@
 
 **独立实现的 SwiftUI 影视播放器 · 液态玻璃界面 · 自备源，自由看**
 
-![Version](https://img.shields.io/badge/version-5.2.0-blue?style=flat-square)
+![Version](https://img.shields.io/badge/version-5.3.0-blue?style=flat-square)
 ![Platform](https://img.shields.io/badge/platform-iPhone%20%7C%20iPad-lightgrey?style=flat-square)
 ![iOS](https://img.shields.io/badge/iOS-15%2B-black?style=flat-square&logo=apple)
 ![SwiftUI](https://img.shields.io/badge/SwiftUI-native-orange?style=flat-square&logo=swift)
