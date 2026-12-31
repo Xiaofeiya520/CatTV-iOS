@@ -204,9 +204,12 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
         pendingLoad = { [weak self] in
             guard let self = self, !self.stopped else { return }
             if isMedia {
-                self.js("window.__load(\(Self.jsString(url.absoluteString)), \(resumeAt), "
+                // __load 不存在（脚本中途出错）时直接给 video 设 src 兜底，保证能播
+                self.js("if(window.__load){window.__load(\(Self.jsString(url.absoluteString)), \(resumeAt), "
                         + "\(self.rate), \(Self.jsString(self.title)), "
-                        + "\(self.showBack), \(self.showLines), \(self.danmakuOn));"
+                        + "\(self.showBack), \(self.showLines), \(self.danmakuOn));}"
+                        + "else{var vv=document.getElementById('v');"
+                        + "if(vv){vv.src=\(Self.jsString(url.absoluteString));vv.load();vv.play();}}"
                         + "window.__setAccent && window.__setAccent(\(Self.jsString(Theme.playerAccentHex)))")
                 // 弹幕在网页层渲染：新页面建好后把设置和已有弹幕数据推过去
                 // （切集时 loadDanmaku 可能先于页面 ready 完成，这里兜底补推最新一份）
@@ -3109,28 +3112,38 @@ v.addEventListener('pointerup',function(e){
 v.addEventListener('pointercancel',cancelPlayerGesture);
 v.addEventListener('lostpointercapture',function(){if(gestureContact)cancelSingleContact();});
 window.__load=function(url,resume,rate,title,showBack,showLines,dm){
-  setTitleText(title);
-  document.getElementById('back').style.display=showBack?'':'none';
-  document.getElementById('lines').style.display=showLines?'':'none';
-  danmakuOn=dm!==false;
-  cancelPlayerGesture();
-  dmEngine.reset(0);
-  syncDanmakuBtn();
-  wrap.setAttribute('data-waiting','');
-  applyPictureFill();
-  v.preload='auto';
-  v.src=url;
-  targetRate=rate||1;applyRate();
-  speedBtn.textContent=(rate&&rate!==1)?(Number.isInteger(rate)?rate.toFixed(1):rate)+'x':'倍速';
-  var onMeta=function(){
-    v.removeEventListener('loadedmetadata',onMeta);
-    if(resume>5&&isFinite(v.duration)&&resume<v.duration-5)v.currentTime=resume;
-    updateUI();
-  };
-  v.addEventListener('loadedmetadata',onMeta);
-  var p=v.play();
-  if(p&&p.catch)p.catch(function(){wrap.removeAttribute('data-waiting');updateUI();showControls();});
-  showControls();
+  // 先起播再做 UI/弹幕：任何界面代码出错都不能挡住播放（Build #232 影视播不出修复）
+  try{
+    v.preload='auto';
+    v.src=url;
+    v.load();
+    var onMeta=function(){
+      v.removeEventListener('loadedmetadata',onMeta);
+      try{if(resume>5&&isFinite(v.duration)&&resume<v.duration-5)v.currentTime=resume;}catch(e){}
+      try{updateUI();}catch(e){}
+    };
+    v.addEventListener('loadedmetadata',onMeta);
+    var p=v.play();
+    if(p&&p.catch)p.catch(function(){
+      try{wrap.removeAttribute('data-waiting');updateUI();showControls();}catch(e){}
+    });
+  }catch(e){
+    try{v.src=url;v.play();}catch(e2){}
+  }
+  try{
+    setTitleText(title);
+    document.getElementById('back').style.display=showBack?'':'none';
+    document.getElementById('lines').style.display=showLines?'':'none';
+    danmakuOn=dm!==false;
+    cancelPlayerGesture();
+    if(window.dmEngine||typeof dmEngine!=='undefined')dmEngine.reset(0);
+    syncDanmakuBtn();
+    wrap.setAttribute('data-waiting','');
+    applyPictureFill();
+    targetRate=rate||1;applyRate();
+    speedBtn.textContent=(rate&&rate!==1)?(Number.isInteger(rate)?rate.toFixed(1):rate)+'x':'倍速';
+    showControls();
+  }catch(e){}
 };
 window.__setTitle=function(t){setTitleText(t);};
 window.__setAccent=function(hex){
