@@ -403,6 +403,7 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
     }
 
     func seek(to seconds: Double) {
+        guard !stopped else { return }
         let target = max(0, duration > 0 ? min(seconds, duration) : seconds)
         js("window.__seek(\(target))")
         current = target
@@ -411,11 +412,15 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
     func seek(by delta: Double) { seek(to: current + delta) }
 
     func setRate(_ newRate: Float) {
+        guard !stopped else { return }
         rate = newRate
         js("window.__setRate(\(newRate))")
     }
 
-    func startPiP() { js("window.__pip()") }
+    func startPiP() {
+        guard !stopped else { return }
+        js("window.__pip()")
+    }
 
     func stop() {
         // 退出播放页彻底停声
@@ -426,9 +431,22 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
         onProgress?(current, duration)
         onFailure = nil
         onEnded = nil
-        js("window.__stop()")
+        // 不只依赖 __stop：脚本中途出错时 __stop 可能不存在或先抛错，
+        // 直接对 video 暂停/静音/清 src/退 PiP 兜底，保证返回即停声。
+        // PiP 小窗开着时只 pause 不够，系统 PiP 会在后台继续出声，必须退回 inline。
+        js("try{var vv=document.getElementById('v');"
+           + "if(vv){vv.pause();vv.muted=true;"
+           + "if(vv.webkitSetPresentationMode)vv.webkitSetPresentationMode('inline');"
+           + "vv.removeAttribute('src');vv.load();}}catch(e){}"
+           + "try{window.__stop&&window.__stop();}catch(e){}")
         isPlaying = false
         isLoading = false
+        // 远程控制（锁屏/耳机）不能在退出后把已停的播放器重新拉起来
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.removeTarget(nil)
+        center.pauseCommand.removeTarget(nil)
+        center.skipForwardCommand.removeTarget(nil)
+        center.skipBackwardCommand.removeTarget(nil)
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
@@ -1396,6 +1414,8 @@ struct PlayPageView: View {
     @State private var episodePage = 0
     @State private var fullscreen = false
     @State private var started = false
+    /// 已退出播放页：setup/自动换源等异步任务回来时不能再起播（返回后后台有声音）
+    @State private var exited = false
     @State private var triedGroups: Set<Int> = []
     @State private var speedLabels: [String: String] = [:]
     @State private var toolMessage: String?
@@ -1522,6 +1542,7 @@ struct PlayPageView: View {
         }
         .onDisappear {
             guard !fullscreen else { return }
+            exited = true
             NotificationCenter.default.post(name: Notification.Name("cattv.playerPresented"), object: false)
             saveProgress()
             controller.onProgress = nil
@@ -1554,7 +1575,7 @@ struct PlayPageView: View {
             onSelectLine: { index in selectGroup(index) },
             onBack: {
                 if isFullscreen { fullscreen = false }
-                else { controller.stop(); presentationMode.wrappedValue.dismiss() }
+                else { exited = true; controller.stop(); presentationMode.wrappedValue.dismiss() }
             },
             onFullscreen: { fullscreen.toggle() },
             isFullscreen: isFullscreen,
@@ -1977,6 +1998,7 @@ struct PlayPageView: View {
         if groups.isEmpty, let source = effectiveSource {
             detail = try? await CMSService.fetchDetail(base: source.url, id: item.id)
         }
+        guard !exited else { return }
         // 已起播后 .task 重跑（全屏往返/视图重建）不能再定位初始集，
         // 否则 episodeIndex 被重置回初始集、标题与实际在播集脱节（标题第01集/高亮第04集）
         guard !started else { return }
@@ -2243,7 +2265,7 @@ struct PlayPageView: View {
     /// 试到能播的就切换并自动播放、停止加载后面的源（成功就不加载）；
     /// 切换后播放再失败，会接着队列继续试下一个，直到源列表全部试完（v3.4）
     private func autoSwitchToPlayableSource(message: String) async {
-        guard !autoSwitching else { return }
+        guard !autoSwitching, !exited else { return }
         autoSwitching = true
         defer { autoSwitching = false; loadingSourceOptions = false }
         let currentURL = effectiveSource?.url ?? shown.sourceURL
@@ -2289,7 +2311,7 @@ struct PlayPageView: View {
     }
 
     private func playCurrent(resume: Bool, resumeAtOverride: Double? = nil) {
-        guard let group = currentGroup, let ep = currentEpisode else { return }
+        guard !exited, let group = currentGroup, let ep = currentEpisode else { return }
         // 对齐：episodeIndex 越界时 currentEpisode 会退回第一集，
         // 这里把序号/线路/在播集名全部钉到实际要播的这一集，标题与高亮永不脱节
         let actualIndex = group.episodes.indices.contains(episodeIndex)
@@ -2471,6 +2493,7 @@ struct SimplePlayerView: View {
     @Environment(\.presentationMode) var presentationMode
     @StateObject private var controller = PlayerController()
     @State private var fullscreen = false
+    @State private var exited = false
 
     var body: some View {
         ZStack {
@@ -2478,7 +2501,7 @@ struct SimplePlayerView: View {
             if !fullscreen {
                 PlayerSurface(
                     controller: controller, title: title,
-                    onBack: { controller.stop(); presentationMode.wrappedValue.dismiss() },
+                    onBack: { exited = true; controller.stop(); presentationMode.wrappedValue.dismiss() },
                     onFullscreen: { fullscreen.toggle() },
                     isFullscreen: fullscreen)
             }
@@ -2496,6 +2519,7 @@ struct SimplePlayerView: View {
             .preferredColorScheme(.dark)
         }
         .onAppear {
+            guard !exited else { return }
             NotificationCenter.default.post(name: Notification.Name("cattv.playerPresented"), object: true)
             var resumeAt: Double = 0
             if let record = record {
@@ -2512,6 +2536,7 @@ struct SimplePlayerView: View {
         }
         .onDisappear {
             guard !fullscreen else { return }
+            exited = true
             NotificationCenter.default.post(name: Notification.Name("cattv.playerPresented"), object: false)
             if let record = record, controller.current > 0 {
                 history.updateProgress(id: record.id, position: controller.current, duration: controller.duration)
@@ -3238,7 +3263,15 @@ window.__setLinesVisible=function(show){
 };
 window.__play=function(){v.play();};
 window.__pause=function(){v.pause();};
-window.__stop=function(){cancelPlayerGesture();dmDispose();try{v.pause();v.removeAttribute('src');v.load();}catch(e){}};
+window.__stop=function(){
+  // 先停声再清理：cancelPlayerGesture/dmDispose 任一抛错都不能挡住 pause
+  // （dmEngine 等变量在脚本后段才赋值，中途出错时 dmDispose 会抛 ReferenceError）
+  try{v.pause();v.muted=true;
+    if(v.webkitSetPresentationMode)v.webkitSetPresentationMode('inline');
+    v.removeAttribute('src');v.load();}catch(e){}
+  try{cancelPlayerGesture();}catch(e){}
+  try{dmDispose();}catch(e){}
+};
 window.__seek=function(t){if(isFinite(v.duration))v.currentTime=Math.max(0,Math.min(t,v.duration));else v.currentTime=Math.max(0,t);};
 window.__setRate=function(r){
   // 选倍速时清掉长按倍速残留状态，避免 ratechange 把速率拽回 2x / applyRate 被 gestureBoosting 挡住
