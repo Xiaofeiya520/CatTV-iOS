@@ -1,4 +1,6 @@
 import Foundation
+import CryptoKit
+import Compression
 
 enum ServiceError: LocalizedError {
     case badURL
@@ -704,5 +706,988 @@ enum DanmakuService {
             return items.sorted { $0.time < $1.time }
         }
         return []
+    }
+}
+
+// MARK: - 五大平台弹幕（腾讯/爱奇艺/优酷/芒果TV/B站）
+// 参考 PandaTv（MIT, 7788dev）danmu 实现的接口与匹配逻辑，Swift 简化重写。
+// 流程：各平台并行 搜片 -> 对集 -> 分段拉弹幕，合并去重后返回。
+
+enum PlatformDanmakuService {
+
+    // MARK: 入口
+
+    static func fetch(title: String, episode: String) async -> [DanmakuItem] {
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanTitle.isEmpty else { return [] }
+        let epNumber = episodeNumber(episode)
+        var all: [DanmakuItem] = []
+        await withTaskGroup(of: [DanmakuItem].self) { group in
+            group.addTask { await PlatformDanmakuService.fetchMango(title: cleanTitle, ep: epNumber) }
+            group.addTask { await PlatformDanmakuService.fetchBilibili(title: cleanTitle, ep: epNumber) }
+            group.addTask { await PlatformDanmakuService.fetchTencent(title: cleanTitle, ep: epNumber) }
+            group.addTask { await PlatformDanmakuService.fetchYouku(title: cleanTitle, ep: epNumber) }
+            group.addTask { await PlatformDanmakuService.fetchIqiyi(title: cleanTitle, ep: epNumber) }
+            for await items in group { all.append(contentsOf: items) }
+        }
+        // 去重：同一 30 秒桶内相同文本只留一条（多平台重复弹幕很多）
+        var seen = Set<String>()
+        var deduped: [DanmakuItem] = []
+        for item in all.sorted(by: { $0.time < $1.time }) {
+            let text = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.isEmpty || item.time < 0 { continue }
+            let key = "\(Int(item.time / 30)):\(text)"
+            if seen.contains(key) { continue }
+            seen.insert(key)
+            deduped.append(DanmakuItem(time: item.time, text: text, color: item.color, mode: item.mode))
+        }
+        // 太多时均匀抽稀，避免渲染卡顿
+        let cap = 8000
+        if deduped.count > cap {
+            let step = Double(deduped.count) / Double(cap)
+            var thinned: [DanmakuItem] = []
+            var i = 0.0
+            while Int(i) < deduped.count {
+                thinned.append(deduped[Int(i)])
+                i += step
+            }
+            return thinned
+        }
+        return deduped
+    }
+
+    // MARK: 通用工具
+
+    private static let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+
+    private static func episodeNumber(_ episode: String) -> Int {
+        let digits = episode.filter { $0.isNumber }
+        if let n = Int(digits), n > 0 { return n }
+        return 1
+    }
+
+    private static func normalize(_ s: String) -> String {
+        var t = s.lowercased()
+        for ch in [" ", "　", "：", ":", "《", "》", "·", "-", "_", "（", "）", "(", ")"] {
+            t = t.replacingOccurrences(of: ch, with: "")
+        }
+        return t
+    }
+
+    /// 候选标题打分：完全相等最高，包含次之，不相关返回 -1
+    private static func titleScore(candidate: String, wanted: String) -> Int {
+        let c = normalize(candidate)
+        let w = normalize(wanted)
+        if c.isEmpty || w.isEmpty { return -1 }
+        if c == w { return 100 }
+        if c.hasPrefix(w) || w.hasPrefix(c) { return 80 }
+        if c.contains(w) || w.contains(c) { return 60 }
+        return -1
+    }
+
+    private static func stripTags(_ s: String) -> String {
+        var out = s
+        while let lt = out.firstIndex(of: "<"), let gt = out[lt...].firstIndex(of: ">") {
+            out.removeSubrange(lt...gt)
+        }
+        return out.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func md5Hex(_ s: String) -> String {
+        let digest = Insecure.MD5.hash(data: Data(s.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func enc(_ s: String) -> String {
+        s.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? s
+    }
+
+    private static func request(_ urlString: String, headers: [String: String] = [:],
+                                body: Data? = nil, method: String? = nil,
+                                timeout: TimeInterval = 10) async -> Data? {
+        guard let url = URL(string: urlString) else { return nil }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = timeout
+        req.setValue(ua, forHTTPHeaderField: "User-Agent")
+        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        if let body = body {
+            req.httpBody = body
+            req.httpMethod = method ?? "POST"
+        } else if let method = method {
+            req.httpMethod = method
+        }
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse, http.statusCode < 400 else { return nil }
+        return data
+    }
+
+    private static func getJSON(_ urlString: String, headers: [String: String] = [:],
+                                body: Data? = nil, timeout: TimeInterval = 10) async -> [String: Any]? {
+        guard let data = await request(urlString, headers: headers, body: body, timeout: timeout),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return obj
+    }
+
+    /// 并行拉多个分段 URL，返回各自 Data（失败的跳过）
+    private static func fetchSegments(_ urls: [String], headers: [String: String] = [:]) async -> [Data] {
+        var results: [Data] = []
+        await withTaskGroup(of: Data?.self) { group in
+            for url in urls {
+                group.addTask { await PlatformDanmakuService.request(url, headers: headers, timeout: 10) }
+            }
+            for await data in group {
+                if let data = data { results.append(data) }
+            }
+        }
+        return results
+    }
+
+    private static func parseColor(_ value: Any?) -> UInt32 {
+        if let n = value as? NSNumber {
+            let v = n.int64Value
+            if v >= 0 && v <= 0xFFFFFF { return UInt32(v) }
+            return 0xFFFFFF
+        }
+        let s = stringValue(value).trimmingCharacters(in: .whitespaces)
+        if s.isEmpty { return 0xFFFFFF }
+        if s.hasPrefix("#") {
+            let hex = String(s.dropFirst())
+            if hex.count == 6, let v = UInt32(hex, radix: 16) { return v }
+            if hex.count == 8, let v = UInt32(String(hex.dropFirst(2)), radix: 16) { return v }
+            return 0xFFFFFF
+        }
+        if s.count == 6, let v = UInt32(s, radix: 16), s.allSatisfy({ $0.isHexDigit }) { return v }
+        if let v = UInt32(s), v <= 0xFFFFFF { return v }
+        return 0xFFFFFF
+    }
+
+    private static func timeToSeconds(_ raw: String) -> Double {
+        let parts = raw.trimmingCharacters(in: .whitespaces).split(separator: ":").map { Double($0) ?? -1 }
+        if parts.contains(where: { $0 < 0 }) || parts.isEmpty { return 0 }
+        if parts.count == 3 { return parts[0] * 3600 + parts[1] * 60 + parts[2] }
+        if parts.count == 2 { return parts[0] * 60 + parts[1] }
+        return parts[0]
+    }
+
+    // MARK: 芒果TV
+
+    private static func fetchMango(title: String, ep: Int) async -> [DanmakuItem] {
+        let hour = Int(Date().timeIntervalSince1970 / 3600)
+        let did = md5Hex("panda-danmu-mango-\(hour)")
+        let seq = md5Hex("\(did).\(Int(Date().timeIntervalSince1970 * 1000))")
+        let searchURL = "https://mobileso.bz.mgtv.com/aphone/search/rebirth/v2?q=\(enc(title))&_support=10100001&device=23127PN0CC&osVersion=16&appVersion=9.3.3&did=\(did)&mac=\(did)&seqId=\(seq)&ticket=&userId=0&osType=android&type=10&abroad=0"
+        guard let obj = await getJSON(searchURL, headers: ["User-Agent": "Dalvik/2.1.0 (Linux; U; Android 16; 23127PN0CC Build/AP1A.240505.003)"]),
+              let data = obj["data"] as? [String: Any],
+              let contents = data["contents"] as? [[String: Any]] else { return [] }
+        // 优先 mediaRebirthV2 媒体块；没有时退化为出现最多的 clipId（合集 ID）
+        var bestID = ""
+        var bestScore = -1
+        var clipCounts: [String: Int] = [:]
+        for block in contents {
+            let items = block["data"] as? [[String: Any]] ?? []
+            for item in items {
+                let clipId = stringValue(item["clipId"])
+                if clipId.isEmpty { continue }
+                clipCounts[clipId, default: 0] += 1
+                if stringValue(block["type"]) == "mediaRebirthV2" {
+                    let name = stripTags(stringValue(item["title"]))
+                    let score = titleScore(candidate: name, wanted: title)
+                    if score > bestScore { bestScore = score; bestID = clipId }
+                }
+            }
+        }
+        if bestID.isEmpty {
+            // 搜索结果里反复出现的 clipId 即该剧合集
+            if let top = clipCounts.max(by: { $0.value < $1.value }), top.value >= 2 {
+                bestID = top.key
+            } else { return [] }
+        }
+        let cid = bestID
+        // 剧集列表（可能按月分页）
+        func fetchMonth(_ month: String) async -> [String: Any]? {
+            let url = "https://pcweb.api.mgtv.com/variety/showlist?allowedRC=1&collection_id=\(cid)&month=\(month)&page=1&_support=10000000"
+            let obj = await getJSON(url, headers: ["Referer": "https://www.mgtv.com/"])
+            return obj?["data"] as? [String: Any]
+        }
+        guard let first = await fetchMonth(""), let firstList = first["list"] as? [[String: Any]], !firstList.isEmpty else { return [] }
+        var episodes = firstList
+        let months = (first["tab_m"] as? [[String: Any]] ?? []).dropFirst().prefix(5).map { stringValue($0["m"]) }.filter { !$0.isEmpty }
+        for month in months {
+            if let page = await fetchMonth(month), let list = page["list"] as? [[String: Any]] {
+                episodes.append(contentsOf: list)
+            }
+        }
+        let blacklist = ["抢先", "加更", "花絮", "预告", "特辑", "彩蛋", "专访", "幕后", "纯享", "未播", "番外", "片花", "看点", "速看", "解读"]
+        var seenVid = Set<String>()
+        var picked: (vid: String, duration: Double)?
+        var fallback: (vid: String, duration: Double)?
+        var index = 0
+        for item in episodes {
+            let vid = stringValue(item["video_id"])
+            if vid.isEmpty || seenVid.contains(vid) || stringValue(item["isnew"]) == "2" { continue }
+            let full = stringValue(item["t2"]) + " " + stringValue(item["t1"]) + " " + stringValue(item["t3"])
+            if blacklist.contains(where: { full.contains($0) }) { continue }
+            seenVid.insert(vid)
+            index += 1
+            let num = Int(stringValue(item["t2"]).filter { $0.isNumber }) ?? index
+            let dur = timeToSeconds(stringValue(item["time"]))
+            if fallback == nil { fallback = (vid, dur) }
+            if num == ep { picked = (vid, dur); break }
+        }
+        guard let target = picked ?? (ep == 1 ? fallback : nil) else { return [] }
+        var duration = target.duration
+        if duration <= 0 {
+            if let info = await getJSON("https://pcweb.api.mgtv.com/video/info?cid=\(cid)&vid=\(target.vid)"),
+               let d = info["data"] as? [String: Any], let i = d["info"] as? [String: Any] {
+                duration = timeToSeconds(stringValue(i["time"]))
+            }
+        }
+        if duration <= 0 { duration = 3600 }
+        // CDN 分段地址
+        var cdnHost = ""
+        var cdnVersion = ""
+        if let ctl = await getJSON("https://galaxy.bz.mgtv.com/getctlbarrage?version=8.1.39&abroad=0&uuid=&os=10.15.7&platform=0&mac=&vid=\(target.vid)&pid=&cid=\(cid)&ticket="),
+           let d = ctl["data"] as? [String: Any] {
+            cdnHost = stringValue(d["cdn_list"]).split(separator: ",").first.map(String.init) ?? ""
+            cdnVersion = stringValue(d["cdn_version"])
+        }
+        let segmentCount = min(90, Int(ceil(duration / 60)))
+        var urls: [String] = []
+        for i in 0..<segmentCount {
+            if !cdnHost.isEmpty && !cdnVersion.isEmpty {
+                urls.append("https://\(cdnHost)/\(cdnVersion)/\(i).json")
+            } else {
+                urls.append("https://galaxy.bz.mgtv.com/rdbarrage?vid=\(target.vid)&cid=\(cid)&time=\(i * 60000)")
+            }
+        }
+        var items: [DanmakuItem] = []
+        for data in await fetchSegments(urls) {
+            guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let d = obj["data"] as? [String: Any],
+                  let list = d["items"] as? [[String: Any]] else { continue }
+            for raw in list {
+                let text = stringValue(raw["content"]).trimmingCharacters(in: .whitespaces)
+                let time = (Double(stringValue(raw["time"])) ?? -1) / 1000
+                if text.isEmpty || time < 0 { continue }
+                var mode = 1
+                let pos = Int(stringValue(raw["v2_position"])) ?? 0
+                if pos == 1 { mode = 5 } else if pos == 2 { mode = 4 }
+                var color: UInt32 = 0xFFFFFF
+                if let v2 = raw["v2_color"] as? [String: Any],
+                   let left = v2["color_left"] as? [String: Any] {
+                    let r = Int(stringValue(left["r"])) ?? -1
+                    let g = Int(stringValue(left["g"])) ?? -1
+                    let b = Int(stringValue(left["b"])) ?? -1
+                    if r >= 0 && g >= 0 && b >= 0 {
+                        color = UInt32((min(255, r) << 16) | (min(255, g) << 8) | min(255, b))
+                    }
+                }
+                items.append(DanmakuItem(time: time, text: text, color: color, mode: mode))
+            }
+        }
+        return items
+    }
+
+    // MARK: B站
+
+    private static func fetchBilibili(title: String, ep: Int) async -> [DanmakuItem] {
+        // WBI 签名 key
+        var mixinKey = "dba4a5925b345b4598b7452c75070bca"
+        if let nav = await getJSON("https://api.bilibili.com/x/web-interface/nav", headers: ["Referer": "https://www.bilibili.com/"]),
+           let d = nav["data"] as? [String: Any], let wbi = d["wbi_img"] as? [String: Any] {
+            let img = stringValue(wbi["img_url"]).split(separator: "/").last.map(String.init) ?? ""
+            let sub = stringValue(wbi["sub_url"]).split(separator: "/").last.map(String.init) ?? ""
+            let raw = String(img.split(separator: ".").first ?? "") + String(sub.split(separator: ".").first ?? "")
+            let table = [46,47,18,2,53,8,23,32,15,50,10,31,58,3,45,35,27,43,5,49,33,9,42,19,29,28,14,39,12,38,41,13,37,48,7,16,24,55,40,61,26,17,0,1,60,51,30,4,22,25,54,21,56,59,6,63,57,62,11,36,20,34,44,52]
+            let chars = Array(raw)
+            if chars.count >= 64 {
+                mixinKey = String(table.map { chars[$0] }.prefix(32))
+            }
+        }
+        func signedQuery(_ params: [String: String]) -> String {
+            var p = params
+            p["wts"] = String(Int(Date().timeIntervalSince1970))
+            let query = p.keys.sorted().map { "\(enc($0))=\(enc(p[$0] ?? ""))" }.joined(separator: "&")
+            return query + "&w_rid=" + md5Hex(query + mixinKey)
+        }
+        var bestSeason = ""
+        var bestScore = -1
+        for type in ["media_bangumi", "media_ft"] {
+            let qs = signedQuery(["keyword": title, "search_type": type])
+            guard let obj = await getJSON("https://api.bilibili.com/x/web-interface/wbi/search/type?\(qs)",
+                                          headers: ["Referer": "https://www.bilibili.com/"]),
+                  let d = obj["data"] as? [String: Any],
+                  let result = d["result"] as? [[String: Any]] else { continue }
+            for item in result {
+                let seasonId = stringValue(item["season_id"])
+                if seasonId.isEmpty { continue }
+                let name = stripTags(stringValue(item["title"]))
+                let score = titleScore(candidate: name, wanted: title)
+                if score > bestScore { bestScore = score; bestSeason = seasonId }
+            }
+        }
+        guard !bestSeason.isEmpty, bestScore >= 0 else { return [] }
+        // 剧集列表
+        var cid = ""
+        var aid = ""
+        var duration = 0.0
+        for api in ["https://api.bilibili.com/pgc/view/web/season?season_id=\(bestSeason)",
+                    "https://api.bilibili.com/pgc/web/season/section?season_id=\(bestSeason)"] {
+            guard let obj = await getJSON(api, headers: ["Referer": "https://www.bilibili.com/"]),
+                  let result = obj["result"] as? [String: Any] else { continue }
+            var rawEps: [[String: Any]] = []
+            if let main = result["main_section"] as? [String: Any], let eps = main["episodes"] as? [[String: Any]] {
+                rawEps = eps
+            } else if let eps = result["episodes"] as? [[String: Any]] {
+                rawEps = eps
+            }
+            if rawEps.isEmpty { continue }
+            for (idx, item) in rawEps.enumerated() {
+                let num = Int(stringValue(item["title"]).filter { $0.isNumber }) ?? (idx + 1)
+                if num == ep || (ep == 1 && idx == 0) {
+                    cid = stringValue(item["cid"])
+                    aid = stringValue(item["aid"])
+                    duration = (Double(stringValue(item["duration"])) ?? 0) / 1000
+                    break
+                }
+            }
+            if !cid.isEmpty { break }
+        }
+        guard !cid.isEmpty else { return [] }
+        let segmentCount = duration > 0 ? min(25, Int(ceil(duration / 360))) : 12
+        var urls: [String] = []
+        for i in 1...segmentCount {
+            if aid.isEmpty {
+                urls.append("https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid=\(cid)&segment_index=\(i)")
+            } else {
+                urls.append("https://api.bilibili.com/x/v2/dm/web/seg.so?type=1&oid=\(cid)&pid=\(aid)&segment_index=\(i)")
+            }
+        }
+        var items: [DanmakuItem] = []
+        for data in await fetchSegments(urls, headers: ["Referer": "https://www.bilibili.com/"]) {
+            items.append(contentsOf: parseBilibiliProtobuf(data))
+        }
+        return items
+    }
+
+    /// B站 seg.so protobuf 最小解析：field1=弹幕消息，内含 2=时间ms 3=模式 5=颜色 7=文本
+    private static func parseBilibiliProtobuf(_ data: Data) -> [DanmakuItem] {
+        let bytes = [UInt8](data)
+        var items: [DanmakuItem] = []
+        var offset = 0
+        while offset < bytes.count {
+            guard let (key, afterKey) = readVarint(bytes, offset) else { break }
+            offset = afterKey
+            let field = key >> 3
+            let wire = key & 7
+            if field != 1 || wire != 2 {
+                guard let next = skipField(bytes, offset, wire), next > offset else { break }
+                offset = next
+                continue
+            }
+            guard let (msg, nextOffset) = readLengthDelimited(bytes, offset) else { break }
+            offset = nextOffset
+            var inner = 0
+            var progress: UInt64 = 0
+            var mode = 1
+            var color: UInt32 = 0xFFFFFF
+            var content = ""
+            while inner < msg.count {
+                guard let (tag, afterTag) = readVarint(msg, inner) else { break }
+                inner = afterTag
+                let fn = tag >> 3
+                let wt = tag & 7
+                if wt == 0 {
+                    guard let (val, next) = readVarint(msg, inner) else { break }
+                    inner = next
+                    if fn == 2 { progress = val }
+                    else if fn == 3 { mode = Int(val) }
+                    else if fn == 5 { color = UInt32(val & 0xFFFFFF) }
+                } else if wt == 2 {
+                    guard let (valBytes, next) = readLengthDelimited(msg, inner) else { break }
+                    inner = next
+                    if fn == 7 { content = String(bytes: valBytes, encoding: .utf8) ?? "" }
+                } else {
+                    guard let next = skipField(msg, inner, wt), next > inner else { break }
+                    inner = next
+                }
+            }
+            if !content.isEmpty {
+                let m = (mode == 4 || mode == 5) ? mode : 1
+                items.append(DanmakuItem(time: Double(progress) / 1000, text: content, color: color, mode: m))
+            }
+        }
+        return items
+    }
+
+    private static func readVarint(_ bytes: [UInt8], _ offset: Int) -> (UInt64, Int)? {
+        var result: UInt64 = 0
+        var shift: UInt64 = 0
+        var pos = offset
+        while pos < bytes.count && pos - offset < 10 {
+            let b = bytes[pos]
+            pos += 1
+            if shift < 64 {
+                result |= UInt64(b & 0x7F) << shift
+            }
+            if (b & 0x80) == 0 { return (result, pos) }
+            shift += 7
+        }
+        return pos > offset ? (result, pos) : nil
+    }
+
+    private static func readLengthDelimited(_ bytes: [UInt8], _ offset: Int) -> ([UInt8], Int)? {
+        guard let (length, start) = readVarint(bytes, offset) else { return nil }
+        let end = min(bytes.count, start + Int(min(length, UInt64(bytes.count))))
+        guard end >= start else { return nil }
+        return (Array(bytes[start..<end]), end)
+    }
+
+    private static func skipField(_ bytes: [UInt8], _ offset: Int, _ wire: UInt64) -> Int? {
+        switch wire {
+        case 0: return readVarint(bytes, offset)?.1
+        case 1: return offset + 8
+        case 2: return readLengthDelimited(bytes, offset)?.1
+        case 5: return offset + 4
+        default: return nil
+        }
+    }
+
+    // MARK: 腾讯视频
+
+    private static func fetchTencent(title: String, ep: Int) async -> [DanmakuItem] {
+        let payload: [String: Any] = [
+            "version": "25071701", "clientType": 1, "filterValue": "",
+            "uuid": "0379274D-05A0-4EB6-A89C-878C9A460426", "query": title,
+            "retry": 0, "pagenum": 0, "isPrefetch": true, "pagesize": 20,
+            "queryFrom": 0, "searchDatakey": "", "transInfo": "", "isneedQc": true,
+            "preQid": "", "adClientInfo": "",
+            "extraInfo": ["multi_terminal_pc": "1", "themeType": "1", "sugRelatedIds": "{}", "appVersion": ""],
+        ]
+        guard let body = try? JSONSerialization.data(withJSONObject: payload),
+              let obj = await getJSON("https://pbaccess.video.qq.com/trpc.videosearch.mobile_search.MultiTerminalSearch/MbSearch?vplatform=2",
+                                      headers: ["Content-Type": "application/json", "Origin": "https://v.qq.com",
+                                                "Referer": "https://v.qq.com/x/search/?q=\(enc(title))",
+                                                "Cookie": "tvfe_boss_uuid=ee8f05103d59226f; pgv_pvid=3155633511; video_platform=2; ptag=v_qq_com; main_login=qq"],
+                                      body: body),
+              let data = obj["data"] as? [String: Any] else { return [] }
+        var rows: [[String: Any]] = []
+        for box in data["areaBoxList"] as? [[String: Any]] ?? [] {
+            if stringValue(box["boxId"]) == "MainNeed" {
+                rows = box["itemList"] as? [[String: Any]] ?? []
+                break
+            }
+        }
+        if rows.isEmpty, let normal = data["normalList"] as? [String: Any] {
+            rows = normal["itemList"] as? [[String: Any]] ?? []
+        }
+        var bestCID = ""
+        var bestScore = -1
+        for row in rows {
+            guard let doc = row["doc"] as? [String: Any], let info = row["videoInfo"] as? [String: Any] else { continue }
+            let cid = stringValue(doc["id"])
+            let name = stripTags(stringValue(info["title"]))
+            if cid.isEmpty || name.isEmpty { continue }
+            let score = titleScore(candidate: name, wanted: title)
+            if score > bestScore { bestScore = score; bestCID = cid }
+        }
+        guard !bestCID.isEmpty, bestScore >= 0 else { return [] }
+        // 剧集列表
+        func fetchPage(_ context: String) async -> [String: Any]? {
+            let pagePayload: [String: Any] = [
+                "has_cache": 1,
+                "page_params": [
+                    "req_from": "web_vsite", "page_id": "vsite_episode_list",
+                    "page_type": "detail_operation", "id_type": "1", "page_size": "",
+                    "cid": bestCID, "vid": "", "lid": "", "page_num": "",
+                    "page_context": context, "detail_page_type": "1",
+                ],
+            ]
+            guard let b = try? JSONSerialization.data(withJSONObject: pagePayload) else { return nil }
+            let obj = await getJSON("https://pbaccess.video.qq.com/trpc.universal_backend_service.page_server_rpc.PageServer/GetPageData?video_appid=3000010&vversion_name=8.2.96&vversion_platform=2",
+                                    headers: ["Content-Type": "application/json", "Origin": "https://v.qq.com",
+                                              "Referer": "https://v.qq.com/x/cover/\(bestCID).html"],
+                                    body: b)
+            return obj?["data"] as? [String: Any]
+        }
+        func extractEpisodes(_ root: [String: Any]?) -> [(vid: String, title: String)] {
+            var out: [(String, String)] = []
+            for mList in root?["module_list_datas"] as? [[String: Any]] ?? [] {
+                for mData in mList["module_datas"] as? [[String: Any]] ?? [] {
+                    guard let lists = mData["item_data_lists"] as? [String: Any] else { continue }
+                    for item in lists["item_datas"] as? [[String: Any]] ?? [] {
+                        guard let p = item["item_params"] as? [String: Any] else { continue }
+                        let vid = stringValue(p["vid"])
+                        if vid.isEmpty || stringValue(p["is_trailer"]) == "1" { continue }
+                        let t = stringValue(p["play_title"]).isEmpty
+                            ? stringValue(p["union_title"]) + " " + stringValue(p["title"])
+                            : stringValue(p["play_title"])
+                        out.append((vid, t))
+                    }
+                }
+            }
+            return out
+        }
+        guard let initial = await fetchPage("cid=\(bestCID)&detail_page_type=1&req_from=web_vsite&req_from_second_type=&req_type=0") else { return [] }
+        var contexts: [String] = []
+        for mList in initial["module_list_datas"] as? [[String: Any]] ?? [] {
+            for mData in mList["module_datas"] as? [[String: Any]] ?? [] {
+                if let params = mData["module_params"] as? [String: Any],
+                   let tabsText = params["tabs"] as? String,
+                   let tabsData = tabsText.data(using: .utf8),
+                   let tabs = try? JSONSerialization.jsonObject(with: tabsData) as? [[String: Any]] {
+                    contexts = tabs.map { stringValue($0["page_context"]) }.filter { !$0.isEmpty }
+                }
+            }
+        }
+        var episodes: [(vid: String, title: String)] = []
+        if contexts.isEmpty {
+            episodes = extractEpisodes(initial)
+        } else {
+            for context in contexts.prefix(12) {
+                episodes.append(contentsOf: extractEpisodes(await fetchPage(context)))
+            }
+        }
+        var seenVid = Set<String>()
+        var targetVid = ""
+        var fallbackVid = ""
+        var index = 0
+        for item in episodes {
+            if seenVid.contains(item.vid) { continue }
+            seenVid.insert(item.vid)
+            index += 1
+            if fallbackVid.isEmpty { fallbackVid = item.vid }
+            let num = Int(item.title.filter { $0.isNumber }) ?? index
+            if num == ep { targetVid = item.vid; break }
+        }
+        if targetVid.isEmpty && ep == 1 { targetVid = fallbackVid }
+        guard !targetVid.isEmpty else { return [] }
+        // 弹幕分段
+        guard let base = await getJSON("https://dm.video.qq.com/barrage/base/\(targetVid)"),
+              let indexMap = base["segment_index"] as? [String: Any] else { return [] }
+        var names: [String] = []
+        for (_, value) in indexMap {
+            if let entry = value as? [String: Any] {
+                let name = stringValue(entry["segment_name"])
+                if !name.isEmpty { names.append(name) }
+            }
+        }
+        let urls = names.prefix(200).map { "https://dm.video.qq.com/barrage/segment/\(targetVid)/\($0)" }
+        var items: [DanmakuItem] = []
+        for data in await fetchSegments(Array(urls)) {
+            guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let list = obj["barrage_list"] as? [[String: Any]] else { continue }
+            for raw in list {
+                let text = stringValue(raw["content"]).trimmingCharacters(in: .whitespaces)
+                let time = (Double(stringValue(raw["time_offset"])) ?? -1) / 1000
+                if text.isEmpty || time < 0 { continue }
+                var color: UInt32 = 0xFFFFFF
+                var mode = 1
+                let styleText = stringValue(raw["content_style"])
+                if let styleData = styleText.data(using: .utf8),
+                   let style = try? JSONSerialization.jsonObject(with: styleData) as? [String: Any] {
+                    if let gradients = style["gradient_colors"] as? [Any], let first = gradients.first {
+                        color = parseColor(first)
+                    } else if let c = style["color"] {
+                        color = PlatformDanmakuService.parseColor(c)
+                    }
+                    let pos = Int(stringValue(style["position"])) ?? 0
+                    if pos == 2 { mode = 5 } else if pos == 3 { mode = 4 }
+                }
+                items.append(DanmakuItem(time: time, text: text, color: color, mode: mode))
+            }
+        }
+        return items
+    }
+
+    // MARK: 优酷
+
+    private static func fetchYouku(title: String, ep: Int) async -> [DanmakuItem] {
+        let appKey = "24679788"
+        let clientId = "53e6cc67237fc59a"
+        let salt = "MkmC9SoIw6xCkSKHhJ7b5D2r51kBiREr"
+        let searchURL = "https://search.youku.com/api/search?keyword=\(enc(title))&userAgent=\(enc(ua))&site=1&categories=0&ftype=0&ob=0&pg=1"
+        guard let obj = await getJSON(searchURL, headers: ["Referer": "https://www.youku.com/"]),
+              let comps = obj["pageComponentList"] as? [[String: Any]] else { return [] }
+        var bestShow = ""
+        var bestScore = -1
+        for comp in comps {
+            guard let cd = comp["commonData"] as? [String: Any] else { continue }
+            let showId = stringValue(cd["showId"])
+            let isYouku = Int(stringValue(cd["isYouku"])) ?? 0
+            let hasYouku = Int(stringValue(cd["hasYouku"])) ?? 0
+            if showId.isEmpty || (isYouku != 1 && hasYouku != 1) { continue }
+            let name = stripTags(stringValue((cd["titleDTO"] as? [String: Any])?["displayName"]))
+            if name.contains("解读") || name.contains("揭秘") || name.contains("抢先看") { continue }
+            let score = titleScore(candidate: name, wanted: title)
+            if score > bestScore { bestScore = score; bestShow = showId }
+        }
+        guard !bestShow.isEmpty, bestScore >= 0 else { return [] }
+        // 剧集
+        var videos: [[String: Any]] = []
+        var page = 1
+        while page <= 4 {
+            let url = "https://openapi.youku.com/v2/shows/videos.json?client_id=\(clientId)&package=com.huawei.hwvplayer.youku&ext=show&show_id=\(enc(bestShow))&page=\(page)&count=100"
+            guard let pageObj = await getJSON(url), let list = pageObj["videos"] as? [[String: Any]], !list.isEmpty else { break }
+            videos.append(contentsOf: list)
+            let total = Int(stringValue(pageObj["total"])) ?? videos.count
+            if videos.count >= total { break }
+            page += 1
+        }
+        var targetVid = ""
+        var fallbackVid = ""
+        for (idx, video) in videos.enumerated() {
+            let vid = stringValue(video["id"])
+            if vid.isEmpty { continue }
+            if fallbackVid.isEmpty { fallbackVid = vid }
+            let seq = Int(stringValue(video["seq"])) ?? (idx + 1)
+            if seq == ep { targetVid = vid; break }
+        }
+        if targetVid.isEmpty && ep == 1 { targetVid = fallbackVid }
+        guard !targetVid.isEmpty else { return [] }
+        var duration = 3600.0
+        if let info = await getJSON("https://openapi.youku.com/v2/videos/show.json?client_id=\(clientId)&video_id=\(enc(targetVid))&package=com.huawei.hwvplayer.youku&ext=show"),
+           let d = Double(stringValue(info["duration"])), d > 0 {
+            duration = d
+        }
+        // mtop token cookie（用独立 cookie 存储读取 _m_h5_tk）
+        let config = URLSessionConfiguration.ephemeral
+        let session = URLSession(configuration: config)
+        guard let tkURL = URL(string: "https://acs.youku.com/h5/mtop.com.youku.aplatform.weakget/1.0/?jsv=2.5.1&appKey=\(appKey)") else { return [] }
+        var tkReq = URLRequest(url: tkURL)
+        tkReq.timeoutInterval = 10
+        tkReq.setValue(ua, forHTTPHeaderField: "User-Agent")
+        _ = try? await session.data(for: tkReq)
+        let cookies = config.httpCookieStorage?.cookies(for: tkURL) ?? []
+        let tk = cookies.first { $0.name == "_m_h5_tk" }?.value ?? ""
+        let tkEnc = cookies.first { $0.name == "_m_h5_tk_enc" }?.value ?? ""
+        guard !tk.isEmpty, !tkEnc.isEmpty else { return [] }
+        let cna = String((0..<24).map { _ in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789".randomElement() ?? "a" })
+        let segmentCount = min(90, Int(floor(duration / 60)) + 1)
+        var items: [DanmakuItem] = []
+        await withTaskGroup(of: [DanmakuItem].self) { group in
+            for mat in 0..<segmentCount {
+                group.addTask {
+                    let nowMs = Int(Date().timeIntervalSince1970 * 1000)
+                    var msg: [String: Any] = [
+                        "ctime": nowMs, "ctype": 10004, "cver": "v1.0", "guid": cna,
+                        "mat": mat, "mcount": 1, "pid": 0, "sver": "3.1.0",
+                        "type": 1, "vid": targetVid,
+                    ]
+                    guard let msgData = try? JSONSerialization.data(withJSONObject: msg) else { return [] }
+                    let msgBase64 = msgData.base64EncodedString()
+                    msg["msg"] = msgBase64
+                    msg["sign"] = PlatformDanmakuService.md5Hex(msgBase64 + salt)
+                    guard let payloadData = try? JSONSerialization.data(withJSONObject: msg),
+                          let payload = String(data: payloadData, encoding: .utf8) else { return [] }
+                    let t = Int(Date().timeIntervalSince1970 * 1000)
+                    let sign = PlatformDanmakuService.md5Hex("\(String(tk.prefix(32)))&\(t)&\(appKey)&\(payload)")
+                    let qs = "jsv=2.5.6&appKey=\(appKey)&t=\(t)&sign=\(sign)&api=mopen.youku.danmu.list&v=1.0&type=originaljson&dataType=jsonp&timeout=20000&jsonpIncPrefix=utility"
+                    let form = "data=" + (payload.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? payload)
+                    guard let data = await PlatformDanmakuService.request("https://acs.youku.com/h5/mopen.youku.danmu.list/1.0/?\(qs)",
+                                                   headers: ["Cookie": "_m_h5_tk=\(tk);_m_h5_tk_enc=\(tkEnc);",
+                                                             "Referer": "https://v.youku.com",
+                                                             "Content-Type": "application/x-www-form-urlencoded"],
+                                                   body: Data(form.utf8)),
+                          let outer = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                          let outerData = outer["data"] as? [String: Any],
+                          let resultText = outerData["result"] as? String,
+                          let resultData = resultText.data(using: .utf8),
+                          let inner = try? JSONSerialization.jsonObject(with: resultData) as? [String: Any],
+                          let innerData = inner["data"] as? [String: Any],
+                          let list = innerData["result"] as? [[String: Any]] else { return [] }
+                    var out: [DanmakuItem] = []
+                    for raw in list {
+                        let text = stringValue(raw["content"]).trimmingCharacters(in: .whitespaces)
+                        let time = (Double(stringValue(raw["playat"])) ?? -1) / 1000
+                        if text.isEmpty || time < 0 { continue }
+                        var color: UInt32 = 0xFFFFFF
+                        var mode = 1
+                        let propText = stringValue(raw["propertis"])
+                        if let propData = propText.data(using: .utf8),
+                           let prop = try? JSONSerialization.jsonObject(with: propData) as? [String: Any] {
+                            if let c = prop["color"] { color = PlatformDanmakuService.parseColor(c) }
+                            let pos = Int(stringValue(prop["pos"])) ?? 0
+                            if pos == 1 { mode = 5 } else if pos == 2 { mode = 4 }
+                        }
+                        out.append(DanmakuItem(time: time, text: text, color: color, mode: mode))
+                    }
+                    return out
+                }
+            }
+            for await chunk in group { items.append(contentsOf: chunk) }
+        }
+        return items
+    }
+
+    // MARK: 爱奇艺
+
+    private static func fetchIqiyi(title: String, ep: Int) async -> [DanmakuItem] {
+        let params: [(String, String)] = [
+            ("key", title), ("current_page", "1"), ("mode", "1"), ("source", "input"),
+            ("suggest", ""), ("pcv", "13.074.22699"), ("version", "13.074.22699"),
+            ("pageNum", "1"), ("pageSize", "20"), ("pu", ""),
+            ("u", "f6440fc5d919dca1aea12b6aff56e1c7"), ("scale", "200"), ("token", ""),
+            ("userVip", "0"), ("conduit", ""), ("vipType", "-1"), ("os", ""),
+            ("osShortName", "win10"), ("dataType", ""), ("appMode", ""),
+            ("ad", "{\"lm\":3,\"azd\":1000000000951,\"azt\":733,\"position\":\"feed\"}"),
+            ("adExt", "{\"r\":\"2.1.5-ares6-pure\"}"),
+        ]
+        let qs = params.map { "\(enc($0.0))=\(enc($0.1))" }.joined(separator: "&")
+        guard let obj = await getJSON("https://mesh.if.iqiyi.com/portal/lw/search/homePageV3?\(qs)",
+                                      headers: ["Origin": "https://www.iqiyi.com", "Referer": "https://www.iqiyi.com/"]),
+              let data = obj["data"] as? [String: Any],
+              let templates = data["templates"] as? [[String: Any]] else { return [] }
+        var bestPlayID = ""
+        var bestLinkID = ""
+        var bestScore = -1
+        for tpl in templates {
+            var albums: [[String: Any]] = []
+            let templateNo = Int(stringValue(tpl["template"])) ?? 0
+            if templateNo == 112 {
+                albums = tpl["intentAlbumInfos"] as? [[String: Any]] ?? []
+            } else if [101, 102, 103].contains(templateNo), let album = tpl["albumInfo"] as? [String: Any] {
+                albums = [album]
+            }
+            for album in albums {
+                let channel = stringValue(album["channel"])
+                if !(channel.contains("电视剧") || channel.contains("电影") || channel.contains("动漫") || channel.contains("综艺") || channel.contains("纪录片")) { continue }
+                let pageUrl = stringValue(album["pageUrl"])
+                // 外站播放（如芒果/腾讯独播）爱奇艺没有弹幕，跳过
+                if !pageUrl.contains("iqiyi.com") { continue }
+                let name = stripTags(stringValue(album["title"]))
+                let score = titleScore(candidate: name, wanted: title)
+                if score <= bestScore { continue }
+                var linkID = ""
+                if let range = pageUrl.range(of: "v_"), let end = pageUrl[range.upperBound...].firstIndex(of: ".") {
+                    linkID = String(pageUrl[range.upperBound..<end])
+                }
+                bestScore = score
+                bestLinkID = linkID
+                bestPlayID = stringValue(album["playQipuId"])
+                if bestPlayID.isEmpty { bestPlayID = stringValue(album["qipuId"]) }
+            }
+        }
+        guard bestScore >= 0, !bestPlayID.isEmpty || !bestLinkID.isEmpty else { return [] }
+        // 剧集列表（签名接口）
+        func decodeTvid(_ raw: String) async -> String? {
+            if !raw.isEmpty && raw.allSatisfy({ $0.isNumber }) { return raw }
+            guard let obj = await getJSON("https://pcw-api.iq.com/api/decode/\(enc(raw))?platformId=3&modeCode=intl&langCode=sg") else { return nil }
+            let decoded = stringValue(obj["data"])
+            return (!decoded.isEmpty && decoded.allSatisfy({ $0.isNumber })) ? decoded : nil
+        }
+        func fetchEpisodes(entityId: String) async -> [(num: Int, tvid: String)] {
+            var p: [String: String] = [
+                "entity_id": entityId, "device_id": "qd5fwuaj4hunxxdgzwkcqmefeb3ww5hx",
+                "auth_cookie": "", "user_id": "0", "vip_type": "-1", "vip_status": "0",
+                "conduit_id": "", "pcv": "13.082.22866", "app_version": "13.082.22866",
+                "ext": "", "app_mode": "standard", "scale": "100",
+                "timestamp": String(Int(Date().timeIntervalSince1970 * 1000)),
+                "src": "pca_tvg", "os": "", "ad_ext": "{\"r\":\"2.2.0-ares6-pure\"}",
+            ]
+            let sorted = p.keys.sorted().map { "\($0)=\(p[$0] ?? "")" }.joined(separator: "&")
+            p["sign"] = md5Hex(sorted + "&secret_key=howcuteitis").uppercased()
+            let query = p.map { "\(enc($0.key))=\(enc($0.value))" }.joined(separator: "&")
+            guard let obj = await getJSON("https://www.iqiyi.com/prelw/tvg/v2/lw/base_info?\(query)",
+                                          headers: ["Referer": "https://www.iqiyi.com/"]),
+                  let d = obj["data"] as? [String: Any],
+                  let template = d["template"] as? [String: Any],
+                  let tabs = template["tabs"] as? [[String: Any]],
+                  let blocks = tabs.first?["blocks"] as? [[String: Any]] else { return [] }
+            var out: [(Int, String)] = []
+            var seen = Set<String>()
+            func pushEpisode(_ epData: [String: Any]) {
+                if Int(stringValue(epData["content_type"])) != 1 { return }
+                var tvid = ""
+                let playUrl = stringValue(epData["play_url"])
+                if let r = playUrl.range(of: "tvid=") {
+                    tvid = String(playUrl[r.upperBound...].prefix { $0.isNumber })
+                }
+                if tvid.isEmpty {
+                    let qipu = stringValue(epData["qipu_id"])
+                    if !qipu.isEmpty && qipu.allSatisfy({ $0.isNumber }) { tvid = qipu }
+                }
+                if tvid.isEmpty || seen.contains(tvid) { return }
+                seen.insert(tvid)
+                let order = Int(stringValue(epData["album_order"])) ?? 0
+                let name = stringValue(epData["short_display_name"]) + stringValue(epData["title"])
+                let num = order > 0 ? order : (Int(name.filter { $0.isNumber }) ?? (out.count + 1))
+                out.append((num, tvid))
+            }
+            for block in blocks {
+                let bkType = stringValue(block["bk_type"])
+                guard let blockData = block["data"] as? [String: Any],
+                      let groups = blockData["data"] as? [[String: Any]] else { continue }
+                if bkType == "video_list" {
+                    for group in groups {
+                        for vg in group["videos"] as? [[String: Any]] ?? [] {
+                            for epData in vg["data"] as? [[String: Any]] ?? [] { pushEpisode(epData) }
+                        }
+                    }
+                } else if bkType == "album_episodes" {
+                    for group in groups {
+                        guard let videos = group["videos"] as? [String: Any],
+                              let paged = videos["feature_paged"] as? [String: Any] else { continue }
+                        for (_, value) in paged {
+                            for epData in value as? [[String: Any]] ?? [] { pushEpisode(epData) }
+                        }
+                    }
+                }
+            }
+            return out
+        }
+        var episodes: [(num: Int, tvid: String)] = []
+        var tried = Set<String>()
+        for raw in [bestPlayID, bestLinkID] where !raw.isEmpty {
+            guard let entityId = await decodeTvid(raw), !tried.contains(entityId) else { continue }
+            tried.insert(entityId)
+            episodes = await fetchEpisodes(entityId: entityId)
+            if !episodes.isEmpty { break }
+        }
+        var targetTvid = ""
+        if let hit = episodes.first(where: { $0.num == ep }) {
+            targetTvid = hit.tvid
+        } else if ep == 1, let first = episodes.first {
+            targetTvid = first.tvid
+        } else if episodes.isEmpty, ep == 1 {
+            // 剧集接口失败时，playQipuId 本身通常就是第 1 集 tvid
+            targetTvid = await decodeTvid(bestPlayID) ?? ""
+        }
+        guard !targetTvid.isEmpty else { return [] }
+        var duration = 3600.0
+        if let info = await getJSON("https://pcw-api.iqiyi.com/video/video/baseinfo/\(targetTvid)"),
+           let d = info["data"] as? [String: Any] {
+            if let sec = Double(stringValue(d["durationSec"])), sec > 0 { duration = sec }
+            if stringValue(d["displayBarrage"]) == "false" { return [] }
+        }
+        let segmentCount = min(90, Int(ceil(duration / 60)))
+        var urls: [String] = []
+        let padded = "0000" + targetTvid
+        let bulletPath = "\(padded.suffix(4).prefix(2))/\(padded.suffix(2))"
+        for page in 1...segmentCount {
+            let sign = String(md5Hex("\(targetTvid)_60_\(page)cbzuw1259a").suffix(8))
+            urls.append("https://cmts.iqiyi.com/bullet/\(bulletPath)/\(targetTvid)_60_\(page)_\(sign).br")
+        }
+        var items: [DanmakuItem] = []
+        for data in await fetchSegments(urls, headers: ["Accept-Encoding": "br", "Content-Type": "application/octet-stream"]) {
+            guard let payload = brotliDecompress(data) else { continue }
+            items.append(contentsOf: parseIqiyiPayload(payload))
+        }
+        return items
+    }
+
+    /// 爱奇艺分段是 raw brotli（无 Content-Encoding 头），用 Compression 框架解压
+    private static func brotliDecompress(_ data: Data) -> Data? {
+        if data.isEmpty { return nil }
+        // 已是明文（XML 或 protobuf）时直接返回
+        if data.first == 60 { return data }
+        var capacity = max(data.count * 8, 65536)
+        for _ in 0..<6 {
+            var dst = Data(count: capacity)
+            let written: Int = dst.withUnsafeMutableBytes { dstPtr in
+                data.withUnsafeBytes { srcPtr in
+                    compression_decode_buffer(
+                        dstPtr.baseAddress!.assumingMemoryBound(to: UInt8.self), capacity,
+                        srcPtr.baseAddress!.assumingMemoryBound(to: UInt8.self), data.count,
+                        nil, COMPRESSION_BROTLI)
+                }
+            }
+            if written > 0 {
+                dst.count = written
+                return dst
+            }
+            capacity *= 4
+        }
+        return nil
+    }
+
+    /// 爱奇艺解压后是 protobuf（field6=时间块，内含 field2=弹幕条目）或 XML
+    private static func parseIqiyiPayload(_ data: Data) -> [DanmakuItem] {
+        if data.first == 60, let xml = String(data: data, encoding: .utf8) {
+            func extract(_ tag: String) -> [String] {
+                var out: [String] = []
+                var rest = Substring(xml)
+                while let open = rest.range(of: "<\(tag)>"), let close = rest.range(of: "</\(tag)>") {
+                    out.append(String(rest[open.upperBound..<close.lowerBound]))
+                    rest = rest[close.upperBound...]
+                }
+                return out
+            }
+            let contents = extract("content")
+            let times = extract("showTime")
+            let colors = extract("color")
+            var items: [DanmakuItem] = []
+            for (i, text) in contents.enumerated() {
+                let clean = text.trimmingCharacters(in: .whitespaces)
+                if clean.isEmpty { continue }
+                let time = i < times.count ? (Double(times[i]) ?? 0) : 0
+                let color = i < colors.count ? parseColor(colors[i]) : 0xFFFFFF
+                items.append(DanmakuItem(time: time, text: clean, color: color, mode: 1))
+            }
+            return items
+        }
+        let bytes = [UInt8](data)
+        var items: [DanmakuItem] = []
+        var offset = 0
+        while offset < bytes.count {
+            guard let (key, afterKey) = readVarint(bytes, offset) else { break }
+            offset = afterKey
+            let field = key >> 3
+            let wire = key & 7
+            if field != 6 || wire != 2 {
+                guard let next = skipField(bytes, offset, wire), next > offset else { break }
+                offset = next
+                continue
+            }
+            guard let (block, nextOffset) = readLengthDelimited(bytes, offset) else { break }
+            offset = nextOffset
+            // 时间块：field1=块起始秒（字符串），field2=弹幕条目（重复）
+            var blockTime = "0"
+            var entries: [[UInt8]] = []
+            var inner = 0
+            while inner < block.count {
+                guard let (tag, afterTag) = readVarint(block, inner) else { break }
+                inner = afterTag
+                let fn = tag >> 3
+                let wt = tag & 7
+                if wt == 2 {
+                    guard let (val, next) = readLengthDelimited(block, inner) else { break }
+                    inner = next
+                    if fn == 1 { blockTime = String(bytes: val, encoding: .utf8) ?? "0" }
+                    else if fn == 2 { entries.append(val) }
+                } else {
+                    guard let next = skipField(block, inner, wt), next > inner else { break }
+                    inner = next
+                }
+            }
+            for entry in entries {
+                var content = ""
+                var showTime = ""
+                var colorHex = "ffffff"
+                var pos = 0
+                while pos < entry.count {
+                    guard let (tag, afterTag) = readVarint(entry, pos) else { break }
+                    pos = afterTag
+                    let fn = tag >> 3
+                    let wt = tag & 7
+                    if wt == 2 {
+                        guard let (val, next) = readLengthDelimited(entry, pos) else { break }
+                        pos = next
+                        let text = String(bytes: val, encoding: .utf8) ?? ""
+                        if fn == 2 { content = text }
+                        else if fn == 6 { showTime = text }
+                        else if fn == 8 { colorHex = text }
+                    } else {
+                        guard let next = skipField(entry, pos, wt), next > pos else { break }
+                        pos = next
+                    }
+                }
+                let clean = content.trimmingCharacters(in: .whitespaces)
+                if clean.isEmpty { continue }
+                let time = Double(showTime.isEmpty ? blockTime : showTime) ?? 0
+                items.append(DanmakuItem(time: max(0, time), text: clean, color: parseColor(colorHex), mode: 1))
+            }
+        }
+        return items
     }
 }

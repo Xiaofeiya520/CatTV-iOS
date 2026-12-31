@@ -365,9 +365,17 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
 
     func loadDanmaku(sources: [MediaSource], title: String, episode: String) {
         danmakuItems = []
-        guard !sources.isEmpty else { danmakuStatus = "未添加弹幕源"; return }
         danmakuStatus = "弹幕加载中…"
         Task {
+            // 五大平台弹幕优先，无结果再走用户添加的弹幕源
+            let platformItems = await PlatformDanmakuService.fetch(title: title, episode: episode)
+            if !platformItems.isEmpty {
+                await MainActor.run {
+                    self.danmakuItems = platformItems
+                    self.danmakuStatus = "弹幕 \(platformItems.count) 条"
+                }
+                return
+            }
             for source in sources {
                 let items = await DanmakuService.fetch(base: source.url, title: title, episode: episode)
                 if !items.isEmpty {
