@@ -802,7 +802,7 @@ cleanTitle = name.trimmingCharacters(in:.whitespaces)
 if queryYear == nil { queryYear = y}
 }
 let label = episodeLabel(episode)
-let epNumber = [label.number, label.issue, episodeIndex > 0? episodeIndex: nil]
+let epNumber = [label.number, label.issue, episodeIndex > 0 ? episodeIndex : nil]
 .compactMap { $0}.first(where: { $0 > 0})?? 1
 let kind = mediaKind(typeName: typeName, episodeTitle: episode,
 episodeNumber: epNumber, episodeCount: episodeCount)
@@ -929,7 +929,7 @@ let ep = episodeTitle.trimmingCharacters(in:.whitespaces)
 if episodeCount > 1 || episodeNumber > 1 { return.tv}
 if ["正片", "HD", "高清", "完整版", "超清", "蓝光"].contains(where: { ep == $0})
 || ep.isEmpty {
-return episodeCount <= 1?.movie:.unknown
+return episodeCount <= 1 ? .movie : .unknown
 }
 return.unknown
 }
@@ -1003,7 +1003,7 @@ guard let groups = regexGroups(
 in: text, caseInsensitive: true) else { return nil}
 guard let token = groups[1]?? groups[2]?? groups[3] else { return nil}
 let num = convertChineseNumber(token)
-return num > 0? num: nil
+return num > 0 ? num : nil
 }
 
 static func stripSeasonSuffix(_ text: String) -> String {
