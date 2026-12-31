@@ -1379,27 +1379,8 @@ struct HomeView: View {
                         .zIndex(Double(visible.count - depth))
                         .allowsHitTesting(depth == 0)
                 }
-                // 首页继续观看保留删除×：固定跨在当前海报右上角，
-                // 不挂在卡片上，不随拖动/旋转/缩放移动
-                if let record = orderedContinueRecords.first {
-                    Button {
-                        continueDragX = 0
-                        history.remove(record)
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundColor(Theme.isLight ? .black.opacity(0.75) : .white)
-                            .frame(width: 36, height: 36)
-                            .liquidGlass(cornerRadius: 18)
-                            .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
-                            .frame(width: 48, height: 48)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .offset(x: cardWidth - 18, y: -18)
-                    .zIndex(99)
-                    .accessibilityLabel("删除继续观看")
-                }
+                // 首页继续观看叠摞卡不显示删除×；删除走点击散开后长按海报，
+                // 或到历史播放页用右上角「清空」键
             }
             .frame(width: cardWidth + 78, height: cardHeight + 21, alignment: .topLeading)
             .frame(maxWidth: .infinity, alignment: .center)
@@ -1443,34 +1424,19 @@ struct HomeView: View {
         LazyVGrid(columns: Theme.posterGrid, spacing: 18) {
             ForEach(history.records, id: \.id) { record in
                 continueCard(record, isCurrent: false)
-                    .overlay(alignment: .topTrailing) {
-                        continueDeleteButton(record)
-                    }
                     .contentShape(Rectangle())
                     .onTapGesture { continuePlayRecord = record }
+                    .contextMenu {
+                        Button(role: .destructive) {
+                            continueDragX = 0
+                            history.remove(record)
+                        } label: {
+                            Label("删除", systemImage: "trash")
+                        }
+                    }
                     .transition(.opacity)
             }
         }
-    }
-
-    private func continueDeleteButton(_ record: WatchRecord) -> some View {
-        Button {
-            continueDragX = 0
-            history.remove(record)
-        } label: {
-            Image(systemName: "xmark")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(Theme.isLight ? .black.opacity(0.75) : .white)
-                .frame(width: 32, height: 32)
-                .liquidGlass(cornerRadius: 16)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        // 与左上展开按键对称：同为 32pt 圆/44pt 点击区，
-        // 左键距卡边 8(卡内边距)+2+6=16，右键补 10 边距后同为 16
-        .padding(10)
-        .accessibilityLabel("删除继续观看")
     }
 
     @ViewBuilder
