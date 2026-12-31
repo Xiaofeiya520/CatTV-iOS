@@ -1250,14 +1250,15 @@ struct HomeView: View {
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)
-            .padding(.bottom, 150) // 胶囊导航避让，最后一排不被挡
+            .padding(.bottom, 190) // 胶囊导航+安全区避让，继续观看/最后一排海报完整显示不被挡
         }
     }
 
     private var banner: some View {
         // MarcoMovie 式独立实现：大海报占上半屏全幅、片名居中、
         // 液态玻璃「立即观看」按钮（点击播放）、底部轮播点
-        let bannerHeight: CGFloat = sizeClass == .regular ? 540 : min(440, UIScreen.main.bounds.width * 1.12)
+        // 手机横幅压低：原来 440 把继续观看海报顶到屏幕下半截、被底部导航挡住只能看一半
+        let bannerHeight: CGFloat = sizeClass == .regular ? 460 : min(340, UIScreen.main.bounds.width * 0.88)
         return ZStack(alignment: .bottom) {
             TabView(selection: $bannerIndex) {
                 ForEach(Array(bannerItems.enumerated()), id: \.element.id) { index, item in
