@@ -24,6 +24,7 @@ final class WeakScriptHandler: NSObject, WKScriptMessageHandler {
 final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler, WKNavigationDelegate {
     @Published var isPlaying = false
     @Published var current: Double = 0
+    var currentUpdatedAt = Date()
     @Published var duration: Double = 0
     @Published var rate: Float = 1.0
     @Published var danmakuOn = true
@@ -216,6 +217,7 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
             guard let self = self else { return }
             if let current = body["current"] as? NSNumber, current.doubleValue.isFinite {
                 self.current = current.doubleValue
+                self.currentUpdatedAt = Date()
             }
             if let duration = body["duration"] as? NSNumber, duration.doubleValue > 0 {
                 self.duration = duration.doubleValue
@@ -402,18 +404,22 @@ struct RoutePicker: UIViewRepresentable {
 struct DanmakuOverlay: View {
     @ObservedObject var controller: PlayerController
     var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .topLeading) {
-                if controller.danmakuOn {
-                    ForEach(visibleItems, id: \.id) { item in
-                        Text(item.text)
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundColor(color(item.color))
-                            .shadow(color: .black, radius: 1, x: 1, y: 1)
-                            .lineLimit(1)
-                            .fixedSize()
-                            .offset(x: xOffset(item, width: geo.size.width),
-                                    y: laneY(item, height: geo.size.height))
+        // TimelineView 本地插值时间：弹幕平滑滚动，不再每 0.5 秒跳一格
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !controller.danmakuOn || !controller.isPlaying)) { timeline in
+            GeometryReader { geo in
+                let now = controller.current + (controller.isPlaying
+                    ? min(1.0, timeline.date.timeIntervalSince(controller.currentUpdatedAt)) : 0)
+                ZStack(alignment: .topLeading) {
+                    if controller.danmakuOn {
+                        ForEach(visibleItems(now: now), id: \.id) { item in
+                            Text(item.text)
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundColor(color(item.color))
+                                .lineLimit(1)
+                                .fixedSize()
+                                .offset(x: xOffset(item, width: geo.size.width, now: now),
+                                        y: laneY(item, height: geo.size.height))
+                        }
                     }
                 }
             }
@@ -422,16 +428,24 @@ struct DanmakuOverlay: View {
         .clipped()
     }
 
-    private var visibleItems: [DanmakuItem] {
-        let now = controller.current
-        return Array(controller.danmakuItems.filter { $0.time <= now && now - $0.time < 8 }.suffix(40))
+    private func visibleItems(now: Double) -> [DanmakuItem] {
+        // 弹幕按时间排序，只取最近窗口，避免每帧全量过滤几千条
+        let items = controller.danmakuItems
+        var result: [DanmakuItem] = []
+        for item in items.reversed() {
+            if item.time > now { continue }
+            if now - item.time >= 8 { break }
+            result.append(item)
+            if result.count >= 28 { break }
+        }
+        return result
     }
 
-    private func xOffset(_ item: DanmakuItem, width: CGFloat) -> CGFloat {
+    private func xOffset(_ item: DanmakuItem, width: CGFloat, now: Double) -> CGFloat {
         if item.mode == 4 || item.mode == 5 {
             return max(0, (width - 200) / 2)
         }
-        let progress = (controller.current - item.time) / 8.0
+        let progress = (now - item.time) / 8.0
         return width - CGFloat(progress) * (width + 260)
     }
 
