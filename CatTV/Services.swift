@@ -791,7 +791,7 @@ static func fetch(title: String, episode: String, year: String = "",
 typeName: String = "", episodeIndex: Int = 0,
 episodeCount: Int = 0) async -> [DanmakuItem] {
 var cleanTitle = sanitizeSearchKeyword(title)
-guard!cleanTitle.isEmpty else { return []}
+guard !cleanTitle.isEmpty else { return []}
 var queryYear = parseYear(year)
 // 片名尾部的（2024）/是年份标注不是片名：抽出来当年份，
 // 否则搜片关键词带年份、与平台候选标题也对不上
@@ -803,7 +803,7 @@ if queryYear == nil { queryYear = y}
 }
 let label = episodeLabel(episode)
 let epNumber = [label.number, label.issue, episodeIndex > 0 ? episodeIndex : nil]
-.compactMap { $0}.first(where: { $0 > 0})?? 1
+.compactMap { $0}.first(where: { $0 > 0}) ?? 1
 let kind = mediaKind(typeName: typeName, episodeTitle: episode,
 episodeNumber: epNumber, episodeCount: episodeCount)
 let query = Query(title: cleanTitle, year: queryYear, kind: kind,
@@ -894,7 +894,7 @@ return candidates
 var candidates = ranked(await search(query.title))
 if candidates.isEmpty {
 let seasonless = stripSeasonSuffix(query.title)
-if!seasonless.isEmpty && seasonless!= query.title {
+if !seasonless.isEmpty && seasonless != query.title {
 candidates = ranked(await search(seasonless))
 }
 }
@@ -903,7 +903,7 @@ let links = await episodes(candidate)
 guard let link = pickEpisode(links: links, query: query,
 candidateType: candidate.type) else { continue}
 let items = await comments(candidate, link)
-if!items.isEmpty { return items}
+if !items.isEmpty { return items}
 }
 return []
 }
@@ -937,7 +937,7 @@ return.unknown
 /// 用户弹幕源（弹弹play 等）也要同一个集号：日期集名不能抠成 20240101
 static func danmakuEpisodeNumber(_ episode: String) -> Int {
 let label = episodeLabel(episode)
-return [label.number, label.issue].compactMap { $0}.first(where: { $0 > 0})?? 1
+return [label.number, label.issue].compactMap { $0}.first(where: { $0 > 0}) ?? 1
 }
 
 // MARK: matcher 移植（PandaTv src/main/danmu/matcher.ts，MIT）
@@ -952,7 +952,7 @@ private static let chineseUnits: [Character: Int] = [
 ]
 
 static func convertChineseNumber(_ raw: String) -> Int {
-if!raw.isEmpty && raw.allSatisfy({ $0.isNumber}) { return Int(raw)?? 0}
+if !raw.isEmpty && raw.allSatisfy({ $0.isNumber}) { return Int(raw) ?? 0}
 var result = 0
 var current = 0
 var lastUnit = 1
@@ -982,7 +982,7 @@ str.unicodeScalars
 static func stripNonTitleChars(_ str: String) -> String {
 if str.isEmpty { return ""}
 let normalized = str.applyingTransform(StringTransform(rawValue: "Any-NFKC"),
-reverse: false)?? str
+reverse: false) ?? str
 var out = ""
 for scalar in normalized.unicodeScalars {
 let v = scalar.value
@@ -1001,7 +1001,7 @@ if text.isEmpty { return nil}
 guard let groups = regexGroups(
 #"(?:第\s*([0-9一二两三四五六七八九十百千万]+)\s*[季期部])|(?:S(?:eason)?\s*(\d+))|(?:Part\s*(\d+))"#,
 in: text, caseInsensitive: true) else { return nil}
-guard let token = groups[1]?? groups[2]?? groups[3] else { return nil}
+guard let token = groups[1] ?? groups[2] ?? groups[3] else { return nil}
 let num = convertChineseNumber(token)
 return num > 0 ? num : nil
 }
@@ -1041,15 +1041,15 @@ if title.isEmpty || query.isEmpty { return false}
 let t = stripNonTitleChars(title)
 let q = stripNonTitleChars(query)
 if t.isEmpty || q.isEmpty { return false}
-let querySeason = parsedSeason?? explicitSeasonNumber(query)
+let querySeason = parsedSeason ?? explicitSeasonNumber(query)
 if let querySeason = querySeason, let titleSeason = explicitSeasonNumber(title) {
-if querySeason > 1 && titleSeason!= querySeason { return false}
-if querySeason == 1 && titleSeason!= 1 { return false}
+if querySeason > 1 && titleSeason != querySeason { return false}
+if querySeason == 1 && titleSeason != 1 { return false}
 }
 var qList = [q]
-if querySeason!= nil && parsedSeason == nil {
+if querySeason != nil && parsedSeason == nil {
 let stripped = stripNonTitleChars(stripSeasonSuffix(query))
-if!stripped.isEmpty && stripped!= q { qList.append(stripped)}
+if !stripped.isEmpty && stripped != q { qList.append(stripped)}
 }
 if qList.contains(where: { t.contains($0) || $0.contains(t)}) { return true}
 let tChars = Array(t)
@@ -1085,7 +1085,7 @@ private static func movieScore(candidate: Candidate, title: String) -> Int {
 if let type = candidate.type,
 regexContains(#"电视剧|剧集|综艺|连续剧"#, in: type) { return -1}
 // 电影合集里预告/花絮也计数，集数>1 又不是电影类型的基本是剧集
-if (candidate.episodeCount?? 0) > 1 &&!(candidate.type?.contains("电影")?? false) {
+if (candidate.episodeCount ?? 0) > 1 && !(candidate.type?.contains("电影") ?? false) {
 return -1
 }
 let main = movieTitle(title)
@@ -1105,7 +1105,7 @@ let normCand = stripNonTitleChars(candidate.title)
 let normQuery = stripNonTitleChars(query.title)
 if normCand.isEmpty || normQuery.isEmpty { return -1}
 var score = 0
-if query.kind ==.movie {
+if query.kind == .movie {
 score = movieScore(candidate: candidate, title: query.title)
 if score < 0 { return -1}
 } else if normCand == normQuery {
@@ -1126,8 +1126,8 @@ if candSeason == querySeason {
 score += 25
 } else if querySeason == 1 && candSeason == nil {
 score += 15
-} else if let candSeason = candSeason, candSeason!= querySeason {
-if query.kind ==.variety { return -1}
+} else if let candSeason = candSeason, candSeason != querySeason {
+if query.kind == .variety { return -1}
 score -= 60
 }
 } else if let candSeason = candSeason, candSeason > 1 {
@@ -1142,9 +1142,9 @@ else { score -= min(40, diff * 10)}
 if let wantedType = query.kind.chineseName, let candType = candidate.type {
 if candType.contains(wantedType) {
 score += 20
-} else if query.kind ==.movie &&!candType.contains("动漫") {
+} else if query.kind == .movie && !candType.contains("动漫") {
 score -= 35
-} else if query.kind!=.movie && candType.contains("电影") {
+} else if query.kind != .movie && candType.contains("电影") {
 score -= 35
 }
 }
