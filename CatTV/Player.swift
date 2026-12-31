@@ -2922,19 +2922,16 @@ function bufferedAhead(){
 function applyRate(){
   if(typeof gestureBoosting!=='undefined'&&gestureBoosting)return; // 长按倍速中不覆盖（PandaTv 手势）
   var eff=targetRate;
-  if(targetRate>=2&&!v.paused){
+  if(targetRate>2&&!v.paused){
     var ahead=bufferedAhead();
-    // 3x 需要约 30 秒缓冲才流畅；缓冲不足先降到能流畅播的速度，缓冲够了自动升回
-    if(ahead<targetRate*10){
-      eff=Math.max(1,Math.min(targetRate,ahead/6));
-      eff=Math.round(eff*4)/4;
-      if(eff<1)eff=1;
-    }
+    // 3x 缓冲不足时先以 2x 播攒缓冲，够 15 秒再升 3x；不做连续降速，避免速率震荡卡顿
+    if(ahead<8)eff=1.5;
+    else if(ahead<15)eff=2;
   }
   try{v.preservesPitch=true;v.webkitPreservesPitch=true;}catch(e){} // 快进/倍速保持原声调，声音不变
   if(Math.abs(v.playbackRate-eff)>0.01)v.playbackRate=eff;
 }
-setInterval(applyRate,1000);
+setInterval(applyRate,2000);
 v.addEventListener('waiting',applyRate);
 v.addEventListener('stalled',applyRate);
 v.addEventListener('playing',applyRate);
@@ -3136,7 +3133,7 @@ window.__load=function(url,resume,rate,title,showBack,showLines,dm){
     document.getElementById('lines').style.display=showLines?'':'none';
     danmakuOn=dm!==false;
     cancelPlayerGesture();
-    if(window.dmEngine||typeof dmEngine!=='undefined')dmEngine.reset(0);
+    if(typeof dmEngine!=='undefined')dmEngine.reset(resume>5?resume:0);
     syncDanmakuBtn();
     wrap.setAttribute('data-waiting','');
     applyPictureFill();
@@ -3157,7 +3154,12 @@ window.__pause=function(){v.pause();};
 window.__stop=function(){cancelPlayerGesture();dmDispose();try{v.pause();v.removeAttribute('src');v.load();}catch(e){}};
 window.__seek=function(t){if(isFinite(v.duration))v.currentTime=Math.max(0,Math.min(t,v.duration));else v.currentTime=Math.max(0,t);};
 window.__setRate=function(r){
-  targetRate=r;applyRate();
+  // 选倍速时清掉长按倍速残留状态，避免 ratechange 把速率拽回 2x / applyRate 被 gestureBoosting 挡住
+  if(typeof cancelPlayerGesture==='function')cancelPlayerGesture();
+  gestureBoosting=false;
+  targetRate=r;
+  try{v.defaultPlaybackRate=r;}catch(e){}
+  applyRate();
   speedBtn.textContent=r===1?'倍速':(Number.isInteger(r)?r.toFixed(1):r)+'x';
   post('rate',{rate:r});
 };
@@ -3520,8 +3522,9 @@ function dmStopLoop(){
 }
 function dmTick(now){
   dmRaf=0;
-  if(!danmakuOn||document.hidden||v.paused||v.ended||v.readyState<3)return;
-  if(dmWidth>0&&dmHeight>0)
+  if(!danmakuOn||document.hidden||v.paused||v.ended)return;
+  // readyState<3（缓冲中）不能停循环：停了没人重启，弹幕就再也不出来
+  if(v.readyState>=2&&dmWidth>0&&dmHeight>0)
     dmEngine.draw(dmCtx,dmFrameTime(now),dmWidth,dmHeight,dmRenderOptions());
   dmRaf=requestAnimationFrame(dmTick);
 }
@@ -3529,7 +3532,7 @@ function dmStartLoop(){
   if(dmRaf||!danmakuOn||document.hidden||v.paused||v.ended)return;
   dmRaf=requestAnimationFrame(dmTick);
 }
-v.addEventListener('waiting',dmStopLoop);
+v.addEventListener('waiting',function(){dmSmoothReady=false;dmLastFrameAt=0;dmStartLoop();});
 v.addEventListener('canplay',dmStartLoop);
 v.addEventListener('playing',dmStartLoop);
 v.addEventListener('pause',dmStopLoop);
@@ -3567,7 +3570,7 @@ window.__setDanmakuItems=function(rows){
   dmEngine.setComments(tuples,v.currentTime||0);
   dmSmoothReady=false;dmLastFrameAt=0;
   dmResize();
-  dmStartLoop();
+  if(danmakuOn)dmStartLoop();
 };
 window.__setDanmakuSettings=function(s){
   if(!s)return;
