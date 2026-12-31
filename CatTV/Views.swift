@@ -3256,12 +3256,6 @@ struct SettingsView: View {
     @AppStorage("cattv.appearance.posterEntrance") private var posterEntrance = "gravity"
     @AppStorage("cattv.player.accent") private var playerAccent = "follow"
     @AppStorage("cattv.danmaku.defaultOn") private var danmakuDefaultOn = true
-    @AppStorage("cattv.danmaku.fontSize") private var danmakuFontSize = 15.0
-    @AppStorage("cattv.danmaku.opacity") private var danmakuOpacity = 1.0
-    @AppStorage("cattv.danmaku.area") private var danmakuArea = 0.5
-    @AppStorage("cattv.danmaku.speed") private var danmakuSpeed = 8.0
-    @AppStorage("cattv.danmaku.colorMode") private var danmakuColorMode = "original"
-    @AppStorage("cattv.danmaku.blockWords") private var danmakuBlockWords = ""
     @AppStorage("cattv.playback.autoNext") private var autoNext = true
     @AppStorage("cattv.playback.removeAds") private var removeAds = true
     @AppStorage("cattv.splash.text") private var splashText = "CatTV"
@@ -3587,40 +3581,6 @@ struct SettingsView: View {
     private var playbackSection: some View {
                 card(title: "播放", note: nil) {
                     Toggle("弹幕默认开启", isOn: $danmakuDefaultOn).foregroundColor(Theme.text)
-                    HStack {
-                        Text("弹幕字号").foregroundColor(Theme.text)
-                        Slider(value: $danmakuFontSize, in: 11...24, step: 1)
-                        Text("\(Int(danmakuFontSize))").foregroundColor(Theme.secondary).frame(width: 28)
-                    }
-                    HStack {
-                        Text("弹幕透明度").foregroundColor(Theme.text)
-                        Slider(value: $danmakuOpacity, in: 0.2...1, step: 0.05)
-                        Text("\(Int(danmakuOpacity * 100))%").foregroundColor(Theme.secondary).frame(width: 42)
-                    }
-                    HStack {
-                        Text("弹幕区域").foregroundColor(Theme.text)
-                        Slider(value: $danmakuArea, in: 0.2...1, step: 0.1)
-                        Text(danmakuArea >= 0.95 ? "全屏" : "\(Int(danmakuArea * 100))%").foregroundColor(Theme.secondary).frame(width: 42)
-                    }
-                    HStack {
-                        Text("弹幕速度").foregroundColor(Theme.text)
-                        Slider(value: $danmakuSpeed, in: 5...14, step: 1)
-                        Text(danmakuSpeed <= 6 ? "快" : (danmakuSpeed >= 12 ? "慢" : "中")).foregroundColor(Theme.secondary).frame(width: 28)
-                    }
-                    HStack {
-                        Text("弹幕颜色").foregroundColor(Theme.text)
-                        Spacer()
-                        Picker("", selection: $danmakuColorMode) {
-                            Text("原色").tag("original")
-                            Text("全彩").tag("colorful")
-                            Text("纯白").tag("white")
-                        }
-                        .pickerStyle(.segmented)
-                        .frame(maxWidth: 220)
-                    }
-                    TextField("弹幕屏蔽词（逗号分隔，如：剧透,广告）", text: $danmakuBlockWords)
-                        .foregroundColor(Theme.text)
-                        .padding(10).background(.thinMaterial).cornerRadius(9)
                     Toggle("自动连播下一集（预留）", isOn: $autoNext).foregroundColor(Theme.text)
                     Toggle("去除 m3u8 广告", isOn: $removeAds).foregroundColor(Theme.text)
                     Text("播放前过滤 m3u8 里插入的广告切片（点播生效，直播不处理）；过滤失败会自动播原地址。")
