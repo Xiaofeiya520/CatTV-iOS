@@ -1852,6 +1852,16 @@ enum HLSAdFilter {
             && groupDurations.count <= max(2, segments.count / 3)
         let mainGroup = groupCounts.indices.max(by: { groupCounts[$0] < groupCounts[$1] }) ?? 0
 
+        // 文件名模式：正片切片通常同前缀+序号（如 seg001.ts），广告文件命名往往不同
+        func namePattern(_ url: URL) -> String {
+            let name = url.lastPathComponent.lowercased()
+            return name.filter { !$0.isNumber }
+        }
+        let mainPattern = dominant(segments.map { namePattern($0.url) })
+        let adKeywords = ["/ad/", "/ads/", "_ad_", "_ads_", "-ad-", "-ads-", "guanggao",
+                          "advert", "/promo/", "_promo", "adsegment", "/gg/", "_gg_"]
+        let mainGroupShare = Double(groupCounts[mainGroup]) / Double(max(1, segments.count))
+
         var adIndexes = Set<Int>()
         for (index, segment) in segments.enumerated() {
             var signals = 0
@@ -1859,17 +1869,33 @@ enum HLSAdFilter {
             if differentHost { signals += 1 }
             if segment.url.deletingLastPathComponent().absoluteString != mainDir.value
                 && mainDir.share >= 0.7 { signals += 1 }
+            // DISCONTINUITY 包围的小段（赌博广告常见：同域名同目录，只靠这个标记区分）
             let inSmallGroup = discontinuityUsable
                 && groupOf[index] != mainGroup
-                && groupDurations[groupOf[index]] <= 60
-                && groupCounts[groupOf[index]] * 10 <= segments.count
+                && groupDurations[groupOf[index]] <= 90
+                && groupCounts[groupOf[index]] * 20 <= segments.count * 3
             if inSmallGroup { signals += 1 }
             if median > 0, segment.duration < median * 0.5 || segment.duration > median * 1.8 {
                 signals += 1
             }
-            // 强信号：主流域名占比极高时，异域名切片直接判广告
+            if namePattern(segment.url) != mainPattern.value && mainPattern.share >= 0.7 {
+                signals += 1
+            }
+            let path = segment.url.absoluteString.lowercased()
+            let keywordHit = adKeywords.contains { path.contains($0) }
+            if keywordHit { signals += 1 }
+            // 片头/片尾段更激进：广告最常插在开头结尾
+            let atEdge = groupOf[index] == 0 || groupOf[index] == groupDurations.count - 1
+            // 强信号单判：
+            // - 主流域名占比极高时的异域名切片
+            // - 主组占绝大多数时，DISCONTINUITY 小段（≤90秒）直接判广告
+            // - URL 含广告关键词且不在主组
             let strongHost = differentHost && mainHost.share >= 0.8
-            if signals >= 2 || strongHost {
+            let strongGroup = inSmallGroup && mainGroupShare >= 0.6
+            let strongKeyword = keywordHit && groupOf[index] != mainGroup
+            let edgeAd = atEdge && discontinuityUsable && groupOf[index] != mainGroup
+                && groupDurations[groupOf[index]] <= 120 && signals >= 1
+            if signals >= 2 || strongHost || strongGroup || strongKeyword || edgeAd {
                 adIndexes.insert(index)
             }
         }
@@ -1880,8 +1906,8 @@ enum HLSAdFilter {
         let removedDuration = adIndexes.reduce(0) { $0 + segments[$1].duration }
         let kept = segments.indices.filter { !adIndexes.contains($0) }
         guard kept.count >= 10,
-              adIndexes.count * 4 <= segments.count,
-              removedDuration <= totalDuration * 0.2 else { return nil }
+              adIndexes.count * 10 <= segments.count * 3,
+              removedDuration <= totalDuration * 0.25 else { return nil }
 
         // 重组列表：标签里 URI= 改绝对地址，切片改绝对地址直连源站
         func absolutizeTag(_ line: String) -> String {
