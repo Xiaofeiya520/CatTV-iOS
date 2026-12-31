@@ -1971,6 +1971,43 @@ struct PlayPageView: View {
         return na == nb
     }
 
+    /// 每集自己的续播进度（片名+集标识），换集不能串上一集的进度
+    private static func episodeProgressKey(title: String, episode: String) -> String {
+        let label = PlatformDanmakuService.episodeLabel(episode)
+        let identity: String
+        if let date = label.date {
+            identity = "d" + date
+        } else if let number = label.number ?? label.issue {
+            identity = "n\(number)"
+        } else {
+            identity = "t" + episode.lowercased().filter { !$0.isWhitespace }
+        }
+        return HistoryStore.titleKey(title) + "|" + identity
+            + "|" + (label.part ?? "") + "|" + (label.edition ?? "")
+    }
+
+    private static func savedEpisodeProgress(title: String, episode: String) -> Double? {
+        let all = UserDefaults.standard.dictionary(forKey: "cattv.episodeProgress.v1")
+            as? [String: Double] ?? [:]
+        return all[episodeProgressKey(title: title, episode: episode)]
+    }
+
+    private static func saveEpisodeProgress(title: String, episode: String,
+                                            position: Double, duration: Double) {
+        guard position > 0 else { return }
+        var all = UserDefaults.standard.dictionary(forKey: "cattv.episodeProgress.v1")
+            as? [String: Double] ?? [:]
+        let key = episodeProgressKey(title: title, episode: episode)
+        // 看完（距结尾10秒内）清掉，下次从头
+        if duration > 0 && position >= duration - 10 {
+            all.removeValue(forKey: key)
+        } else {
+            all[key] = position
+        }
+        if all.count > 500 { all = Dictionary(uniqueKeysWithValues: Array(all.prefix(500))) }
+        UserDefaults.standard.set(all, forKey: "cattv.episodeProgress.v1")
+    }
+
     /// 只对集号/日期（忽略上中下）：对方线路没拆上下集时定位整集用
     private static func sameEpisodeNumber(_ a: String, _ b: String) -> Bool {
         let la = PlatformDanmakuService.episodeLabel(a)
@@ -2335,13 +2372,15 @@ struct PlayPageView: View {
         playingEpisodeName = ep.name
         var resumeAt: Double = resumeAtOverride ?? 0
         let recordID = "title|" + HistoryStore.titleKey(shown.name)
-        if resume {
-            // 同源记录优先；换源后按片名+集数找回上次进度续播
-            let record = history.records.first(where: { $0.id == recordID })
-                ?? history.records.first(where: {
-                    $0.name == shown.name && Self.sameEpisode($0.episodeName, ep.name)
-                })
-            if let record = record, record.position > 5,
+        if resume && resumeAtOverride == nil {
+            // 续播只对同一集：先查这一集自己的进度；
+            // 历史记录只有集名对得上才用，上一集的进度绝不带到下一集
+            if let saved = Self.savedEpisodeProgress(title: shown.name, episode: ep.name),
+               saved > 5 {
+                resumeAt = saved
+            } else if let record = history.records.first(where: {
+                $0.name == shown.name && Self.sameEpisode($0.episodeName, ep.name)
+            }), record.position > 5,
                record.duration == 0 || record.position < record.duration - 10 {
                 resumeAt = record.position
             }
@@ -2352,8 +2391,12 @@ struct PlayPageView: View {
             sourceName: effectiveSource?.name ?? shown.sourceName,
             sourceURL: effectiveSource?.url ?? shown.sourceURL,
             position: resumeAt, duration: 0, updatedAt: Date()))
+        let progressTitle = shown.name
+        let progressEpisode = ep.name
         controller.onProgress = { [weak history] position, duration in
             history?.updateProgress(id: recordID, position: position, duration: duration)
+            Self.saveEpisodeProgress(title: progressTitle, episode: progressEpisode,
+                                     position: position, duration: duration)
         }
         controller.onFailure = { [self] message in
             // 自动换下一条没试过的线路
@@ -2376,7 +2419,7 @@ struct PlayPageView: View {
             toolMessage = "自动播放下一集"
             // 下一集以实际在播线路为准，groupIndex 与在播线路脱节时先对齐
             groupIndex = playingGroupIndex
-            selectEpisode(playingEpisodeIndex + 1)
+            selectEpisode(playingEpisodeIndex + 1, forceStart: true)
         }
         playingEpisodeName = ep.name
         controller.title = "\(shown.name) \(ep.name)"
@@ -2419,6 +2462,8 @@ struct PlayPageView: View {
         let recordID = "title|" + HistoryStore.titleKey(shown.name)
         if controller.current > 0 {
             history.updateProgress(id: recordID, position: controller.current, duration: controller.duration)
+            Self.saveEpisodeProgress(title: shown.name, episode: playingName,
+                                     position: controller.current, duration: controller.duration)
         }
     }
 
@@ -2431,16 +2476,19 @@ struct PlayPageView: View {
         episodeIndex = locateEpisode(in: groups[index], name: name,
                                      fallbackIndex: playingEpisodeIndex)
         episodePage = episodeIndex / 20
-        playCurrent(resume: false)
+        // 同一集换线路：续这一集自己的进度
+        playCurrent(resume: true)
     }
 
-    private func selectEpisode(_ index: Int) {
+    private func selectEpisode(_ index: Int, forceStart: Bool = false) {
         guard let group = currentGroup, group.episodes.indices.contains(index),
               !isPlayingEpisode(index: index) || episodeIndex != index else { return }
         saveProgress()
         episodeIndex = index
         episodePage = index / 20
-        playCurrent(resume: true)
+        // 手动换集：只续这一集自己的进度，没有就从头；
+        // 自动下一集 forceStart 永远从头
+        playCurrent(resume: !forceStart)
     }
 
     /// 一起看：观众跟随房主切到同一集（集名/集数定位，跨线路找）
