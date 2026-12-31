@@ -264,6 +264,10 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
         }
     }
 
+    func setPictureFill(_ fill: Bool) {
+        if pageReady { js("window.__setFill && window.__setFill(\(fill))") }
+    }
+
     func syncChrome(title: String, showBack: Bool, showLines: Bool, showEpisodes: Bool = false) {
         let titleChanged = title != self.title
         let linesChanged = showLines != self.showLines
@@ -698,6 +702,7 @@ struct PlayerSurface: View {
         // 全屏走原生 fullScreenCover（带一起看/投屏），不走系统视频全屏
         controller.onFullscreenRequest = onFullscreen
         if isFullscreen { controller.controlsVisible = true }
+        controller.setPictureFill(isFullscreen)
         controller.onLinesRequest = {
             if showSourceDrawer {
                 withAnimation(.easeInOut(duration: 0.22)) { showSourceDrawer = false }
@@ -2158,11 +2163,18 @@ document.getElementById('full').onclick=function(){
 };
 document.getElementById('episodes').onclick=function(){post('episodes');showControls();};
 var pictureFill=false;
+function applyPictureFill(){
+  v.style.objectFit=pictureFill?'cover':'contain';
+  document.getElementById('picture').textContent=pictureFill?'填充':'画面';
+}
 document.getElementById('picture').onclick=function(){
   pictureFill=!pictureFill;
-  v.style.objectFit=pictureFill?'cover':'contain';
-  this.textContent=pictureFill?'填充':'画面';
+  applyPictureFill();
   showControls();
+};
+window.__setFill=function(on){
+  pictureFill=!!on;
+  applyPictureFill();
 };
 var locked=false;
 function setLocked(on){
@@ -2328,6 +2340,7 @@ window.__load=function(url,resume,rate,title,showBack,showLines,dm){
   rateTip.style.display='none';
   syncDanmakuBtn();
   spinner.style.display='block';
+  applyPictureFill();
   v.preload='auto';
   v.src=url;
   targetRate=rate||1;applyRate();
