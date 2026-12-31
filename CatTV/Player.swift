@@ -207,6 +207,10 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
                         + "\(self.rate), \(Self.jsString(self.title)), "
                         + "\(self.showBack), \(self.showLines), \(self.danmakuOn));"
                         + "window.__setAccent && window.__setAccent(\(Self.jsString(Theme.playerAccentHex)))")
+                // 弹幕在网页层渲染：新页面建好后把设置和已有弹幕数据推过去
+                // （切集时 loadDanmaku 可能先于页面 ready 完成，这里兜底补推最新一份）
+                self.pushDanmakuSettings()
+                self.pushDanmakuItems()
             } else {
                 // 非直链（分享页/腾讯芒果网页等）不能用：直接报失败，
                 // 由上层自动换线路/逐个试源列表的源，不再停在广告页（v3.4）
@@ -425,8 +429,42 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
+    // MARK: 弹幕网页层同步（渲染在播放器 HTML 的 canvas 里，video 时间直接驱动）
+
+    /// 把当前弹幕数据注入网页层（紧凑数组 [time, text, color, mode]，几千条也不大）
+    func pushDanmakuItems() {
+        guard pageReady else { return }
+        let rows: [[Any]] = danmakuItems.map { [$0.time, $0.text, Int($0.color), $0.mode] }
+        guard let data = try? JSONSerialization.data(withJSONObject: rows),
+              let json = String(data: data, encoding: .utf8) else { return }
+        js("window.__setDanmakuItems && window.__setDanmakuItems(\(json))")
+    }
+
+    /// 把弹幕设置同步给网页层；不传参时从 UserDefaults 读（面板 AppStorage 写入的同一批键）
+    func pushDanmakuSettings(fontSize: Double? = nil, opacity: Double? = nil,
+                             area: Double? = nil, speed: Double? = nil,
+                             colorMode: String? = nil, blockWords: String? = nil) {
+        guard pageReady else { return }
+        let defaults = UserDefaults.standard
+        let settings: [String: Any] = [
+            "fontSize": fontSize ?? (defaults.object(forKey: "cattv.danmaku.fontSize") as? Double) ?? 15,
+            "opacity": opacity ?? (defaults.object(forKey: "cattv.danmaku.opacity") as? Double) ?? 1,
+            "area": area ?? (defaults.object(forKey: "cattv.danmaku.area") as? Double) ?? 0.5,
+            "speed": speed ?? (defaults.object(forKey: "cattv.danmaku.speed") as? Double) ?? 8,
+            "colorMode": colorMode ?? defaults.string(forKey: "cattv.danmaku.colorMode") ?? "original",
+            "blockWords": (blockWords ?? defaults.string(forKey: "cattv.danmaku.blockWords") ?? "")
+                .split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty },
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: settings),
+              let json = String(data: data, encoding: .utf8) else { return }
+        js("window.__setDanmakuSettings && window.__setDanmakuSettings(\(json))")
+    }
+
     func loadDanmaku(sources: [MediaSource], title: String, episode: String) {
         danmakuItems = []
+        pushDanmakuItems() // 切集先清掉网页层上一集弹幕
         danmakuStatus = "弹幕加载中…"
         danmakuGeneration += 1
         let generation = danmakuGeneration
@@ -438,6 +476,7 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
                 await MainActor.run {
                     guard generation == self.danmakuGeneration else { return }
                     self.danmakuItems = platformItems
+                    self.pushDanmakuItems()
                     self.danmakuStatus = "弹幕 \(platformItems.count) 条"
                 }
                 return
@@ -448,6 +487,7 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
                     await MainActor.run {
                         guard generation == self.danmakuGeneration else { return }
                         self.danmakuItems = items
+                        self.pushDanmakuItems()
                         self.danmakuStatus = "弹幕 \(items.count) 条"
                     }
                     return
@@ -679,7 +719,8 @@ struct PlayerSurface: View {
         ZStack {
             Color.black
             WebPlayerSurfaceView(controller: controller, onBack: onBack)
-            DanmakuOverlay(controller: controller)
+            // 弹幕已搬进播放器网页层 canvas（与 video 同层、video 时间直接驱动），
+            // 原生 DanmakuOverlay 停用，避免双层弹幕
             if let watchManager = watchManager, watchManager.inRoom {
                 WatchChatOverlay(manager: watchManager)
             }
@@ -780,6 +821,12 @@ struct PlayerSurface: View {
             if matchTitleInput.isEmpty { matchTitleInput = newTitle }
         }
         .onChange(of: sourceOptions.count) { _ in wireController() }
+        .onChange(of: danmakuFontSize) { v in controller.pushDanmakuSettings(fontSize: v) }
+        .onChange(of: danmakuOpacity) { v in controller.pushDanmakuSettings(opacity: v) }
+        .onChange(of: danmakuArea) { v in controller.pushDanmakuSettings(area: v) }
+        .onChange(of: danmakuSpeed) { v in controller.pushDanmakuSettings(speed: v) }
+        .onChange(of: danmakuColorMode) { v in controller.pushDanmakuSettings(colorMode: v) }
+        .onChange(of: danmakuBlockWords) { v in controller.pushDanmakuSettings(blockWords: v) }
         .onChange(of: watchEpisode) { _ in wireController() }
         .sheet(isPresented: $showWatchTogether) {
             if let watchManager = watchManager {
@@ -851,6 +898,10 @@ struct PlayerSurface: View {
         controller.syncChrome(title: title, showBack: onBack != nil,
                               showLines: !lineNames.isEmpty || !sourceOptions.isEmpty,
                               showEpisodes: !episodeNames.isEmpty)
+        // 全屏往返 surface 重建时，把弹幕设置补推给网页层（数据在页面里不丢）
+        controller.pushDanmakuSettings(fontSize: danmakuFontSize, opacity: danmakuOpacity,
+                                       area: danmakuArea, speed: danmakuSpeed,
+                                       colorMode: danmakuColorMode, blockWords: danmakuBlockWords)
     }
 
 
@@ -2391,6 +2442,7 @@ extension PlayerController {
 html,body{width:100%;height:100%;background:#000;overflow:hidden;font-family:-apple-system,"PingFang SC",sans-serif;color:#fff}
 #wrap{position:relative;width:100%;height:100%;background:#000}
 video{width:100%;height:100%;object-fit:contain;background:#000;display:block}
+#danmakuCanvas{position:absolute;left:0;top:0;width:100%;height:100%;z-index:3;pointer-events:none}
 .bar{position:absolute;left:0;right:0;z-index:5;transition:opacity .25s}
 #top{top:0;display:flex;align-items:center;gap:10px;padding:12px 118px 22px 16px;
  background:linear-gradient(rgba(0,0,0,.55),transparent)}
@@ -2749,6 +2801,7 @@ window.__load=function(url,resume,rate,title,showBack,showLines,dm){
   document.getElementById('back').style.display=showBack?'block':'none';
   document.getElementById('lines').style.display=showLines?'block':'none';
   danmakuOn=dm!==false;
+  dmActive=[];dmNext=0;dmLastTime=-1;dmDirty=true;
   pressLocked=false;lockArmed=false;pressing=false;
   rateTip.style.display='none';
   syncDanmakuBtn();
@@ -2777,7 +2830,7 @@ window.__setLinesVisible=function(show){
 };
 window.__play=function(){v.play();};
 window.__pause=function(){v.pause();};
-window.__stop=function(){try{v.pause();v.removeAttribute('src');v.load();}catch(e){}};
+window.__stop=function(){dmItems=[];dmActive=[];dmDirty=true;try{v.pause();v.removeAttribute('src');v.load();}catch(e){}};
 window.__seek=function(t){if(isFinite(v.duration))v.currentTime=Math.max(0,Math.min(t,v.duration));else v.currentTime=Math.max(0,t);};
 window.__setRate=function(r){
   targetRate=r;applyRate();
@@ -2786,12 +2839,174 @@ window.__setRate=function(r){
 };
 window.__setDanmaku=function(on){
   danmakuOn=!!on;syncDanmakuBtn();
+  dmDirty=true;dmLastTime=-1;dmStart();
 };
 window.__fullscreen=function(){
   post('fullscreen');
 };
 window.__pip=function(){
   if(v.webkitSetPresentationMode)v.webkitSetPresentationMode('picture-in-picture');
+};
+// ===== 弹幕引擎（网页层 canvas，与 video 同层，video 时间直接驱动）=====
+// 参考 PandaTv 的 danmu.js 路线：弹幕位置由 video.currentTime 算出，
+// 暂停自动冻结、倍速自动跟随、seek 重置窗口，不经原生桥所以不抖。
+var dmCanvas=document.createElement('canvas');
+dmCanvas.id='danmakuCanvas';
+wrap.insertBefore(dmCanvas,document.getElementById('spinner'));
+var dmCtx=dmCanvas.getContext('2d');
+var dmSettings={fontSize:15,opacity:1,area:0.5,speed:8,colorMode:'original',blockWords:[]};
+var dmItems=[];        // [{t,text,color,mode,w}] 按时间排序
+var dmActive=[];       // 在屏弹幕 [{item,lane}]
+var dmNext=0;          // 下一条待发射下标
+var dmLastTime=-1;     // 上一帧 video 时间（seek 检测）
+var dmDirty=true;      // 暂停时只重绘一次
+var dmDrawnTime=-999;  // 上次实际绘制的 video 时间
+var dmRaf=0;
+var dmPalette=['#FF6B9D','#FFD93D','#6BCBFF','#95E06C','#C39BFF','#FF9F68'];
+function dmHash(s){var h=0;for(var i=0;i<s.length;i++){h=(h*31+s.charCodeAt(i))|0;}return Math.abs(h);}
+function dmColor(item){
+  if(dmSettings.colorMode==='white')return '#ffffff';
+  var c=item.color;
+  if(dmSettings.colorMode==='colorful'&&(c===0xFFFFFF||c===0))
+    return dmPalette[dmHash(item.text)%dmPalette.length];
+  return '#'+('000000'+c.toString(16)).slice(-6);
+}
+function dmFont(){return '500 '+dmSettings.fontSize+'px -apple-system,"PingFang SC",sans-serif';}
+function dmLaneHeight(){return Math.max(22,dmSettings.fontSize+11);}
+function dmLaneCount(h){
+  var usable=Math.max(120,h*dmSettings.area);
+  return Math.max(4,Math.floor(usable/dmLaneHeight()));
+}
+function dmResize(){
+  var w=wrap.clientWidth,h=wrap.clientHeight;
+  var dpr=Math.min(2,window.devicePixelRatio||1);
+  if(dmCanvas.width!==Math.round(w*dpr)||dmCanvas.height!==Math.round(h*dpr)){
+    dmCanvas.width=Math.round(w*dpr);dmCanvas.height=Math.round(h*dpr);
+    dmDirty=true;
+  }
+  dmCtx.setTransform(dpr,0,0,dpr,0,0);
+  return {w:w,h:h};
+}
+// 弹幕在时刻 t 的 x（滚动弹幕）：speed 秒走完 屏宽+自身宽
+function dmX(item,t,W){
+  if(item.mode===4||item.mode===5)return (W-item.w)/2;
+  return W-((t-item.t)/dmSettings.speed)*(W+item.w);
+}
+function dmReset(t){
+  // seek/切集后重建窗口：只保留最近 speed 秒内、且还没走完的
+  dmActive=[];
+  var lo=0,hi=dmItems.length;
+  while(lo<hi){var mid=(lo+hi)>>1;if(dmItems[mid].t<=t)lo=mid+1;else hi=mid;}
+  dmNext=lo;
+  var W=wrap.clientWidth;
+  var start=lo-1;
+  while(start>=0&&t-dmItems[start].t<dmSettings.speed)start--;
+  for(var i=start+1;i<lo;i++){
+    if(dmActive.length>=90)break;
+    dmSpawn(dmItems[i],t,W,true);
+  }
+  dmDirty=true;
+}
+function dmSpawn(item,t,W,fromReset){
+  if(dmSettings.blockWords.length){
+    for(var b=0;b<dmSettings.blockWords.length;b++)
+      if(item.text.indexOf(dmSettings.blockWords[b])>=0)return;
+  }
+  var lanes=dmLaneCount(wrap.clientHeight);
+  var x=dmX(item,t,W);
+  // 同轨防重叠：找一条当前区间不与已有弹幕相交的轨道（留 24px 间距）
+  // 速度只取决于自身宽度，宽弹幕更快，入轨时再查一次追尾：
+  // 若新弹幕会在旧弹幕离场前追上，也算冲突
+  var lane=-1;
+  for(var l=0;l<lanes;l++){
+    var ok=true;
+    for(var i=0;i<dmActive.length;i++){
+      var a=dmActive[i];
+      if(a.lane!==l)continue;
+      var ax=dmX(a.item,t,W);
+      if(x<a.x2+24&&ax<x+item.w+24){ok=false;break;}
+      if(item.mode!==4&&item.mode!==5&&a.item.mode!==4&&a.item.mode!==5){
+        var vNew=(W+item.w)/dmSettings.speed,vOld=(W+a.item.w)/dmSettings.speed;
+        if(vNew>vOld&&ax+ a.item.w<x){
+          var catchIn=(x-(ax+a.item.w))/(vNew-vOld);
+          var oldExitIn=(ax+a.item.w)/vOld;
+          if(catchIn<oldExitIn){ok=false;break;}
+        }
+      }
+    }
+    if(ok){lane=l;break;}
+  }
+  if(lane<0)return; // 没空轨就丢弃这条（宁可少一条，不重叠）
+  dmActive.push({item:item,lane:lane,x2:x+item.w});
+}
+function dmFrame(){
+  dmRaf=requestAnimationFrame(dmFrame);
+  var size=dmResize(),W=size.w,H=size.h;
+  if(!danmakuOn||!dmItems.length){
+    if(dmDirty){dmCtx.clearRect(0,0,W,H);dmDirty=false;}
+    dmLastTime=v.currentTime||0;
+    return;
+  }
+  var t=v.currentTime||0;
+  // seek 检测：时间倒退或跳变超过 1.5 秒（倍速帧间增量远小于此）
+  if(dmLastTime<0||t<dmLastTime-0.3||t-dmLastTime>1.5)dmReset(t);
+  dmLastTime=t;
+  if(v.paused&&!dmDirty&&t===dmDrawnTime)return; // 暂停冻结：画过一次就不再重绘（seek 后 t 变了会重绘）
+  // 发射到期弹幕
+  var spawned=0;
+  while(dmNext<dmItems.length&&dmItems[dmNext].t<=t){
+    var item=dmItems[dmNext++];
+    if(t-item.t>1)continue; // 迟到太久的不补发
+    if(dmActive.length<90&&spawned<40){dmSpawn(item,t,W,false);spawned++;}
+  }
+  // 绘制
+  dmCtx.clearRect(0,0,W,H);
+  dmCtx.globalAlpha=dmSettings.opacity;
+  dmCtx.font=dmFont();
+  dmCtx.textBaseline='top';
+  dmCtx.shadowColor='rgba(0,0,0,.65)';
+  dmCtx.shadowBlur=3;
+  dmCtx.shadowOffsetY=1;
+  var lh=dmLaneHeight();
+  var keep=[];
+  for(var i=0;i<dmActive.length;i++){
+    var a=dmActive[i],it=a.item;
+    if(t-it.t>=dmSettings.speed)continue;
+    var x=dmX(it,t,W);
+    if(it.mode!==4&&it.mode!==5&&x+it.w<0)continue;
+    a.x2=x+it.w;
+    var y=it.mode===4?(H-(a.lane+1)*lh):(12+a.lane*lh);
+    dmCtx.fillStyle=dmColor(it);
+    dmCtx.fillText(it.text,x,y);
+    keep.push(a);
+  }
+  dmActive=keep;
+  dmDrawnTime=t;
+  dmCtx.globalAlpha=1;
+  dmCtx.shadowBlur=0;
+  dmDirty=false;
+}
+function dmStart(){if(!dmRaf)dmRaf=requestAnimationFrame(dmFrame);}
+window.__setDanmakuItems=function(rows){
+  dmCtx.font=dmFont();
+  dmItems=(rows||[]).map(function(r){
+    return {t:r[0],text:r[1],color:r[2],mode:r[3],w:dmCtx.measureText(r[1]).width};
+  });
+  dmLastTime=-1; // 下一帧按当前时间重建窗口
+  dmDirty=true;
+  dmStart();
+};
+window.__setDanmakuSettings=function(s){
+  if(!s)return;
+  var fontChanged=s.fontSize&&s.fontSize!==dmSettings.fontSize;
+  for(var k in s)dmSettings[k]=s[k];
+  if(fontChanged){ // 字号变了重测宽度并重建窗口
+    dmCtx.font=dmFont();
+    for(var i=0;i<dmItems.length;i++)dmItems[i].w=dmCtx.measureText(dmItems[i].text).width;
+    dmLastTime=-1;
+  }
+  dmDirty=true;
+  dmStart();
 };
 showControls();
 </script></body></html>
