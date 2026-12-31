@@ -2861,6 +2861,7 @@ struct LiveView: View {
     @State private var selectedGroup: String? = nil
     @State private var selectedChannel: LiveChannel?
     @State private var liveLineIndex = 0
+    @State private var showLiveSourcePicker = false
     @StateObject private var controller = PlayerController()
 
     private var source: MediaSource? { store.currentLive }
@@ -2938,15 +2939,8 @@ struct LiveView: View {
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     if store.liveSources.count > 1 {
-                        Menu {
-                            ForEach(store.liveSources) { s in
-                                Button(s.name) {
-                                    store.selectLive(s)
-                                    selectedChannel = nil; channels = []
-                                    controller.stop()
-                                    Task { await reload() }
-                                }
-                            }
+                        Button {
+                            showLiveSourcePicker = true
                         } label: {
                             Label(source?.name ?? "选源", systemImage: "antenna.radiowaves.left.and.right")
                                 .foregroundColor(Theme.secondary)
@@ -2954,12 +2948,79 @@ struct LiveView: View {
                     }
                 }
             }
+            .sheet(isPresented: $showLiveSourcePicker) {
+                liveSourcePicker
+            }
         }
         .navigationViewStyle(.stack)
         .task {
             if channels.isEmpty { await reload() }
         }
         .onDisappear { controller.stop() }
+    }
+
+    /// 直播源选取：整行可点，当前源打勾，同名源显示域名区分
+    private var liveSourcePicker: some View {
+        NavigationView {
+            ScrollView {
+                LazyVStack(spacing: 8) {
+                    ForEach(store.liveSources) { s in
+                        let isCurrent = s.id == source?.id
+                        Button {
+                            selectLiveSource(s)
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "antenna.radiowaves.left.and.right")
+                                    .foregroundColor(isCurrent ? Theme.accent : Theme.secondary)
+                                    .frame(width: 28)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(s.name.isEmpty ? "未命名直播源" : s.name)
+                                        .foregroundColor(Theme.text).lineLimit(1)
+                                    Text(URL(string: s.url)?.host ?? s.url)
+                                        .font(.caption2).foregroundColor(Theme.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                                if isCurrent {
+                                    Text("当前").font(.caption.bold())
+                                        .foregroundColor(Theme.accent)
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundColor(Theme.accent)
+                                }
+                            }
+                            .padding(.horizontal, 14).padding(.vertical, 12)
+                            .background(isCurrent ? Theme.accent.opacity(0.14) : Theme.card)
+                            .cornerRadius(14)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(16)
+            }
+            .background(GlassBackground())
+            .navigationTitle("选取直播源")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("完成") { showLiveSourcePicker = false }
+                        .foregroundColor(Theme.accent)
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
+
+    private func selectLiveSource(_ s: MediaSource) {
+        showLiveSourcePicker = false
+        guard s.id != source?.id else { return }
+        store.selectLive(s)
+        selectedChannel = nil
+        selectedGroup = nil
+        keyword = ""
+        channels = []
+        controller.stop()
+        Task { await reload(source: s) }
     }
 
     private var playerArea: some View {
@@ -2970,6 +3031,10 @@ struct LiveView: View {
                     VStack(spacing: 10) {
                         Image(systemName: "tv").font(.largeTitle).foregroundColor(.white.opacity(0.7))
                         Text("点频道开始播放").foregroundColor(.white.opacity(0.8))
+                        if let source = source {
+                            Text("当前直播源：\(source.name)")
+                                .font(.caption).foregroundColor(.white.opacity(0.55))
+                        }
                     }
                 }
             } else {
@@ -3083,8 +3148,8 @@ struct LiveView: View {
         loadLiveLine()
     }
 
-    private func reload() async {
-        guard let source = source else { return }
+    private func reload(source overrideSource: MediaSource? = nil) async {
+        guard let source = overrideSource ?? source else { return }
         loading = true; errorText = nil
         do {
             channels = try await LiveService.fetch(urlString: source.url)
