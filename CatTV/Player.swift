@@ -2451,14 +2451,18 @@ video::-webkit-media-controls-enclosure{display:none!important}
  background:linear-gradient(rgba(0,0,0,.55),transparent)}
 #back{font-size:30px;line-height:1;padding:2px 10px 6px 0;cursor:pointer}
 #title{flex:1;font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:.95}
-.btn{flex:0 0 auto;gap:5px;font-size:15px;padding:12px 12px;min-height:44px;display:flex;align-items:center;cursor:pointer;opacity:.95;white-space:nowrap;border-radius:22px}
+.btn{flex:0 0 auto;gap:5px;font-size:14px;padding:8px 11px;min-height:38px;display:flex;align-items:center;cursor:pointer;opacity:.95;white-space:nowrap;border-radius:19px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.14);-webkit-backdrop-filter:blur(10px) saturate(150%);backdrop-filter:blur(10px) saturate(150%)}
 #cast{display:none}
 .btn:active{background:rgba(255,255,255,.22)}
 #bottom{bottom:0;padding:26px 16px 8px;background:linear-gradient(transparent,rgba(0,0,0,.6))}
 #progress{width:100%;height:22px;-webkit-appearance:none;appearance:none;background:transparent;cursor:pointer}
 #progress::-webkit-slider-runnable-track{height:3px;background:linear-gradient(to right,var(--accent) var(--fill,0%),rgba(255,255,255,.35) var(--fill,0%));border-radius:2px}
 #progress::-webkit-slider-thumb{-webkit-appearance:none;width:15px;height:15px;border-radius:50%;background:var(--accent);margin-top:-6px;box-shadow:0 1px 4px rgba(0,0,0,.6)}
-#row{display:flex;align-items:center;gap:2px}
+#row{display:flex;align-items:center;gap:6px}
+#play,#time{background:none;border:none;-webkit-backdrop-filter:none;backdrop-filter:none}
+.seekTip{position:absolute;top:50%;transform:translateY(-50%);z-index:7;background:rgba(0,0,0,.5);border:1px solid rgba(255,255,255,.25);border-radius:20px;padding:10px 16px;font-size:15px;display:none;pointer-events:none}
+#seekBack{left:12%}#seekFwd{right:12%}
+#gestureTip{position:absolute;left:50%;top:42%;transform:translate(-50%,-50%);z-index:7;background:rgba(0,0,0,.55);border-radius:14px;padding:12px 20px;font-size:17px;display:none;white-space:nowrap;pointer-events:none;text-align:center}
 #pip{margin-left:2px}
 #full{min-width:44px;justify-content:center;font-size:20px}
 #play{font-size:19px;width:44px;text-align:center}
@@ -2466,7 +2470,7 @@ video::-webkit-media-controls-enclosure{display:none!important}
 #spinner{position:absolute;left:50%;top:50%;width:44px;height:44px;margin:-22px 0 0 -22px;z-index:4;
  border:4px solid rgba(255,255,255,.25);border-top-color:var(--accent);border-radius:50%;animation:spin 0.9s linear infinite;display:none}
 @keyframes spin{to{transform:rotate(360deg)}}
-#speedMenu{position:absolute;right:120px;bottom:86px;z-index:6;background:rgba(20,22,28,.96);border-radius:12px;
+#speedMenu{position:absolute;right:150px;bottom:86px;z-index:6;background:rgba(20,22,28,.96);border-radius:12px;
  padding:6px 0;display:none;min-width:96px}
 #speedMenu div{padding:10px 20px;font-size:15px;text-align:center;cursor:pointer}
 #speedMenu div.on{color:var(--accent)}
@@ -2485,7 +2489,9 @@ video::-webkit-media-controls-enclosure{display:none!important}
  #bottom{padding:20px 10px 6px}
  #row{gap:0;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none}
  #row::-webkit-scrollbar{display:none}
- .btn{font-size:13px;padding:9px 8px;min-height:38px}
+ .btn{font-size:12px;padding:7px 7px;min-height:34px}
+ #episodes,#picture,#lock,#pip{font-size:11px;padding:7px 6px}
+ #lock span{display:none}
  #play{font-size:16px;width:36px}
  #time{font-size:12px}
  #full{min-width:38px;font-size:17px}
@@ -2509,6 +2515,9 @@ video::-webkit-media-controls-enclosure{display:none!important}
 <video id="v" playsinline webkit-playsinline x-webkit-airplay="allow" preload="auto"></video>
 <div id="spinner"></div>
 <div id="rateTip">2x 快进中</div>
+<div class="seekTip" id="seekBack">&#9194; 10秒</div>
+<div class="seekTip" id="seekFwd">10秒 &#9193;</div>
+<div id="gestureTip"></div>
 <div class="btn" id="unlock" style="display:none" role="button" aria-label="解锁" title="解锁"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 11V7a4 4 0 0 1 7.7-1.5"/><rect x="5" y="11" width="14" height="9" rx="2.5"/><circle cx="12" cy="15.5" r="1.4" fill="currentColor" stroke="none"/></svg></div>
 <div class="bar" id="top">
   <div id="back">&#8249;</div>
@@ -2523,10 +2532,10 @@ video::-webkit-media-controls-enclosure{display:none!important}
     <div class="btn" id="episodes">选集</div>
     <div class="btn" id="picture">画面</div>
     <div class="btn" id="lock"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 11V7a4 4 0 0 1 8 0v4"/><rect x="5" y="11" width="14" height="9" rx="2.5"/><circle cx="12" cy="15.5" r="1.4" fill="currentColor" stroke="none"/></svg><span>锁定</span></div>
+    <div class="btn" id="pip">小窗</div>
     <div class="btn" id="speed">倍速</div>
     <div class="btn" id="lines">线路</div>
     <div class="btn" id="danmaku"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="2.5" y="5" width="19" height="14" rx="3"/><path d="M6 9.5h7M11 13h7M6 16.5h5"/></svg><span>弹幕</span></div>
-    <div class="btn" id="pip">小窗</div>
     <div class="btn" id="full">&#9974;</div>
   </div>
 </div>
@@ -2544,6 +2553,7 @@ var progress=document.getElementById('progress'),spinner=document.getElementById
 var titleEl=document.getElementById('title'),speedBtn=document.getElementById('speed');
 var danmakuBtn=document.getElementById('danmaku'),speedMenu=document.getElementById('speedMenu');
 var rateTip=document.getElementById('rateTip');
+var gestureTip=document.getElementById('gestureTip');
 var danmakuIcon='<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="2.5" y="5" width="19" height="14" rx="3"/><path d="M6 9.5h7M11 13h7M6 16.5h5"/></svg>';
 var seeking=false,hideTimer=null,danmakuOn=true,lastPost=0;
 function post(type,extra){
@@ -2711,92 +2721,105 @@ speedBtn.onclick=function(){
 document.addEventListener('contextmenu',function(e){e.preventDefault();});
 document.addEventListener('selectstart',function(e){e.preventDefault();});
 var pressTimer=null,pressing=false,pressX=0,pressY=0,rateBeforePress=1,wasPausedBeforePress=false,suppressClickUntil=0;
-// 一指倍速：长按加速，横滑换挡，上滑锁定，点按恢复
-var pressGears=[1.25,1.5,2,2.5,3],pressGearIndex=2,pressLocked=false,lockArmed=false;
-function pressTipText(){
-  return pressGears[pressGearIndex]+'x'+(pressLocked?' 已锁定 · 点按恢复':' · 横滑换挡 · 上滑锁定');
-}
-function applyPressGear(){
-  targetRate=pressGears[pressGearIndex];
-  applyRate();
-  rateTip.textContent=pressTipText();
-}
+// PandaTv 手势：长按临时 2 倍速，松手恢复
 function cancelPressTimer(){if(pressTimer){clearTimeout(pressTimer);pressTimer=null;}}
+var gesture=null; // {kind:'seek'|'volume'|'brightness',startTime,startVol,startBright,target}
+var brightness=1;
+function showGestureTip(text){
+  gestureTip.textContent=text;gestureTip.style.display='block';
+}
+function hideGestureTip(){gestureTip.style.display='none';}
 wrap.addEventListener('touchstart',function(e){
   if(locked||e.target!==v||pressing)return;
-  var t=e.touches[0];pressX=t.clientX;pressY=t.clientY;
+  var t=e.touches[0];pressX=t.clientX;pressY=t.clientY;gesture=null;
   cancelPressTimer();
   pressTimer=setTimeout(function(){
-    pressTimer=null;pressing=true;lockArmed=false;
+    pressTimer=null;pressing=true;
     wasPausedBeforePress=v.paused;
     rateBeforePress=targetRate;
-    pressGearIndex=2;
     if(v.paused)v.play();
-    applyPressGear();
+    targetRate=2;applyRate();
+    rateTip.textContent='2x 快进中';
     rateTip.style.display='block';
   },450);
 },{passive:true});
 wrap.addEventListener('touchmove',function(e){
   var t=e.touches[0];
-  if(pressing){
-    // 横滑换挡：每滑约 56px 换一挡
-    var shift=Math.round((t.clientX-pressX)/56);
-    var idx=Math.max(0,Math.min(pressGears.length-1,2+shift));
-    if(idx!==pressGearIndex){pressGearIndex=idx;applyPressGear();}
-    // 上滑锁定
-    if(pressY-t.clientY>72&&!lockArmed){
-      lockArmed=true;pressLocked=true;
-      rateTip.textContent=pressTipText();
+  if(pressing)return; // 长按倍速期间不做其他手势
+  var dx=t.clientX-pressX,dy=t.clientY-pressY;
+  if(!gesture){
+    if(Math.abs(dx)<14&&Math.abs(dy)<14)return;
+    cancelPressTimer();
+    if(Math.abs(dx)>=Math.abs(dy)){
+      gesture={kind:'seek',startTime:v.currentTime||0,target:v.currentTime||0};
+    }else if(pressX<wrap.clientWidth/2){
+      gesture={kind:'brightness',startBright:brightness};
+    }else{
+      gesture={kind:'volume',startVol:v.volume};
     }
-    return;
   }
-  if(!pressTimer)return;
-  if(Math.abs(t.clientX-pressX)>12||Math.abs(t.clientY-pressY)>12)cancelPressTimer();
+  if(gesture.kind==='seek'){
+    // 横滑预览进度：整屏宽约 90 秒，松手才跳转
+    var dur=isFinite(v.duration)?v.duration:0;
+    var delta=dx/wrap.clientWidth*90;
+    gesture.target=Math.max(0,Math.min(dur||gesture.startTime+delta,gesture.startTime+delta));
+    showGestureTip(fmt(gesture.target)+' / '+fmt(dur)+'\n'+(delta>=0?'+':'')+Math.round(delta)+'秒');
+    gestureTip.style.whiteSpace='pre-line';
+  }else if(gesture.kind==='brightness'){
+    brightness=Math.max(0.2,Math.min(1.4,gesture.startBright-dy/220));
+    v.style.filter='brightness('+brightness+')';
+    showGestureTip('亮度 '+Math.round((brightness-0.2)/1.2*100)+'%');
+  }else{
+    v.volume=Math.max(0,Math.min(1,gesture.startVol-dy/220));
+    showGestureTip('音量 '+Math.round(v.volume*100)+'%');
+  }
 },{passive:true});
 function endPress(){
   cancelPressTimer();
+  if(gesture){
+    if(gesture.kind==='seek'&&Math.abs(gesture.target-(v.currentTime||0))>0.5){
+      v.currentTime=gesture.target;showControls();
+    }
+    gesture=null;hideGestureTip();
+    suppressClickUntil=Date.now()+500;
+    return;
+  }
   if(!pressing)return;
   pressing=false;
-  if(lockArmed){
-    // 锁定倍速：松手保持当前挡位
-    targetRate=pressGears[pressGearIndex];applyRate();
-    speedBtn.textContent=targetRate===1?'倍速':targetRate+'x';
-    post('rate',{rate:targetRate});
-    rateTip.textContent=pressTipText();
-    setTimeout(function(){if(pressLocked)rateTip.style.display='none';},1600);
-  }else{
-    targetRate=rateBeforePress;applyRate();
-    if(wasPausedBeforePress)v.pause();
-    rateTip.style.display='none';
-  }
+  targetRate=rateBeforePress;applyRate();
+  if(wasPausedBeforePress)v.pause();
+  rateTip.style.display='none';
   suppressClickUntil=Date.now()+500;
 }
 wrap.addEventListener('touchend',endPress,{passive:true});
 wrap.addEventListener('touchcancel',endPress,{passive:true});
-function unlockPressRate(){
-  pressLocked=false;lockArmed=false;
-  targetRate=rateBeforePress;applyRate();
-  speedBtn.textContent=targetRate===1?'倍速':targetRate+'x';
-  post('rate',{rate:targetRate});
-  rateTip.style.display='none';
+var lastTap=0,tapTimer=null;
+function flashSeekTip(id){
+  var el=document.getElementById(id);
+  el.style.display='block';
+  setTimeout(function(){el.style.display='none';},550);
 }
-var lastTap=0;
 wrap.addEventListener('click',function(e){
   if(locked)return;
   if(Date.now()<suppressClickUntil)return;
   if(e.target!==v)return;
-  if(pressLocked){unlockPressRate();return;}
   var now=Date.now();
   if(now-lastTap<300){
+    // 双击左右快退/快进 10 秒，中间暂停/继续
+    clearTimeout(tapTimer);tapTimer=null;lastTap=0;
     var x=e.clientX/wrap.clientWidth;
-    if(x<0.4)v.currentTime=Math.max(0,v.currentTime-10);
-    else if(x>0.6)v.currentTime=v.currentTime+10;
+    if(x<0.4){v.currentTime=Math.max(0,v.currentTime-10);flashSeekTip('seekBack');}
+    else if(x>0.6){v.currentTime=v.currentTime+10;flashSeekTip('seekFwd');}
     else v.paused?v.play():v.pause();
-    lastTap=0;
+    showControls();
   }else{
+    // 轻点显隐控制栏（等一下确认不是双击，避免闪烁）
     lastTap=now;
-    if(topBar.classList.contains('hidden'))showControls();
-    else hideControls();
+    tapTimer=setTimeout(function(){
+      tapTimer=null;
+      if(topBar.classList.contains('hidden'))showControls();
+      else hideControls();
+    },300);
   }
 });
 window.__load=function(url,resume,rate,title,showBack,showLines,dm){
@@ -2805,7 +2828,7 @@ window.__load=function(url,resume,rate,title,showBack,showLines,dm){
   document.getElementById('lines').style.display=showLines?'block':'none';
   danmakuOn=dm!==false;
   dmActive=[];dmNext=0;dmLastTime=-1;dmDirty=true;
-  pressLocked=false;lockArmed=false;pressing=false;
+  pressing=false;gesture=null;hideGestureTip();
   rateTip.style.display='none';
   syncDanmakuBtn();
   spinner.style.display='block';

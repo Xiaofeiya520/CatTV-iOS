@@ -3600,7 +3600,7 @@ struct SettingsView: View {
                         .pickerStyle(.menu)
                         .accentColor(Theme.playerAccent)
                     }
-                    Text("一指倍速：长按画面加速，横滑换挡（1.25x–3x），上滑锁定倍速，点按画面恢复。双击左右快退/快进 10 秒。直播和点播都支持小窗（画中画）与全屏。")
+                    Text("手势：轻点显隐控制栏，双击左右快退/快进 10 秒，双击中间暂停，长按临时 2 倍速，横滑预览进度，左半屏上下滑调亮度，右半屏上下滑调音量。直播和点播都支持小窗（画中画）与全屏。")
                         .font(.caption).foregroundColor(Theme.secondary)
                 }
     }
