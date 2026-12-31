@@ -437,20 +437,12 @@ struct PlayerView: View {
 
     // MARK: 手势
 
-    private func gestureLayer(size: CGSize) -> some View {
+    private func tapZone(doubleAction: @escaping () -> Void) -> some View {
         Color.clear
             .contentShape(Rectangle())
-            .onTapGesture(count: 2) { location in
+            .onTapGesture(count: 2) {
                 guard !locked else { return }
-                if location.x < size.width * 0.4 {
-                    controller.seek(to: controller.current - 10)
-                    showHint("⏪ 10秒")
-                } else if location.x > size.width * 0.6 {
-                    controller.seek(to: controller.current + 10)
-                    showHint("10秒 ⏩")
-                } else {
-                    controller.toggle()
-                }
+                doubleAction()
                 showControls()
             }
             .onTapGesture {
@@ -458,6 +450,14 @@ struct PlayerView: View {
                 controlsVisible.toggle()
                 if controlsVisible { showControls() }
             }
+    }
+
+    private func gestureLayer(size: CGSize) -> some View {
+        HStack(spacing: 0) {
+            tapZone { controller.seek(to: controller.current - 10); showHint("⏪ 10秒") }
+            tapZone { controller.toggle() }
+            tapZone { controller.seek(to: controller.current + 10); showHint("10秒 ⏩") }
+        }
             .onLongPressGesture(minimumDuration: 0.4, pressing: { pressing in
                 guard !locked else { return }
                 if pressing && controller.isPlaying && controller.rate < 2 {
