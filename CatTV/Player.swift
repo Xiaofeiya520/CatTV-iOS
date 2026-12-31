@@ -2008,12 +2008,24 @@ video{width:100%;height:100%;object-fit:contain;background:#000;display:block}
 .hidden{opacity:0;pointer-events:none}
 .off{opacity:.45}
 #rateTip{position:absolute;left:50%;top:18%;transform:translateX(-50%);z-index:7;background:rgba(0,0,0,.55);border:1px solid var(--accent);border-radius:20px;padding:8px 18px;font-size:15px;display:none;white-space:nowrap}
+/* 锁定后左中悬浮解锁键：液态玻璃圆形图标，不再用黑底文字圆钮 */
+#unlock{position:absolute;left:18px;top:50%;transform:translateY(-50%);z-index:8;
+ width:48px;height:48px;min-height:48px;padding:0;border-radius:50%;
+ align-items:center;justify-content:center;color:rgba(255,255,255,.95);
+ background:linear-gradient(135deg,rgba(255,255,255,.28),rgba(255,255,255,.08) 55%,rgba(255,255,255,.16));
+ border:1px solid rgba(255,255,255,.45);
+ -webkit-backdrop-filter:blur(14px) saturate(160%);backdrop-filter:blur(14px) saturate(160%);
+ box-shadow:0 8px 24px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.55),inset 0 -8px 16px rgba(255,255,255,.08);
+ opacity:.92;transition:opacity .3s,transform .15s;animation:unlockIn .25s ease-out}
+#unlock svg{width:22px;height:22px;filter:drop-shadow(0 1px 2px rgba(0,0,0,.45))}
+#unlock:active{opacity:1;transform:translateY(-50%) scale(.94);background:rgba(255,255,255,.28)}
+@keyframes unlockIn{from{opacity:0;transform:translateY(-50%) scale(.8)}to{opacity:.92;transform:translateY(-50%) scale(1)}}
 </style></head><body>
 <div id="wrap">
 <video id="v" playsinline webkit-playsinline x-webkit-airplay="allow" preload="auto"></video>
 <div id="spinner"></div>
 <div id="rateTip">2x 快进中</div>
-<div class="btn" id="unlock" style="display:none;position:absolute;left:16px;top:50%;z-index:8;background:rgba(0,0,0,.45);border:1px solid rgba(255,255,255,.35)">解锁</div>
+<div class="btn" id="unlock" style="display:none" role="button" aria-label="解锁" title="解锁"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 11V7a4 4 0 0 1 7.7-1.5"/><rect x="5" y="11" width="14" height="9" rx="2.5"/><circle cx="12" cy="15.5" r="1.4" fill="currentColor" stroke="none"/></svg></div>
 <div class="bar" id="top">
   <div id="back">&#8249;</div>
   <div id="title"></div>
@@ -2026,7 +2038,7 @@ video{width:100%;height:100%;object-fit:contain;background:#000;display:block}
     <div id="time">00:00 / 00:00</div>
     <div class="btn" id="episodes">选集</div>
     <div class="btn" id="picture">画面</div>
-    <div class="btn" id="lock">锁定</div>
+    <div class="btn" id="lock"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 11V7a4 4 0 0 1 8 0v4"/><rect x="5" y="11" width="14" height="9" rx="2.5"/><circle cx="12" cy="15.5" r="1.4" fill="currentColor" stroke="none"/></svg><span>锁定</span></div>
     <div class="btn" id="speed">倍速</div>
     <div class="btn" id="lines">线路</div>
     <div class="btn" id="danmaku"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="2.5" y="5" width="19" height="14" rx="3"/><path d="M6 9.5h7M11 13h7M6 16.5h5"/></svg><span>弹幕</span></div>
