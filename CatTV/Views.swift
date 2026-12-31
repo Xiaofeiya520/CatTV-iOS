@@ -3996,6 +3996,9 @@ struct EditSourceView: View {
     @Environment(\.presentationMode) var presentationMode
     @State private var name: String
     @State private var url: String
+    @State private var testing = false
+    @State private var testResult: String?
+    @State private var showDeleteConfirm = false
 
     init(source: MediaSource) {
         self.source = source
@@ -4011,6 +4014,38 @@ struct EditSourceView: View {
                     TextField("地址", text: $url)
                         .autocapitalization(.none).disableAutocorrection(true)
                 }
+                Section {
+                    Button(testing ? "测试中…" : "测试连接") {
+                        testing = true
+                        testResult = nil
+                        var target = source
+                        target.name = name
+                        target.url = url.trimmingCharacters(in: .whitespacesAndNewlines)
+                        Task {
+                            let ok = await SourceTester.test(target)
+                            testResult = ok ? "连接正常，这个源能用。" : "连不上，检查地址或网络（GitHub 配置没开 VPN 时可能加载失败）。"
+                            testing = false
+                        }
+                    }
+                    .disabled(testing || url.trimmingCharacters(in: .whitespaces).isEmpty)
+                    if let testResult = testResult {
+                        Text(testResult).font(.footnote).foregroundColor(.secondary)
+                    }
+                }
+                Section {
+                    Button("删除这个源", role: .destructive) {
+                        showDeleteConfirm = true
+                    }
+                }
+            }
+            .confirmationDialog("删除这个源？", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
+                Button("删除", role: .destructive) {
+                    store.delete(source)
+                    presentationMode.wrappedValue.dismiss()
+                }
+                Button("取消", role: .cancel) { }
+            } message: {
+                Text("删除后这个源不会再出现在列表里。")
             }
             .navigationTitle("编辑源")
             .navigationBarTitleDisplayMode(.inline)
