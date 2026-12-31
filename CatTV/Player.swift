@@ -621,6 +621,26 @@ struct PlayerSurface: View {
             .opacity(controller.controlsVisible ? 1 : 0)
             .allowsHitTesting(controller.controlsVisible)
             .animation(.easeInOut(duration: 0.25), value: controller.controlsVisible)
+            if isFullscreen && !controller.controlsVisible {
+                // 全屏控件隐藏时保留一个退出全屏键，避免找不到全屏按钮出不去
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        Button { onFullscreen?() } label: {
+                            Image(systemName: "arrow.down.right.and.arrow.up.left")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundColor(.white.opacity(0.95))
+                                .frame(width: 48, height: 48)
+                                .liquidGlass(cornerRadius: 24)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("退出全屏")
+                    }
+                }
+                .padding(.trailing, 18).padding(.bottom, 18)
+            }
             if showSourceDrawer {
                 sourceDrawer
                     .transition(.move(edge: .trailing).combined(with: .opacity))
@@ -969,6 +989,7 @@ struct PlayPageView: View {
     @State private var detail: VodItem?
     @State private var groupIndex = 0
     @State private var episodeIndex = 0
+    @State private var playingEpisodeName = ""
     @State private var resolutionLabels: [String: String] = [:]
     @State private var related: [VodItem] = []
     @State private var expandedIntro = false
@@ -1127,7 +1148,7 @@ struct PlayPageView: View {
             watchActor: shown.actor,
             onSyncEpisode: { episodeName in syncEpisode(named: episodeName) },
             episodeNames: currentGroup?.episodes.map { $0.name } ?? [],
-            currentEpisodeIndex: episodeIndex,
+            currentEpisodeIndex: currentGroup?.episodes.firstIndex(where: { $0.name == playingEpisodeName }) ?? episodeIndex,
             onSelectEpisode: { index in selectEpisode(index) })
     }
 
@@ -1387,11 +1408,11 @@ struct PlayPageView: View {
                         selectEpisode(index)
                     } label: {
                         Text(episodeShortName(ep.name, index: index))
-                            .font(index == episodeIndex ? .subheadline.bold() : .subheadline)
+                            .font(ep.name == playingEpisodeName ? .subheadline.bold() : .subheadline)
                             .lineLimit(1).minimumScaleFactor(0.7)
                             .foregroundColor(Theme.text)
                             .frame(maxWidth: .infinity).padding(.vertical, 11)
-                            .background(index == episodeIndex ? Theme.accent.opacity(0.45) : Color.clear)
+                            .background(ep.name == playingEpisodeName ? Theme.accent.opacity(0.45) : Color.clear)
                             .liquidGlass(cornerRadius: 9)
                     }
                     .buttonStyle(.plain)
@@ -1816,6 +1837,7 @@ struct PlayPageView: View {
             toolMessage = "自动播放下一集"
             selectEpisode(episodeIndex + 1)
         }
+        playingEpisodeName = ep.name
         controller.title = "\(shown.name) \(ep.name)"
         controller.load(urlString: ep.url, resumeAt: resumeAt)
         let activity = NSUserActivity(activityType: "app.cattv.ios.continueWatching")
@@ -1858,7 +1880,7 @@ struct PlayPageView: View {
 
     private func selectEpisode(_ index: Int) {
         guard let group = currentGroup, group.episodes.indices.contains(index),
-              index != episodeIndex else { return }
+              index != episodeIndex || group.episodes[index].name != playingEpisodeName else { return }
         saveProgress()
         episodeIndex = index
         episodePage = index / 20
