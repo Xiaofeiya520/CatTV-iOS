@@ -4058,7 +4058,7 @@ struct EditSourceView: View {
                     }
                 }
             }
-            .alert(successTitle, isPresented: Binding(
+            .alert(Text(successTitle), isPresented: Binding(
                 get: { successMessage != nil },
                 set: { if !$0 { successMessage = nil } })) {
                 Button("完成") {
