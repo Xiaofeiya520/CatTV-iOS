@@ -444,7 +444,7 @@ struct DanmakuOverlay: View {
             if item.time > now { continue }
             if now - item.time >= 8 { break }
             result.append(item)
-            if result.count >= 28 { break }
+            if result.count >= 90 { break }
         }
         return result
     }
