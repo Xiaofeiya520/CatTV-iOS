@@ -490,7 +490,15 @@ struct PlayerSourceOption: Identifiable {
     var item: VodItem
     var lineCount: Int
     var episodeCount: Int
+    /// 自动刷新可播放源时探测同一集的延迟；nil = 未响应/待验证
+    var speedMs: Int? = nil
+    var probeLabel: String = ""
     var id: String { source.url + "|" + item.id }
+    var subtitle: String {
+        var text = "\(lineCount) 条线路 · 共 \(episodeCount) 集"
+        if !probeLabel.isEmpty { text += " · \(probeLabel)" }
+        return text
+    }
 }
 
 struct PlayerSurface: View {
@@ -770,13 +778,13 @@ struct PlayerSurface: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        Text("影视源（点选切换，播同一集）")
+                        Text("影视源（自动刷新可播放源，点选切换播同一集）")
                             .font(.caption.bold()).foregroundColor(.white.opacity(0.55))
                             .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 2)
                         if loadingSources {
                             HStack(spacing: 8) {
                                 ProgressView().tint(.white)
-                                Text("正在查找可播源…").font(.caption).foregroundColor(.white.opacity(0.8))
+                                Text("正在自动刷新可播放源…").font(.caption).foregroundColor(.white.opacity(0.8))
                             }
                             .padding(.horizontal, 14).padding(.vertical, 8)
                         }
@@ -789,7 +797,7 @@ struct PlayerSurface: View {
                                 HStack(spacing: 8) {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(option.source.name).font(.subheadline).lineLimit(1)
-                                        Text("\(option.lineCount) 条线路 · 共 \(option.episodeCount) 集")
+                                        Text(option.subtitle)
                                             .font(.caption2).foregroundColor(.white.opacity(0.55))
                                     }
                                     Spacer()
@@ -1219,7 +1227,7 @@ struct PlayPageView: View {
                     if loadingSourceOptions {
                         HStack(spacing: 8) {
                             ProgressView()
-                            Text("正在查找可播源…").font(.caption).foregroundColor(Theme.secondary)
+                            Text("正在自动刷新可播放源…").font(.caption).foregroundColor(Theme.secondary)
                         }
                         .padding(.horizontal, 14).padding(.vertical, 8)
                     }
@@ -1232,7 +1240,7 @@ struct PlayPageView: View {
                             HStack(spacing: 8) {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(option.source.name).font(.subheadline).lineLimit(1)
-                                    Text("\(option.lineCount) 条线路 · 共 \(option.episodeCount) 集")
+                                    Text(option.subtitle)
                                         .font(.caption2).foregroundColor(Theme.secondary)
                                 }
                                 Spacer()
@@ -1539,10 +1547,11 @@ struct PlayPageView: View {
             .filter { seenURLs.insert($0.url).inserted }
     }
 
-    /// 打开换源入口（线路抽屉/详情栏源标签）时加载一次源列表，
-    /// 打开就能看到全部源并手动选取；播放成功时仍不预加载，不打扰起播
+    /// 打开换源入口（线路抽屉/详情栏源标签）时自动刷新可播放源：
+    /// 重新查找全部源并探测同一集能不能播、延迟多少，打开就能看到并手动选取；
+    /// 刷新期间保留旧列表显示，播放成功时仍不预加载，不打扰起播
     private func loadSourceOptionsIfNeeded() async {
-        guard !sourceOptionsLoaded, !loadingSourceOptions else { return }
+        guard !loadingSourceOptions else { return }
         await loadSourceOptions()
     }
 
@@ -1578,11 +1587,37 @@ struct PlayPageView: View {
                 source: current, item: shown, lineCount: groups.count,
                 episodeCount: groups.map { $0.episodes.count }.max() ?? 0)
         }
-        sourceOptions = Array(bestByURL.values).sorted {
+        // 自动刷新可播放源：并行探测各源同一集直链能不能通、延迟多少，
+        // 列表里直接标出可播延迟，未响应的排后面（仍可手动点选试播）
+        let found = Array(bestByURL.values)
+        let probed: [PlayerSourceOption] = await withTaskGroup(of: PlayerSourceOption.self) { group in
+            for option in found {
+                group.addTask {
+                    var copy = option
+                    if let target = self.episodeURL(for: option),
+                       CMSService.isDirectMedia(target) {
+                        copy.speedMs = await Net.speedMs(urlString: target, timeout: 4)
+                        copy.probeLabel = copy.speedMs.map { "\($0)ms 可播" } ?? "未响应"
+                    } else {
+                        copy.probeLabel = "待验证"
+                    }
+                    return copy
+                }
+            }
+            var collected: [PlayerSourceOption] = []
+            for await option in group { collected.append(option) }
+            return collected
+        }
+        sourceOptions = probed.sorted {
             if ($0.source.url == currentURL) != ($1.source.url == currentURL) {
                 return $0.source.url == currentURL
             }
-            return $0.episodeCount > $1.episodeCount
+            switch ($0.speedMs, $1.speedMs) {
+            case let (a?, b?) where a != b: return a < b
+            case (_?, nil): return true
+            case (nil, _?): return false
+            default: return $0.episodeCount > $1.episodeCount
+            }
         }
         sourceOptionsLoaded = true
         loadingSourceOptions = false
