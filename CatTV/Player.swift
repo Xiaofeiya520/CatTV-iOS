@@ -1175,9 +1175,7 @@ struct PlayPageView: View {
                 if !related.isEmpty {
                     relatedSection
                 }
-                if !controller.danmakuStatus.isEmpty {
-                    Text(controller.danmakuStatus).font(.caption2).foregroundColor(Theme.secondary)
-                }
+                // 详情栏不再显示「未找到弹幕」等弹幕状态小字，弹幕开关在播放器底栏
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
