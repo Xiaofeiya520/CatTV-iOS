@@ -420,6 +420,12 @@ struct RoutePicker: UIViewRepresentable {
 
 struct DanmakuOverlay: View {
     @ObservedObject var controller: PlayerController
+    @AppStorage("cattv.danmaku.fontSize") private var fontSize = 15.0
+    @AppStorage("cattv.danmaku.opacity") private var opacity = 1.0
+    @AppStorage("cattv.danmaku.area") private var area = 0.5
+    @AppStorage("cattv.danmaku.speed") private var speed = 8.0
+    @AppStorage("cattv.danmaku.colorMode") private var colorMode = "original"
+    @AppStorage("cattv.danmaku.blockWords") private var blockWords = ""
     var body: some View {
         // TimelineView 本地插值时间：弹幕平滑滚动，不再每 0.5 秒跳一格
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !controller.danmakuOn || !controller.isPlaying)) { timeline in
@@ -430,8 +436,9 @@ struct DanmakuOverlay: View {
                     if controller.danmakuOn {
                         ForEach(visibleItems(now: now), id: \.id) { item in
                             Text(item.text)
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundColor(color(item.color))
+                                .font(.system(size: fontSize, weight: .medium))
+                                .foregroundColor(color(item))
+                                .opacity(opacity)
                                 .lineLimit(1)
                                 .fixedSize()
                                 .offset(x: xOffset(item, width: geo.size.width, now: now),
@@ -448,10 +455,12 @@ struct DanmakuOverlay: View {
     private func visibleItems(now: Double) -> [DanmakuItem] {
         // 弹幕按时间排序，只取最近窗口，避免每帧全量过滤几千条
         let items = controller.danmakuItems
+        let blocked = blockWords.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         var result: [DanmakuItem] = []
         for item in items.reversed() {
             if item.time > now { continue }
-            if now - item.time >= 8 { break }
+            if now - item.time >= speed { break }
+            if blocked.contains(where: { item.text.contains($0) }) { continue }
             result.append(item)
             if result.count >= 90 { break }
         }
@@ -462,21 +471,29 @@ struct DanmakuOverlay: View {
         if item.mode == 4 || item.mode == 5 {
             return max(0, (width - 200) / 2)
         }
-        let progress = (now - item.time) / 8.0
+        let progress = (now - item.time) / speed
         return width - CGFloat(progress) * (width + 260)
     }
 
     private func laneY(_ item: DanmakuItem, height: CGFloat) -> CGFloat {
-        let lanes = max(4, Int(height / 34) - 2)
+        let usable = max(120, height * CGFloat(area))
+        let laneHeight = max(22, CGFloat(fontSize) + 11)
+        let lanes = max(4, Int(usable / laneHeight))
         let lane = abs(item.text.hashValue) % lanes
-        if item.mode == 4 { return height - CGFloat(lane + 1) * 30 }
-        return 12 + CGFloat(lane) * 26
+        if item.mode == 4 { return height - CGFloat(lane + 1) * laneHeight }
+        return 12 + CGFloat(lane) * laneHeight
     }
 
-    private func color(_ value: UInt32) -> Color {
-        Color(red: Double((value >> 16) & 0xFF) / 255,
-              green: Double((value >> 8) & 0xFF) / 255,
-              blue: Double(value & 0xFF) / 255)
+    private func color(_ item: DanmakuItem) -> Color {
+        if colorMode == "white" { return .white }
+        var value = item.color
+        if colorMode == "colorful" && (value == 0xFFFFFF || value == 0) {
+            let palette: [UInt32] = [0xFF6B9D, 0xFFD93D, 0x6BCBFF, 0x95E06C, 0xC39BFF, 0xFF9F68]
+            value = palette[abs(item.text.hashValue) % palette.count]
+        }
+        return Color(red: Double((value >> 16) & 0xFF) / 255,
+                     green: Double((value >> 8) & 0xFF) / 255,
+                     blue: Double(value & 0xFF) / 255)
     }
 }
 
