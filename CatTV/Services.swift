@@ -981,8 +981,10 @@ str.unicodeScalars
 /// 标题归一化：NFKC 后只留中日韩文字与字母数字并小写（去标点/空格/符号）
 static func stripNonTitleChars(_ str: String) -> String {
 if str.isEmpty { return ""}
-let normalized = str.applyingTransform(StringTransform(rawValue: "Any-NFKC"),
+var normalized = str.applyingTransform(StringTransform(rawValue: "Any-NFKC"),
 reverse: false) ?? str
+normalized = normalized.applyingTransform(
+StringTransform(rawValue: "Traditional-Simplified"), reverse: false) ?? normalized
 var out = ""
 for scalar in normalized.unicodeScalars {
 let v = scalar.value
@@ -1480,41 +1482,63 @@ return fields
     // MARK: 芒果TV（sources/mango.ts）
 
     private static func searchMango(keyword: String) async -> [Candidate] {
-        let hour = Int(Date().timeIntervalSince1970 / 3600)
-        let did = md5Hex("panda-danmu-mango-\(hour)")
-        let seq = md5Hex("\(did).\(Int(Date().timeIntervalSince1970 * 1000))")
-        let searchURL = "https://mobileso.bz.mgtv.com/aphone/search/rebirth/v2?q=\(enc(keyword))&_support=10100001&device=23127PN0CC&osVersion=16&appVersion=9.3.3&did=\(did)&mac=\(did)&seqId=\(seq)&ticket=&userId=0&osType=android&type=10&abroad=0"
-        guard let obj = await getJSON(searchURL, headers: ["User-Agent": "Dalvik/2.1.0 (Linux; U; Android 16; 23127PN0CC Build/AP1A.240505.003)"]),
-              let data = obj["data"] as? [String: Any],
-              let contents = data["contents"] as? [[String: Any]] else { return [] }
-        var results: [Candidate] = []
-        var seen = Set<String>()
-        for block in contents where stringValue(block["type"]) == "mediaRebirthV2" {
-            for item in block["data"] as? [[String: Any]] ?? [] {
-                let source = stringValue(item["source"])
-                if !source.isEmpty && source != "imgo" { continue }
-                let clipId = stringValue(item["clipId"])
-                let name = stripTags(stringValue(item["title"]))
-                    .replacingOccurrences(of: ":", with: "：")
-                if clipId.isEmpty || name.isEmpty || seen.contains(clipId) { continue }
-                seen.insert(clipId)
-                let descText: String
-                if let desc = item["desc"] as? [Any] {
-                    descText = desc.first.map { stringValue($0) } ?? ""
-                } else {
-                    descText = stringValue(item["desc"])
+        // abroad=0 国内版优先；海外/VPN 节点下国内搜索常不返回 mediaRebirthV2
+        // 正片块（只剩相关视频块），这时从相关视频的 clipId 兜底合集，
+        // 再不行试 abroad=1 国际版（标题繁体，靠 stripNonTitleChars 繁转简匹配）
+        for abroad in [0, 1] {
+            let hour = Int(Date().timeIntervalSince1970 / 3600)
+            let did = md5Hex("panda-danmu-mango-\(hour)")
+            let seq = md5Hex("\(did).\(Int(Date().timeIntervalSince1970 * 1000))")
+            let searchURL = "https://mobileso.bz.mgtv.com/aphone/search/rebirth/v2?q=\(enc(keyword))&_support=10100001&device=23127PN0CC&osVersion=16&appVersion=9.3.3&did=\(did)&mac=\(did)&seqId=\(seq)&ticket=&userId=0&osType=android&type=10&abroad=\(abroad)"
+            guard let obj = await getJSON(searchURL, headers: ["User-Agent": "Dalvik/2.1.0 (Linux; U; Android 16; 23127PN0CC Build/AP1A.240505.003)"]),
+                  let data = obj["data"] as? [String: Any],
+                  let contents = data["contents"] as? [[String: Any]] else { continue }
+            var results: [Candidate] = []
+            var seen = Set<String>()
+            for block in contents where stringValue(block["type"]) == "mediaRebirthV2" {
+                for item in block["data"] as? [[String: Any]] ?? [] {
+                    let source = stringValue(item["source"])
+                    if !source.isEmpty && source != "imgo" { continue }
+                    let clipId = stringValue(item["clipId"])
+                    let name = stripTags(stringValue(item["title"]))
+                        .replacingOccurrences(of: ":", with: "：")
+                    if clipId.isEmpty || name.isEmpty || seen.contains(clipId) { continue }
+                    seen.insert(clipId)
+                    let descText: String
+                    if let desc = item["desc"] as? [Any] {
+                        descText = desc.first.map { stringValue($0) } ?? ""
+                    } else {
+                        descText = stringValue(item["desc"])
+                    }
+                    let typeStr = descText.split(separator: "/").first.map(String.init) ?? ""
+                    let count = Int(stringValue(item["videoCount"])) ?? 0
+                    results.append(Candidate(
+                        mediaId: clipId, title: name,
+                        year: yearInText(descText),
+                        type: mapCandidateType(typeStr.replacingOccurrences(of: "类型:", with: "")
+                            .replacingOccurrences(of: "类型：", with: "")
+                            .replacingOccurrences(of: "類型:", with: "")
+                            .replacingOccurrences(of: "類型：", with: "")),
+                        episodeCount: count > 0 ? count : nil))
                 }
-                let typeStr = descText.split(separator: "/").first.map(String.init) ?? ""
-                let count = Int(stringValue(item["videoCount"])) ?? 0
-                results.append(Candidate(
-                    mediaId: clipId, title: name,
-                    year: yearInText(descText),
-                    type: mapCandidateType(typeStr.replacingOccurrences(of: "类型:", with: "")
-                        .replacingOccurrences(of: "类型：", with: "")),
-                    episodeCount: count > 0 ? count : nil))
             }
+            if !results.isEmpty { return results }
+            // 无正片块：相关视频块的 clipId 就是正片合集 id，
+            // 标题带片名的出现次数最多的 clipId 最可信
+            var clipCounts: [String: Int] = [:]
+            for block in contents {
+                for item in block["data"] as? [[String: Any]] ?? [] {
+                    let clipId = stringValue(item["clipId"])
+                    let name = stripTags(stringValue(item["title"]))
+                    if clipId.isEmpty || !name.contains(keyword) { continue }
+                    clipCounts[clipId, default: 0] += 1
+                }
+            }
+            let fallback = clipCounts.sorted { $0.value > $1.value }.prefix(2)
+                .map { Candidate(mediaId: $0.key, title: keyword) }
+            if !fallback.isEmpty { return fallback }
         }
-        return results
+        return []
     }
 
     private static func mangoEpisodes(candidate: Candidate) async -> [EpisodeLink] {

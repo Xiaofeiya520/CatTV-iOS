@@ -500,7 +500,9 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
             let platformItems = await PlatformDanmakuService.fetch(
                 title: title, episode: episode, year: year, typeName: typeName,
                 episodeIndex: episodeIndex, episodeCount: episodeCount)
-            if !platformItems.isEmpty {
+            // 平台弹幕太少（错集/短片/兜底源）时不直接用，继续比用户源和兜底源取多的
+            var bestItems = platformItems
+            if platformItems.count >= 300 {
                 await MainActor.run {
                     guard generation == self.danmakuGeneration else { return }
                     self.danmakuItems = platformItems
@@ -511,25 +513,22 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
             }
             for source in sources {
                 let items = await DanmakuService.fetch(base: source.url, title: title, episode: episode)
-                if !items.isEmpty {
-                    await MainActor.run {
-                        guard generation == self.danmakuGeneration else { return }
-                        self.danmakuItems = items
-                        self.pushDanmakuItems()
-                        self.danmakuStatus = "弹幕 \(items.count) 条"
-                    }
-                    return
-                }
+                if items.count > bestItems.count { bestItems = items }
+                if bestItems.count >= 300 { break }
             }
             // 最后兜底：内置弹弹play兼容源（实测通），平台和用户源都无结果时用
-            let fallback = await DanmakuService.fetch(
-                base: "https://danmaku-api.152468.xyz", title: title, episode: episode)
-            if !fallback.isEmpty {
+            if bestItems.count < 300 {
+                let fallback = await DanmakuService.fetch(
+                    base: "https://danmaku-api.152468.xyz", title: title, episode: episode)
+                if fallback.count > bestItems.count { bestItems = fallback }
+            }
+            if !bestItems.isEmpty {
+                let items = bestItems
                 await MainActor.run {
                     guard generation == self.danmakuGeneration else { return }
-                    self.danmakuItems = fallback
+                    self.danmakuItems = items
                     self.pushDanmakuItems()
-                    self.danmakuStatus = "弹幕 \(fallback.count) 条"
+                    self.danmakuStatus = "弹幕 \(items.count) 条"
                 }
                 return
             }
