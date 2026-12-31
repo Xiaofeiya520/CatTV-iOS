@@ -521,6 +521,18 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
                     return
                 }
             }
+            // 最后兜底：内置弹弹play兼容源（实测通），平台和用户源都无结果时用
+            let fallback = await DanmakuService.fetch(
+                base: "https://danmaku-api.152468.xyz", title: title, episode: episode)
+            if !fallback.isEmpty {
+                await MainActor.run {
+                    guard generation == self.danmakuGeneration else { return }
+                    self.danmakuItems = fallback
+                    self.pushDanmakuItems()
+                    self.danmakuStatus = "弹幕 \(fallback.count) 条"
+                }
+                return
+            }
             await MainActor.run {
                 guard generation == self.danmakuGeneration else { return }
                 self.danmakuStatus = "未找到弹幕"
@@ -3305,7 +3317,10 @@ window.__pip=function(){
 // 使实际滚动时长与设置一致。
 var dmCanvas=document.createElement('canvas');
 dmCanvas.id='danmakuCanvas';
-wrap.insertBefore(dmCanvas,document.getElementById('spinner'));
+// spinner 在 .player__center 里、不是 wrap 直接子节点，insertBefore(dmCanvas,spinner)
+// 会抛 NotFoundError 把整个脚本后段（注入接口/循环）打断，弹幕永远不出来。
+// 插到 .player__center 前（wrap 直接子节点），z-index:3 在 shade(2) 上、控件(5) 下。
+wrap.insertBefore(dmCanvas,document.querySelector('.player__center'));
 var dmCtx=dmCanvas.getContext('2d');
 var dmSettings={fontSize:15,opacity:1,area:0.5,speed:8,colorMode:'original',blockWords:[]};
 function dmRenderOptions(){
