@@ -639,26 +639,6 @@ struct PlayerSurface: View {
             .opacity(controller.controlsVisible ? 1 : 0)
             .allowsHitTesting(controller.controlsVisible)
             .animation(.easeInOut(duration: 0.25), value: controller.controlsVisible)
-            if isFullscreen && !controller.controlsVisible {
-                // 全屏控件隐藏时保留一个退出全屏键，避免找不到全屏按钮出不去
-                VStack {
-                    Spacer()
-                    HStack {
-                        Spacer()
-                        Button { onFullscreen?() } label: {
-                            Image(systemName: "arrow.down.right.and.arrow.up.left")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundColor(.white.opacity(0.95))
-                                .frame(width: 48, height: 48)
-                                .liquidGlass(cornerRadius: 24)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("退出全屏")
-                    }
-                }
-                .padding(.trailing, 18).padding(.bottom, 18)
-            }
             if showSourceDrawer {
                 sourceDrawer
                     .transition(.move(edge: .trailing).combined(with: .opacity))
