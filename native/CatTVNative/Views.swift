@@ -7,20 +7,20 @@ enum AppTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .home: return "首页"
+        case .home: return "主页"
         case .search: return "搜索"
-        case .library: return "片库"
+        case .library: return "我的"
         case .live: return "直播"
         case .settings: return "设置"
         }
     }
     var icon: String {
         switch self {
-        case .home: return "house.fill"
+        case .home: return "house"
         case .search: return "magnifyingglass"
-        case .library: return "rectangle.stack.fill"
-        case .live: return "antenna.radiowaves.left.and.right"
-        case .settings: return "gearshape.fill"
+        case .library: return "person.crop.circle"
+        case .live: return "play.tv"
+        case .settings: return "gearshape"
         }
     }
 }
@@ -63,35 +63,56 @@ struct ContentView: View {
 /// iPhone：底部悬浮胶囊 Dock
 struct FloatingDock: View {
     @Binding var tab: AppTab
+    private let dockTabs: [AppTab] = [.home, .live, .library, .settings]
     var body: some View {
-        HStack(spacing: 2) {
-            ForEach(AppTab.allCases) { item in
-                Button {
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) { tab = item }
-                } label: {
-                    VStack(spacing: 3) {
-                        Image(systemName: item.icon).font(.system(size: 17, weight: .semibold))
-                        Text(item.title).font(.system(size: 10, weight: .medium))
+        HStack(spacing: 10) {
+            HStack(spacing: 2) {
+                ForEach(dockTabs) { item in
+                    Button {
+                        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { tab = item }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: tab == item ? selectedIcon(item) : item.icon)
+                                .font(.system(size: 18, weight: .medium))
+                            if tab == item {
+                                Text(item.title).font(.system(size: 13, weight: .semibold))
+                            }
+                        }
+                        .foregroundColor(tab == item ? Theme.primaryForeground : Theme.textSecondary)
+                        .padding(.horizontal, tab == item ? 16 : 14)
+                        .frame(height: 48)
+                        .background(Capsule().fill(tab == item ? Theme.primaryFill : Color.clear))
                     }
-                    .foregroundColor(tab == item ? .white : Theme.textSecondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .background(
-                        Capsule().fill(tab == item ? Theme.accent.opacity(0.9) : Color.clear)
-                    )
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
-        }
-        .padding(6)
-        .background(
-            Capsule().fill(.ultraThinMaterial)
+            .padding(5)
+            .background(Capsule().fill(.ultraThinMaterial)
                 .overlay(Capsule().stroke(Theme.stroke, lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.45), radius: 18, y: 6)
-        )
-        .padding(.horizontal, 18)
-        .padding(.bottom, 8)
-        .padding(.top, 4)
+                .shadow(color: .black.opacity(0.18), radius: 18, y: 6))
+            Button {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { tab = .search }
+            } label: {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundColor(tab == .search ? Theme.primaryForeground : Theme.textPrimary)
+                    .frame(width: 58, height: 58)
+                    .background(Circle().fill(tab == .search ? AnyShapeStyle(Theme.primaryFill) : AnyShapeStyle(.ultraThinMaterial))
+                        .overlay(Circle().stroke(Theme.stroke, lineWidth: 0.5))
+                        .shadow(color: .black.opacity(0.18), radius: 18, y: 6))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.bottom, 8).padding(.top, 4)
+    }
+    private func selectedIcon(_ item: AppTab) -> String {
+        switch item {
+        case .home: return "house.fill"
+        case .live: return "play.tv.fill"
+        case .library: return "person.crop.circle.fill"
+        case .settings: return "gearshape.fill"
+        case .search: return "magnifyingglass"
+        }
     }
 }
 
@@ -107,7 +128,7 @@ struct PadTopTabBar: View {
             }
             Spacer()
             HStack(spacing: 2) {
-                ForEach(AppTab.allCases) { item in
+                ForEach([AppTab.home, .live, .library, .settings, .search]) { item in
                     Button {
                         withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) { tab = item }
                     } label: {
@@ -115,9 +136,9 @@ struct PadTopTabBar: View {
                             Image(systemName: item.icon).font(.system(size: 14, weight: .semibold))
                             Text(item.title).font(.subheadline.weight(.medium))
                         }
-                        .foregroundColor(tab == item ? .white : Theme.textSecondary)
+                        .foregroundColor(tab == item ? Theme.primaryForeground : Theme.textSecondary)
                         .padding(.horizontal, 16).padding(.vertical, 9)
-                        .background(Capsule().fill(tab == item ? Theme.accent.opacity(0.9) : Color.clear))
+                        .background(Capsule().fill(tab == item ? Theme.primaryFill : Color.clear))
                     }
                     .buttonStyle(.plain)
                 }
@@ -141,7 +162,7 @@ struct PageHeader: View {
     var subtitle: String = ""
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.title2.bold()).foregroundColor(Theme.textPrimary)
+            Text(title).font(.system(size: 32, weight: .bold)).foregroundColor(Theme.textPrimary)
             if !subtitle.isEmpty {
                 Text(subtitle).font(.caption).foregroundColor(Theme.textSecondary)
             }
@@ -156,7 +177,7 @@ struct SectionHeader: View {
     var action: (() -> Void)? = nil
     var body: some View {
         HStack {
-            Text(title).font(.headline).foregroundColor(Theme.textPrimary)
+            Text(title).font(.system(size: 20, weight: .bold)).foregroundColor(Theme.textPrimary)
             Spacer()
             if let actionTitle, let action {
                 Button(actionTitle, action: action)
@@ -181,10 +202,10 @@ struct Chip: View {
                 if let icon { Image(systemName: icon).font(.system(size: 11, weight: .semibold)) }
                 Text(title).font(.caption.weight(.medium)).lineLimit(1)
             }
-            .foregroundColor(selected ? .white : Theme.textSecondary)
+            .foregroundColor(selected ? Theme.primaryForeground : Theme.textSecondary)
             .padding(.horizontal, 13).padding(.vertical, 7)
             .background(
-                Capsule().fill(selected ? Theme.accent.opacity(0.9) : Color.white.opacity(0.08))
+                Capsule().fill(selected ? Theme.primaryFill : Theme.subtleFill)
                     .overlay(Capsule().stroke(selected ? Color.clear : Theme.separator, lineWidth: 0.5))
             )
         }
@@ -265,7 +286,7 @@ struct PosterCard: View {
                         Text(score).font(.system(size: 10, weight: .bold))
                             .foregroundColor(.white)
                             .padding(.horizontal, 7).padding(.vertical, 3)
-                            .background(Capsule().fill(Theme.accent.opacity(0.9)))
+                            .background(Capsule().fill(Color.black.opacity(0.55)))
                             .padding(6)
                     }
                 }
@@ -273,7 +294,7 @@ struct PosterCard: View {
                     RoundedRectangle(cornerRadius: Theme.radiusPoster, style: .continuous)
                         .stroke(Theme.separator, lineWidth: 0.5)
                 )
-            Text(name).font(.subheadline.weight(.medium))
+            Text(name).font(.system(size: 14.5, weight: .semibold))
                 .foregroundColor(Theme.textPrimary).lineLimit(1)
             if !meta.isEmpty || !sourceName.isEmpty {
                 HStack(spacing: 6) {
@@ -359,11 +380,14 @@ struct HomeView: View {
     @State private var loadingMore = false
     @State private var errorText = ""
     @State private var playing: PlayContext? = nil
+    @State private var heroIndex = 0
     private var isPad: Bool { hSizeClass == .regular }
+    private var heroItems: [VodItem] { Array(items.prefix(6)) }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.spacingMD) {
+                if !heroItems.isEmpty && categoryID == nil { heroCarousel }
                 HStack(alignment: .center) {
                     PageHeader(title: "CatTV", subtitle: store.currentCMS?.name ?? "还没有影视源")
                     if store.cmsSources.count > 1 {
@@ -403,6 +427,38 @@ struct HomeView: View {
                                             Label("删除记录", systemImage: "trash")
                                         }
                                     }
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+
+
+                if items.count > 6 && categoryID == nil {
+                    SectionHeader(title: "热播排行")
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(alignment: .top, spacing: 12) {
+                            ForEach(Array(items.prefix(10).enumerated()), id: \.offset) { index, item in
+                                NavigationLink(destination: DetailView(item: item)) {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        ZStack(alignment: .bottomLeading) {
+                                            PosterImage(url: item.pic)
+                                                .frame(width: 108, height: 162)
+                                                .clipShape(RoundedRectangle(cornerRadius: Theme.radiusPoster, style: .continuous))
+                                            Text("\(index + 1)")
+                                                .font(.system(size: 34, weight: .heavy, design: .rounded))
+                                                .foregroundColor(.white)
+                                                .shadow(color: .black.opacity(0.6), radius: 4, y: 2)
+                                                .padding(.leading, 6).padding(.bottom, 2)
+                                        }
+                                        Text(item.name).font(.system(size: 14.5, weight: .semibold))
+                                            .foregroundColor(Theme.textPrimary).lineLimit(1)
+                                        Text(item.posterMeta).font(.system(size: 12.5))
+                                            .foregroundColor(Theme.textSecondary).lineLimit(1)
+                                    }
+                                    .frame(width: 108)
+                                }
+                                .buttonStyle(.plain)
                             }
                         }
                         .padding(.vertical, 2)
@@ -474,6 +530,84 @@ struct HomeView: View {
         .fullScreenCover(item: $playing) { context in
             PlayerView(context: context)
         }
+    }
+
+
+    private var heroCarousel: some View {
+        GeometryReader { geo in
+            TabView(selection: $heroIndex) {
+                ForEach(Array(heroItems.enumerated()), id: \.offset) { index, item in
+                    NavigationLink(destination: DetailView(item: item)) {
+                        ZStack(alignment: .bottomLeading) {
+                            PosterImage(url: item.pic)
+                                .frame(width: geo.size.width, height: geo.size.height)
+                                .clipped()
+                            LinearGradient(colors: [.black.opacity(0.35), .clear, .clear,
+                                                    .black.opacity(0.45), Theme.background],
+                                           startPoint: .top, endPoint: .bottom)
+                            VStack(alignment: .leading, spacing: 10) {
+                                if !item.score.isEmpty, item.score != "0" {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "star.fill").font(.system(size: 11))
+                                        Text(item.score).font(.system(size: 13, weight: .bold, design: .rounded))
+                                    }
+                                    .foregroundColor(Theme.ratingGold)
+                                }
+                                Text(item.name)
+                                    .font(.system(size: 30, weight: .bold))
+                                    .foregroundColor(.white).lineLimit(2)
+                                    .shadow(color: .black.opacity(0.5), radius: 8, y: 2)
+                                HStack(spacing: 6) {
+                                    ForEach([item.typeName, item.area, item.year, item.remarks]
+                                                .filter { !$0.isEmpty }, id: \.self) { tag in
+                                        Text(tag).font(.system(size: 11, weight: .semibold))
+                                            .foregroundColor(.white)
+                                            .padding(.horizontal, 9).padding(.vertical, 4)
+                                            .background(Capsule().fill(Color.white.opacity(0.18))
+                                                .overlay(Capsule().stroke(Color.white.opacity(0.25), lineWidth: 0.5)))
+                                    }
+                                }
+                                if !item.content.isEmpty {
+                                    Text(item.content).font(.system(size: 13))
+                                        .foregroundColor(.white.opacity(0.85)).lineLimit(2)
+                                }
+                                HStack(spacing: 10) {
+                                    Label("播放", systemImage: "play.fill")
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundColor(.black)
+                                        .padding(.horizontal, 22).padding(.vertical, 11)
+                                        .background(Capsule().fill(Color.white))
+                                    Label("详情", systemImage: "info.circle")
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 20).padding(.vertical, 11)
+                                        .background(Capsule().fill(Color.white.opacity(0.18))
+                                            .overlay(Capsule().stroke(Color.white.opacity(0.25), lineWidth: 0.5)))
+                                }
+                                .padding(.top, 4)
+                            }
+                            .padding(.horizontal, pagePadding(isPad: isPad))
+                            .padding(.bottom, 34)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .tag(index)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .overlay(alignment: .bottom) {
+                HStack(spacing: 6) {
+                    ForEach(heroItems.indices, id: \.self) { i in
+                        Capsule().fill(i == heroIndex ? Color.white : Color.white.opacity(0.4))
+                            .frame(width: i == heroIndex ? 18 : 6, height: 6)
+                    }
+                }
+                .padding(.bottom, 14)
+            }
+        }
+        .frame(height: isPad ? 540 : min(max(UIScreen.main.bounds.height * 0.76, 560), 710))
+        .padding(.horizontal, -pagePadding(isPad: isPad))
+        .padding(.top, -Theme.spacingSM)
     }
 
     private func load(reset: Bool) async {
@@ -684,6 +818,17 @@ struct DetailView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.spacingMD) {
+                ZStack(alignment: .bottom) {
+                    PosterImage(url: item.pic)
+                        .frame(height: isPad ? 380 : 300)
+                        .frame(maxWidth: .infinity)
+                        .clipped()
+                    LinearGradient(colors: [.clear, Theme.background],
+                                   startPoint: .center, endPoint: .bottom)
+                        .frame(height: isPad ? 380 : 300)
+                }
+                .padding(.horizontal, -pagePadding(isPad: isPad))
+                .padding(.top, -Theme.spacingSM)
                 header
                 if !item.content.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
@@ -721,7 +866,7 @@ struct DetailView: View {
                     .stroke(Theme.separator, lineWidth: 0.5))
                 .shadow(color: .black.opacity(0.4), radius: 14, y: 6)
             VStack(alignment: .leading, spacing: 7) {
-                Text(item.name).font(.title3.bold()).foregroundColor(Theme.textPrimary)
+                Text(item.name).font(.system(size: 24, weight: .bold)).foregroundColor(Theme.textPrimary)
                 metaLine([item.year, item.area, item.typeName, item.lang,
                           item.duration.isEmpty ? "" : item.duration])
                 if !item.score.isEmpty, item.score != "0" {
@@ -729,7 +874,7 @@ struct DetailView: View {
                         Image(systemName: "star.fill").font(.system(size: 11))
                         Text(item.score).font(.caption.weight(.bold))
                     }
-                    .foregroundColor(Theme.accent)
+                    .foregroundColor(Theme.ratingGold)
                 }
                 if !item.remarks.isEmpty {
                     Text(item.remarks).font(.caption).foregroundColor(Theme.textSecondary)
@@ -750,9 +895,9 @@ struct DetailView: View {
                             Label("续播 \(record.episodeName)", systemImage: "play.fill")
                                 .font(.caption.weight(.semibold)).lineLimit(1)
                         }
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 14).padding(.vertical, 8)
-                        .background(Capsule().fill(Theme.accent.opacity(0.9)))
+                        .foregroundColor(Theme.primaryForeground)
+                        .padding(.horizontal, 18).padding(.vertical, 10)
+                        .background(Capsule().fill(Theme.primaryFill))
                         .buttonStyle(.plain)
                     } else if let first = groups.first, !first.episodes.isEmpty {
                         Button {
@@ -762,9 +907,9 @@ struct DetailView: View {
                             Label("播放", systemImage: "play.fill")
                                 .font(.caption.weight(.semibold))
                         }
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 14).padding(.vertical, 8)
-                        .background(Capsule().fill(Theme.accent.opacity(0.9)))
+                        .foregroundColor(Theme.primaryForeground)
+                        .padding(.horizontal, 18).padding(.vertical, 10)
+                        .background(Capsule().fill(Theme.primaryFill))
                         .buttonStyle(.plain)
                     }
                     Button {
@@ -835,10 +980,10 @@ struct DetailView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10).padding(.horizontal, 4)
                         }
-                        .foregroundColor(isCurrent ? .white : Theme.textPrimary)
+                        .foregroundColor(isCurrent ? Theme.primaryForeground : Theme.textPrimary)
                         .background(
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(isCurrent ? Theme.accent.opacity(0.9) : Theme.card)
+                                .fill(isCurrent ? Theme.primaryFill : Theme.card)
                                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
                                     .stroke(Theme.separator, lineWidth: 0.5))
                         )
@@ -887,7 +1032,7 @@ struct LibraryView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.spacingMD) {
-                PageHeader(title: "片库",
+                PageHeader(title: "我的",
                            subtitle: "收藏 \(favorites.items.count) · 历史 \(history.records.count)")
                 HStack(spacing: 8) {
                     Chip(title: "收藏", icon: "heart.fill", selected: segment == 0) { segment = 0 }

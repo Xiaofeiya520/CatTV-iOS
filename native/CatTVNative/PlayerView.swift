@@ -288,7 +288,7 @@ struct PlayerView: View {
                     Image(systemName: "chevron.left").foregroundColor(.white)
                         .frame(width: 38, height: 38).glass(cornerRadius: 19)
                 }
-                Text(title).foregroundColor(.white).font(.headline).lineLimit(1)
+                VStack(alignment: .leading, spacing: 2) { Text(context.item.name).foregroundColor(.white).font(.system(size: 16, weight: .semibold)).lineLimit(1); Text(episode.name).foregroundColor(.white.opacity(0.7)).font(.system(size: 12)).lineLimit(1) }
                 Spacer()
             }
             Spacer()
@@ -312,7 +312,7 @@ struct PlayerView: View {
                         if !editing { controller.seek(to: scrubValue) }
                         showControls()
                     }
-                    .accentColor(Theme.accent)
+                    .accentColor(.white)
                     Text(timeText(controller.duration))
                         .font(.caption).foregroundColor(.white.opacity(0.7))
                 }
@@ -406,7 +406,7 @@ struct PlayerView: View {
                     .font(.caption)
                     .frame(maxWidth: .infinity).padding(.vertical, 9)
                     .background(index == context.episodeIndex
-                                ? Theme.accent : Color.white.opacity(0.12))
+                                ? Color.white : Color.white.opacity(0.12))
                     .foregroundColor(index == context.episodeIndex ? .black : .white)
                     .cornerRadius(10)
                 }
