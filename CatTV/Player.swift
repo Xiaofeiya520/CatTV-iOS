@@ -2031,7 +2031,7 @@ video{width:100%;height:100%;object-fit:contain;background:#000;display:block}
 #pip{margin-left:2px}
 #full{min-width:44px;justify-content:center;font-size:20px}
 #play{font-size:19px;width:44px;text-align:center}
-#time{font-size:14px;opacity:.9;margin-right:auto}
+#time{font-size:14px;opacity:.9;margin-right:auto;white-space:nowrap}
 #spinner{position:absolute;left:50%;top:50%;width:44px;height:44px;margin:-22px 0 0 -22px;z-index:4;
  border:4px solid rgba(255,255,255,.25);border-top-color:var(--accent);border-radius:50%;animation:spin 0.9s linear infinite;display:none}
 @keyframes spin{to{transform:rotate(360deg)}}
@@ -2040,6 +2040,19 @@ video{width:100%;height:100%;object-fit:contain;background:#000;display:block}
 #speedMenu div{padding:10px 20px;font-size:15px;text-align:center;cursor:pointer}
 #speedMenu div.on{color:var(--accent)}
 .hidden{opacity:0;pointer-events:none}
+/* 手机窄屏：控件缩小、底栏可横滑、标题不被一起看/投屏压住 */
+@media (max-width:640px){
+ #top{padding:10px 238px 18px 12px;gap:6px}
+ #title{font-size:14px}
+ #back{font-size:24px;padding-right:4px}
+ #bottom{padding:20px 10px 6px}
+ #row{gap:0;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+ #row::-webkit-scrollbar{display:none}
+ .btn{font-size:13px;padding:9px 8px;min-height:38px}
+ #play{font-size:16px;width:36px}
+ #time{font-size:12px}
+ #full{min-width:38px;font-size:17px}
+}
 .off{opacity:.45}
 #rateTip{position:absolute;left:50%;top:18%;transform:translateX(-50%);z-index:7;background:rgba(0,0,0,.55);border:1px solid var(--accent);border-radius:20px;padding:8px 18px;font-size:15px;display:none;white-space:nowrap}
 /* 锁定后左中悬浮解锁键：液态玻璃圆形图标，不再用黑底文字圆钮 */
