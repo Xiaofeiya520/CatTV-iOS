@@ -31,6 +31,7 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
     @Published var controlsVisible = true
     @Published var danmakuItems: [DanmakuItem] = []
     @Published var danmakuStatus = ""
+    private var danmakuGeneration = 0
     @Published var errorText: String?
     @Published var isLoading = false
     @Published var subtitleOn = true
@@ -366,11 +367,15 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
     func loadDanmaku(sources: [MediaSource], title: String, episode: String) {
         danmakuItems = []
         danmakuStatus = "弹幕加载中…"
+        danmakuGeneration += 1
+        let generation = danmakuGeneration
         Task {
             // 五大平台弹幕优先，无结果再走用户添加的弹幕源
+            // generation 校验：切集后上一集的慢请求回来不能覆盖当前集弹幕
             let platformItems = await PlatformDanmakuService.fetch(title: title, episode: episode)
             if !platformItems.isEmpty {
                 await MainActor.run {
+                    guard generation == self.danmakuGeneration else { return }
                     self.danmakuItems = platformItems
                     self.danmakuStatus = "弹幕 \(platformItems.count) 条"
                 }
@@ -380,13 +385,17 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
                 let items = await DanmakuService.fetch(base: source.url, title: title, episode: episode)
                 if !items.isEmpty {
                     await MainActor.run {
+                        guard generation == self.danmakuGeneration else { return }
                         self.danmakuItems = items
                         self.danmakuStatus = "弹幕 \(items.count) 条"
                     }
                     return
                 }
             }
-            await MainActor.run { self.danmakuStatus = "未找到弹幕" }
+            await MainActor.run {
+                guard generation == self.danmakuGeneration else { return }
+                self.danmakuStatus = "未找到弹幕"
+            }
         }
     }
 }
