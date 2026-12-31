@@ -301,11 +301,17 @@ struct DanmakuOverlay: View {
                 x = max(0, (size.width - p.width) / 2)
                 y = size.height - 8 - CGFloat(p.lane + 1) * laneHeight
             }
+            // Canvas 的 draw 只接受 Text，.shadow 会变成 some View 编译不过；
+            // 改为先画一层黑色偏移文字当描边/阴影，再画正文
             ctx.draw(
                 Text(p.item.text)
                     .font(.system(size: fontSize, weight: .medium))
-                    .foregroundColor(color(p.item))
-                    .shadow(color: .black.opacity(0.7), radius: 1, x: 1, y: 1),
+                    .foregroundColor(.black.opacity(0.7)),
+                at: CGPoint(x: x + 1, y: y + 1), anchor: .topLeading)
+            ctx.draw(
+                Text(p.item.text)
+                    .font(.system(size: fontSize, weight: .medium))
+                    .foregroundColor(color(p.item)),
                 at: CGPoint(x: x, y: y), anchor: .topLeading)
         }
     }
@@ -489,7 +495,7 @@ struct DanmakuSettingsPanel: View {
             .font(.subheadline).foregroundColor(.white)
             .padding(.horizontal, 12).padding(.vertical, 8)
             .background(Color.white.opacity(0.12)).cornerRadius(10)
-            .autocorrectionDisabled()
+            .disableAutocorrection(true)
     }
 
     private var blockWordList: [String] {
