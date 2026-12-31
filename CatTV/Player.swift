@@ -293,7 +293,9 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
         self.showBack = showBack
         self.showLines = showLines
         if pageReady {
-            if titleChanged { js("window.__setTitle(\(Self.jsString(title)))") }
+            // 标题无条件同步：playCurrent 会先改 self.title，只看 titleChanged 会漏发给 JS，切集后标题停在上一集
+            _ = titleChanged
+            js("window.__setTitle(\(Self.jsString(title)))")
             if linesChanged { js("window.__setLinesVisible(\(showLines))") }
             js("window.__setEpisodesVisible && window.__setEpisodesVisible(\(showEpisodes))")
             js("window.__setAccent && window.__setAccent(\(Self.jsString(Theme.playerAccentHex)))")
