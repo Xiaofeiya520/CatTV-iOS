@@ -3263,6 +3263,7 @@ struct SettingsView: View {
     @AppStorage("cattv.danmaku.colorMode") private var danmakuColorMode = "original"
     @AppStorage("cattv.danmaku.blockWords") private var danmakuBlockWords = ""
     @AppStorage("cattv.playback.autoNext") private var autoNext = true
+    @AppStorage("cattv.playback.removeAds") private var removeAds = true
     @AppStorage("cattv.splash.text") private var splashText = "CatTV"
     @AppStorage("cattv.splash.style") private var splashStyle = "icon"
     @State private var currentIconName: String? = CurrentAppIcon.savedName
@@ -3621,6 +3622,9 @@ struct SettingsView: View {
                         .foregroundColor(Theme.text)
                         .padding(10).background(.thinMaterial).cornerRadius(9)
                     Toggle("自动连播下一集（预留）", isOn: $autoNext).foregroundColor(Theme.text)
+                    Toggle("去除 m3u8 广告", isOn: $removeAds).foregroundColor(Theme.text)
+                    Text("播放前过滤 m3u8 里插入的广告切片（点播生效，直播不处理）；过滤失败会自动播原地址。")
+                        .font(.caption).foregroundColor(Theme.secondary)
                     HStack {
                         Text("播放器主题色").foregroundColor(Theme.text)
                         Spacer()

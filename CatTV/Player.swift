@@ -52,6 +52,10 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
     private var failureFired = false
     private var endedFired = false
     private var triedWithoutReferer = false
+    private var loadGeneration = 0
+    private var lastResolvedURLString = ""
+    private var usedFilteredPlaylist = false
+    private var triedOriginalAfterFilter = false
     private var lastURLString = ""
     private var lastResumeAt: Double = 0
     private var lastHeaders: [String: String] = [:]
@@ -123,6 +127,9 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
         lastURLString = urlString
         lastResumeAt = resumeAt
         triedWithoutReferer = false
+        loadGeneration += 1
+        usedFilteredPlaylist = false
+        triedOriginalAfterFilter = false
         if urlString.hasPrefix("drpyplay://") {
             // Panda 内置源集地址：先经脚本 lazy 解析真实媒体地址
             Task {
@@ -152,9 +159,8 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
         loadResolved(urlString: urlString, resumeAt: resumeAt, referer: nil)
     }
 
-    private func loadResolved(urlString: String, resumeAt: Double, referer: String?) {
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-        try? AVAudioSession.sharedInstance().setActive(true)
+    private func loadResolved(urlString: String, resumeAt: Double, referer: String?,
+                              allowAdFilter: Bool = true) {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed)
                 ?? URL(string: trimmed.addingPercentEncoding(
@@ -162,8 +168,35 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
             fail("播放地址无效：\(trimmed.prefix(60))")
             return
         }
+        lastResolvedURLString = trimmed
+        // m3u8 去广告：先过滤广告切片（约3秒预算），失败/无广告直连原地址
+        let removeAds = UserDefaults.standard.object(forKey: "cattv.playback.removeAds") as? Bool ?? true
+        if allowAdFilter, removeAds, trimmed.lowercased().contains(".m3u8") {
+            let generation = loadGeneration
+            let headers = lastHeaders
+            let fetchReferer = referer ?? url.host.map { "https://\($0)/" }
+            Task {
+                let filtered = await HLSAdFilter.filteredPlaylistURL(
+                    original: url, referer: fetchReferer, headers: headers)
+                await MainActor.run {
+                    guard !self.stopped, generation == self.loadGeneration else { return }
+                    self.usedFilteredPlaylist = filtered != nil
+                    self.startPlayback(playURL: filtered ?? url, originalString: trimmed,
+                                       resumeAt: resumeAt, referer: referer)
+                }
+            }
+            return
+        }
+        usedFilteredPlaylist = false
+        startPlayback(playURL: url, originalString: trimmed, resumeAt: resumeAt, referer: referer)
+    }
+
+    private func startPlayback(playURL url: URL, originalString trimmed: String,
+                               resumeAt: Double, referer: String?) {
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
         let effectiveReferer = triedWithoutReferer ? nil
-            : (referer ?? url.host.map { "https://\($0)/" })
+            : (referer ?? URL(string: trimmed)?.host.map { "https://\($0)/" })
         let isMedia = CMSService.isDirectMedia(trimmed)
             || trimmed.lowercased().contains(".m3u8")
         ensurePage(referer: effectiveReferer)
@@ -195,11 +228,21 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
 
     private func fail(_ message: String) {
         guard !stopped else { return }
+        // 过滤后列表播不了：先回退原地址直连，再谈换源
+        if usedFilteredPlaylist, !triedOriginalAfterFilter, !lastResolvedURLString.isEmpty {
+            triedOriginalAfterFilter = true
+            usedFilteredPlaylist = false
+            isLoading = true
+            loadResolved(urlString: lastResolvedURLString, resumeAt: lastResumeAt,
+                         referer: nil, allowAdFilter: false)
+            return
+        }
         if !triedWithoutReferer, !lastURLString.isEmpty,
            CMSService.isDirectMedia(lastURLString) {
             triedWithoutReferer = true
             isLoading = true
-            loadResolved(urlString: lastURLString, resumeAt: lastResumeAt, referer: nil)
+            loadResolved(urlString: lastURLString, resumeAt: lastResumeAt, referer: nil,
+                         allowAdFilter: false)
             return
         }
         isLoading = false
@@ -369,6 +412,7 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
     func stop() {
         // 退出播放页彻底停声
         stopped = true
+        loadGeneration += 1
         watchdog?.cancel(); watchdog = nil
         pendingLoad = nil
         onProgress?(current, duration)

@@ -1691,3 +1691,367 @@ enum PlatformDanmakuService {
         return items
     }
 }
+
+// MARK: - m3u8 去广告（过滤广告切片 + 本地 HTTP 转发过滤后列表）
+//
+// 为什么用本地 HTTP 而不是 WKURLSchemeHandler / blob：
+// iOS WKWebView 里 <video> 的原生 HLS 由 AVFoundation 加载，自定义 scheme
+// 拦截不到媒体请求，blob: 列表 Safari/WKWebView 也不播；本地 127.0.0.1
+// HTTP 是可靠路线（ATS 已 NSAllowsArbitraryLoads，localhost 本身也豁免）。
+// 只在真删掉广告切片时才走本地转发，没广告/失败/直播一律直连原地址。
+
+import Network
+
+enum HLSAdFilter {
+    /// 返回本地转发地址（过滤后列表）；无广告或任何失败返回 nil，调用方播原地址。
+    /// 整体预算约 3 秒，不阻塞起播太久。
+    static func filteredPlaylistURL(original: URL, referer: String?,
+                                    headers: [String: String]) async -> URL? {
+        let deadline = Date().addingTimeInterval(3)
+        guard let text = await fetchPlaylist(original, referer: referer,
+                                             headers: headers, deadline: deadline)
+        else { return nil }
+        var mediaText = text
+        var mediaBase = original
+        if text.contains("#EXT-X-STREAM-INF") {
+            // 主列表：选最高码率子列表再过滤
+            guard let variant = highestVariant(in: text, base: original),
+                  let variantText = await fetchPlaylist(variant, referer: referer,
+                                                        headers: headers, deadline: deadline)
+            else { return nil }
+            mediaText = variantText
+            mediaBase = variant
+        }
+        guard let filtered = filterAds(playlist: mediaText, base: mediaBase) else { return nil }
+        return await LocalPlaylistServer.shared.publish(filtered)
+    }
+
+    private static func fetchPlaylist(_ url: URL, referer: String?,
+                                      headers: [String: String], deadline: Date) async -> String? {
+        let remaining = deadline.timeIntervalSinceNow
+        guard remaining > 0.3 else { return nil }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = remaining
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+                     forHTTPHeaderField: "User-Agent")
+        if let referer = referer, !referer.isEmpty {
+            req.setValue(referer, forHTTPHeaderField: "Referer")
+        }
+        for (key, value) in headers where key.lowercased() != "referer" {
+            req.setValue(value, forHTTPHeaderField: key)
+        }
+        guard let (data, response) = try? await URLSession.shared.data(for: req),
+              let http = response as? HTTPURLResponse, http.statusCode < 400,
+              data.count < 5_000_000,
+              let text = String(data: data, encoding: .utf8),
+              text.contains("#EXTM3U") else { return nil }
+        return text
+    }
+
+    private static func highestVariant(in text: String, base: URL) -> URL? {
+        var best: (bandwidth: Int, url: URL)?
+        var pendingBandwidth = 0
+        for rawLine in text.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("#EXT-X-STREAM-INF") {
+                pendingBandwidth = 0
+                if let range = line.range(of: "BANDWIDTH=") {
+                    let rest = line[range.upperBound...]
+                    pendingBandwidth = Int(rest.prefix(while: { $0.isNumber })) ?? 0
+                }
+            } else if !line.isEmpty, !line.hasPrefix("#") {
+                if let url = URL(string: line, relativeTo: base)?.absoluteURL,
+                   best == nil || pendingBandwidth > (best?.bandwidth ?? 0) {
+                    best = (pendingBandwidth, url)
+                }
+                pendingBandwidth = 0
+            }
+        }
+        return best?.url
+    }
+
+    // MARK: 切片解析与广告判定（保守：宁可漏删，不可误删正片）
+
+    private struct Segment {
+        var tagLines: [String]      // EXTINF 及其它标签（不含 DISCONTINUITY）
+        var duration: Double
+        var url: URL
+        var discontinuityBefore: Bool
+    }
+
+    static func filterAds(playlist text: String, base: URL) -> String? {
+        // 直播（无 ENDLIST）不处理
+        guard text.contains("#EXT-X-ENDLIST") else { return nil }
+        var header: [String] = []
+        var segments: [Segment] = []
+        var pendingTags: [String] = []
+        var pendingDuration: Double?
+        var pendingDiscontinuity = false
+        var seenSegment = false
+
+        for rawLine in text.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty { continue }
+            if line.hasPrefix("#EXT-X-ENDLIST") { continue }
+            if line.hasPrefix("#") {
+                if line.hasPrefix("#EXT-X-DISCONTINUITY") && !line.hasPrefix("#EXT-X-DISCONTINUITY-SEQUENCE") {
+                    pendingDiscontinuity = true
+                } else if line.hasPrefix("#EXTINF:") {
+                    let value = line.dropFirst("#EXTINF:".count).split(separator: ",").first ?? ""
+                    pendingDuration = Double(value)
+                    pendingTags.append(line)
+                } else if !seenSegment && pendingDuration == nil {
+                    header.append(line)
+                } else {
+                    pendingTags.append(line)
+                }
+            } else {
+                guard let duration = pendingDuration,
+                      let url = URL(string: line, relativeTo: base)?.absoluteURL else {
+                    return nil // 结构看不懂就放弃过滤
+                }
+                segments.append(Segment(tagLines: pendingTags, duration: duration, url: url,
+                                        discontinuityBefore: pendingDiscontinuity))
+                seenSegment = true
+                pendingTags = []
+                pendingDuration = nil
+                pendingDiscontinuity = false
+            }
+        }
+        guard segments.count >= 12 else { return nil }
+
+        // 主流特征：出现最多的域名与目录、时长中位数
+        func dominant(_ values: [String]) -> (value: String, share: Double) {
+            var counts: [String: Int] = [:]
+            for value in values { counts[value, default: 0] += 1 }
+            guard let top = counts.max(by: { $0.value < $1.value }) else { return ("", 0) }
+            return (top.key, Double(top.value) / Double(max(1, values.count)))
+        }
+        let hosts = segments.map { $0.url.host ?? "" }
+        let dirs = segments.map { $0.url.deletingLastPathComponent().absoluteString }
+        let mainHost = dominant(hosts)
+        let mainDir = dominant(dirs)
+        let sortedDurations = segments.map { $0.duration }.sorted()
+        let median = sortedDurations[sortedDurations.count / 2]
+
+        // DISCONTINUITY 分组：组数太多（每片都插标记的源）则不用这条信号
+        var groupOf: [Int] = []
+        var groupDurations: [Double] = []
+        var groupCounts: [Int] = []
+        for segment in segments {
+            if segment.discontinuityBefore || groupDurations.isEmpty {
+                groupDurations.append(0)
+                groupCounts.append(0)
+            }
+            groupOf.append(groupDurations.count - 1)
+            groupDurations[groupDurations.count - 1] += segment.duration
+            groupCounts[groupCounts.count - 1] += 1
+        }
+        let discontinuityUsable = groupDurations.count >= 2
+            && groupDurations.count <= max(2, segments.count / 3)
+        let mainGroup = groupCounts.indices.max(by: { groupCounts[$0] < groupCounts[$1] }) ?? 0
+
+        var adIndexes = Set<Int>()
+        for (index, segment) in segments.enumerated() {
+            var signals = 0
+            let differentHost = (segment.url.host ?? "") != mainHost.value && mainHost.share >= 0.7
+            if differentHost { signals += 1 }
+            if segment.url.deletingLastPathComponent().absoluteString != mainDir.value
+                && mainDir.share >= 0.7 { signals += 1 }
+            let inSmallGroup = discontinuityUsable
+                && groupOf[index] != mainGroup
+                && groupDurations[groupOf[index]] <= 60
+                && groupCounts[groupOf[index]] * 10 <= segments.count
+            if inSmallGroup { signals += 1 }
+            if median > 0, segment.duration < median * 0.5 || segment.duration > median * 1.8 {
+                signals += 1
+            }
+            // 强信号：主流域名占比极高时，异域名切片直接判广告
+            let strongHost = differentHost && mainHost.share >= 0.8
+            if signals >= 2 || strongHost {
+                adIndexes.insert(index)
+            }
+        }
+        guard !adIndexes.isEmpty else { return nil }
+
+        // 安全阀：删太多说明判定不可信，放弃过滤
+        let totalDuration = segments.reduce(0) { $0 + $1.duration }
+        let removedDuration = adIndexes.reduce(0) { $0 + segments[$1].duration }
+        let kept = segments.indices.filter { !adIndexes.contains($0) }
+        guard kept.count >= 10,
+              adIndexes.count * 4 <= segments.count,
+              removedDuration <= totalDuration * 0.2 else { return nil }
+
+        // 重组列表：标签里 URI= 改绝对地址，切片改绝对地址直连源站
+        func absolutizeTag(_ line: String) -> String {
+            guard let range = line.range(of: "URI=\"") else { return line }
+            let rest = line[range.upperBound...]
+            guard let end = rest.firstIndex(of: "\"") else { return line }
+            let uri = String(rest[..<end])
+            guard let absolute = URL(string: uri, relativeTo: base)?.absoluteURL.absoluteString
+            else { return line }
+            return String(line[..<range.upperBound]) + absolute + String(rest[end...])
+        }
+        var output: [String] = []
+        var hasTargetDuration = false
+        let maxKept = kept.map { segments[$0].duration }.max() ?? 0
+        for line in header {
+            if line.hasPrefix("#EXT-X-TARGETDURATION:") {
+                hasTargetDuration = true
+                let declared = Double(line.dropFirst("#EXT-X-TARGETDURATION:".count)) ?? 0
+                output.append("#EXT-X-TARGETDURATION:\(Int(max(declared, ceil(maxKept))))")
+            } else if line.hasPrefix("#EXT-X-DISCONTINUITY") {
+                continue
+            } else {
+                output.append(absolutizeTag(line))
+            }
+        }
+        if !hasTargetDuration {
+            output.append("#EXT-X-TARGETDURATION:\(Int(ceil(maxKept)))")
+        }
+        // KEY/MAP 可能只出现在被删段前：跟踪生效中的 KEY/MAP，必要时补回
+        var activeKey: String?
+        var activeMap: String?
+        var emittedKey: String?
+        var emittedMap: String?
+        for line in header {
+            if line.hasPrefix("#EXT-X-KEY:") { activeKey = absolutizeTag(line); emittedKey = activeKey }
+            if line.hasPrefix("#EXT-X-MAP:") { activeMap = absolutizeTag(line); emittedMap = activeMap }
+        }
+        for (index, segment) in segments.enumerated() {
+            for tag in segment.tagLines {
+                if tag.hasPrefix("#EXT-X-KEY:") { activeKey = absolutizeTag(tag) }
+                if tag.hasPrefix("#EXT-X-MAP:") { activeMap = absolutizeTag(tag) }
+            }
+            guard !adIndexes.contains(index) else { continue }
+            if let activeKey = activeKey, activeKey != emittedKey {
+                output.append(activeKey)
+                emittedKey = activeKey
+            }
+            if let activeMap = activeMap, activeMap != emittedMap {
+                output.append(activeMap)
+                emittedMap = activeMap
+            }
+            for tag in segment.tagLines {
+                if tag.hasPrefix("#EXT-X-KEY:") { emittedKey = absolutizeTag(tag) }
+                if tag.hasPrefix("#EXT-X-MAP:") { emittedMap = absolutizeTag(tag) }
+                output.append(absolutizeTag(tag))
+            }
+            output.append(segment.url.absoluteString)
+        }
+        output.append("#EXT-X-ENDLIST")
+        return output.joined(separator: "\n") + "\n"
+    }
+}
+
+/// 本地 HTTP 服务：只转发过滤后的 m3u8 列表，切片仍直连源站
+final class LocalPlaylistServer {
+    static let shared = LocalPlaylistServer()
+    private let queue = DispatchQueue(label: "cattv.playlist.server")
+    private var listener: NWListener?
+    private var port: UInt16 = 0
+    private var playlists: [String: Data] = [:]
+    private var order: [String] = []
+
+    func publish(_ playlist: String) async -> URL? {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                self.startIfNeeded { ready in
+                    guard ready, self.port > 0 else {
+                        continuation.resume(returning: nil)
+                        return
+                    }
+                    let token = UUID().uuidString
+                    self.playlists[token] = Data(playlist.utf8)
+                    self.order.append(token)
+                    while self.order.count > 8 {
+                        self.playlists.removeValue(forKey: self.order.removeFirst())
+                    }
+                    continuation.resume(returning: URL(string: "http://127.0.0.1:\(self.port)/\(token).m3u8"))
+                }
+            }
+        }
+    }
+
+    private func startIfNeeded(completion: @escaping (Bool) -> Void) {
+        if listener != nil {
+            completion(port > 0)
+            return
+        }
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
+        guard let listener = try? NWListener(using: parameters) else {
+            completion(false)
+            return
+        }
+        self.listener = listener
+        var completed = false
+        listener.stateUpdateHandler = { [weak self] state in
+            guard let self = self else { return }
+            self.queue.async {
+                switch state {
+                case .ready:
+                    self.port = listener.port?.rawValue ?? 0
+                    if !completed { completed = true; completion(self.port > 0) }
+                case .failed, .cancelled:
+                    self.listener = nil
+                    self.port = 0
+                    if !completed { completed = true; completion(false) }
+                default:
+                    break
+                }
+            }
+        }
+        listener.newConnectionHandler = { [weak self] connection in
+            self?.handle(connection)
+        }
+        listener.start(queue: queue)
+        // 兜底超时，避免 publish 永远挂起
+        queue.asyncAfter(deadline: .now() + 1) {
+            if !completed { completed = true; completion(false) }
+        }
+    }
+
+    private func handle(_ connection: NWConnection) {
+        connection.start(queue: queue)
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, _, _ in
+            guard let self = self else { connection.cancel(); return }
+            var body = Data()
+            var status = "404 Not Found"
+            if let data = data, let request = String(data: data, encoding: .utf8),
+               let firstLine = request.components(separatedBy: "\r\n").first {
+                // GET /<token>.m3u8 HTTP/1.1
+                let parts = firstLine.split(separator: " ")
+                if parts.count >= 2 {
+                    let path = String(parts[1])
+                    let token = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                        .replacingOccurrences(of: ".m3u8", with: "")
+                    self.queue.async {
+                        if let playlist = self.playlists[token] {
+                            body = playlist
+                            status = "200 OK"
+                        }
+                        self.respond(connection, status: status, body: body)
+                    }
+                    return
+                }
+            }
+            respond(connection, status: status, body: body)
+        }
+    }
+
+    private func respond(_ connection: NWConnection, status: String, body: Data) {
+        var head = "HTTP/1.1 \(status)\r\n"
+        head += "Content-Type: application/vnd.apple.mpegurl\r\n"
+        head += "Content-Length: \(body.count)\r\n"
+        head += "Cache-Control: no-cache\r\n"
+        head += "Access-Control-Allow-Origin: *\r\n"
+        head += "Connection: close\r\n\r\n"
+        var payload = Data(head.utf8)
+        payload.append(body)
+        connection.send(content: payload, completion: .contentProcessed { _ in
+            connection.cancel()
+        })
+    }
+}
