@@ -2578,10 +2578,10 @@ import Network
 
 enum HLSAdFilter {
     /// 返回本地转发地址（过滤后列表）；无广告或任何失败返回 nil，调用方播原地址。
-    /// 整体预算约 3 秒，不阻塞起播太久。
+    /// 整体预算约 5 秒，慢源也尽量等到列表，不阻塞起播太久。
     static func filteredPlaylistURL(original: URL, referer: String?,
                                     headers: [String: String]) async -> URL? {
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = Date().addingTimeInterval(5)
         guard let text = await fetchPlaylist(original, referer: referer,
                                              headers: headers, deadline: deadline)
         else { return nil }
@@ -2655,8 +2655,7 @@ enum HLSAdFilter {
     }
 
     static func filterAds(playlist text: String, base: URL) -> String? {
-        // 直播（无 ENDLIST）不处理
-        guard text.contains("#EXT-X-ENDLIST") else { return nil }
+        let hasEndList = text.contains("#EXT-X-ENDLIST")
         var header: [String] = []
         var segments: [Segment] = []
         var pendingTags: [String] = []
@@ -2693,7 +2692,12 @@ enum HLSAdFilter {
                 pendingDiscontinuity = false
             }
         }
-        guard segments.count >= 12 else { return nil }
+        guard segments.count >= 8 else { return nil }
+        // 无 ENDLIST：直播窗口通常只有几分钟；超长列表多半是漏写 ENDLIST 的点播，照样过滤
+        if !hasEndList {
+            let total = segments.reduce(0) { $0 + $1.duration }
+            guard segments.count >= 100, total >= 900 else { return nil }
+        }
 
         // 主流特征：出现最多的域名与目录、时长中位数
         func dominant(_ values: [String]) -> (value: String, share: Double) {
@@ -2736,7 +2740,103 @@ enum HLSAdFilter {
                           "advert", "/promo/", "_promo", "adsegment", "/gg/", "_gg_"]
         let mainGroupShare = Double(groupCounts[mainGroup]) / Double(max(1, segments.count))
 
+        // 序号分析：正片切片文件名序号通常连续递增（seg001, seg002…）。
+        // 同域名同目录同时长、无 DISCONTINUITY 的广告，靠序号断裂能抓出来：
+        // 广告块前后正片序号恰好接上（前一片 + 步长 == 后一片），中间整块就是插入的。
+        func segmentNumber(_ url: URL) -> Int? {
+            let stem = url.deletingPathExtension().lastPathComponent
+            var digits = ""
+            var found: Int?
+            for ch in stem {
+                if ch.isNumber { digits.append(ch) }
+                else {
+                    if digits.count >= 2, let value = Int(digits) { found = value }
+                    digits = ""
+                }
+            }
+            if digits.count >= 2, let value = Int(digits) { found = value }
+            return found
+        }
+        let numbers = segments.map { segmentNumber($0.url) }
+        let numberedShare = Double(numbers.compactMap { $0 }.count) / Double(max(1, segments.count))
+        var sequenceAdIndexes = Set<Int>()
+        var sequenceSignalIndexes = Set<Int>()
+        if numberedShare >= 0.7 {
+            // 主步长：相邻序号差里最常见的正差（通常 1）
+            var diffCounts: [Int: Int] = [:]
+            for i in 1..<segments.count {
+                if let a = numbers[i - 1], let b = numbers[i], b > a, b - a <= 10 {
+                    diffCounts[b - a, default: 0] += 1
+                }
+            }
+            let step = diffCounts.max(by: { $0.value < $1.value })?.key ?? 1
+            // 按序号连续性切 run
+            var runs: [(start: Int, end: Int)] = []
+            var runStart = 0
+            for i in 1..<segments.count {
+                let continuous: Bool
+                if let a = numbers[i - 1], let b = numbers[i] {
+                    continuous = (b == a + step)
+                } else if numbers[i - 1] == nil && numbers[i] == nil {
+                    continuous = true // 连续无序号切片视为同一块（哈希名广告常见）
+                } else {
+                    continuous = false
+                }
+                if !continuous {
+                    runs.append((runStart, i - 1))
+                    runStart = i
+                }
+            }
+            runs.append((runStart, segments.count - 1))
+            if runs.count >= 2, let mainRun = runs.max(by: { $0.end - $0.start < $1.end - $1.start }) {
+                let mainRunShare = Double(mainRun.end - mainRun.start + 1) / Double(segments.count)
+                for run in runs where run.start != mainRun.start {
+                    let count = run.end - run.start + 1
+                    let duration = (run.start...run.end).reduce(0) { $0 + segments[$1].duration }
+                    guard count * 4 <= segments.count, duration <= 180 else { continue }
+                    // 前后正片序号接得上 = 铁证插入块
+                    let before = run.start > 0 ? numbers[run.start - 1] : nil
+                    let after = run.end + 1 < segments.count ? numbers[run.end + 1] : nil
+                    let spliced: Bool
+                    if let before = before, let after = after {
+                        spliced = (after == before + step)
+                    } else {
+                        spliced = false
+                    }
+                    let atEdgeRun = run.start == 0 || run.end == segments.count - 1
+                    if spliced && mainRunShare >= 0.5 {
+                        for i in run.start...run.end { sequenceAdIndexes.insert(i) }
+                    } else if atEdgeRun && mainRunShare >= 0.7 && duration <= 120 {
+                        for i in run.start...run.end { sequenceSignalIndexes.insert(i) }
+                    } else if mainRunShare >= 0.7 {
+                        for i in run.start...run.end { sequenceSignalIndexes.insert(i) }
+                    }
+                }
+            }
+        }
+
+        // 时长众数：正片切片时长通常整齐划一（如全是 6.000），广告时长往往对不齐
+        let roundedDurations = segments.map { Int(($0.duration * 10).rounded()) }
+        var durationCounts: [Int: Int] = [:]
+        for value in roundedDurations { durationCounts[value, default: 0] += 1 }
+        let modeDuration = durationCounts.max(by: { $0.value < $1.value })
+        let modeShare = Double(modeDuration?.value ?? 0) / Double(max(1, segments.count))
+        // 扩展名 / EXTINF 标题 / 查询串形态
+        let mainExt = dominant(segments.map { $0.url.pathExtension.lowercased() })
+        func extinfTitle(_ segment: Segment) -> String {
+            for tag in segment.tagLines where tag.hasPrefix("#EXTINF:") {
+                if let comma = tag.firstIndex(of: ",") {
+                    return String(tag[tag.index(after: comma)...])
+                        .trimmingCharacters(in: .whitespaces).lowercased()
+                }
+            }
+            return ""
+        }
+        let titles = segments.map { extinfTitle($0) }
+        let mainTitle = dominant(titles)
+
         var adIndexes = Set<Int>()
+        var strongAdIndexes = Set<Int>()
         for (index, segment) in segments.enumerated() {
             var signals = 0
             let differentHost = (segment.url.host ?? "") != mainHost.value && mainHost.share >= 0.7
@@ -2746,10 +2846,23 @@ enum HLSAdFilter {
             // DISCONTINUITY 包围的小段（赌博广告常见：同域名同目录，只靠这个标记区分）
             let inSmallGroup = discontinuityUsable
                 && groupOf[index] != mainGroup
-                && groupDurations[groupOf[index]] <= 90
-                && groupCounts[groupOf[index]] * 20 <= segments.count * 3
+                && groupDurations[groupOf[index]] <= 150
+                && groupCounts[groupOf[index]] * 4 <= segments.count
             if inSmallGroup { signals += 1 }
             if median > 0, segment.duration < median * 0.5 || segment.duration > median * 1.8 {
+                signals += 1
+            } else if modeShare >= 0.5, let mode = modeDuration?.key, mode > 0 {
+                // 正片时长整齐时，偏离众数超过 25% 或 1.5 秒也算一条信号
+                let modeSeconds = Double(mode) / 10
+                if abs(segment.duration - modeSeconds) > max(modeSeconds * 0.25, 1.5) {
+                    signals += 1
+                }
+            }
+            if sequenceSignalIndexes.contains(index) { signals += 1 }
+            if mainExt.share >= 0.8, segment.url.pathExtension.lowercased() != mainExt.value {
+                signals += 1
+            }
+            if mainTitle.share >= 0.8, titles[index] != mainTitle.value, !titles[index].isEmpty {
                 signals += 1
             }
             if namePattern(segment.url) != mainPattern.value && mainPattern.share >= 0.7 {
@@ -2765,23 +2878,34 @@ enum HLSAdFilter {
             // - 主组占绝大多数时，DISCONTINUITY 小段（≤90秒）直接判广告
             // - URL 含广告关键词且不在主组
             let strongHost = differentHost && mainHost.share >= 0.8
-            let strongGroup = inSmallGroup && mainGroupShare >= 0.6
+            let strongGroup = inSmallGroup && mainGroupShare >= 0.5
             let strongKeyword = keywordHit && groupOf[index] != mainGroup
             let edgeAd = atEdge && discontinuityUsable && groupOf[index] != mainGroup
-                && groupDurations[groupOf[index]] <= 120 && signals >= 1
-            if signals >= 2 || strongHost || strongGroup || strongKeyword || edgeAd {
+                && groupDurations[groupOf[index]] <= 180 && signals >= 1
+            let strongSequence = sequenceAdIndexes.contains(index)
+            if signals >= 2 || strongHost || strongGroup || strongKeyword || edgeAd
+                || strongSequence {
                 adIndexes.insert(index)
+                if strongHost || strongGroup || strongKeyword || strongSequence {
+                    strongAdIndexes.insert(index)
+                }
             }
         }
         guard !adIndexes.isEmpty else { return nil }
 
-        // 安全阀：删太多说明判定不可信，放弃过滤
+        // 安全阀：删太多说明判定不可信；先退到只删强信号，还超限才放弃过滤
         let totalDuration = segments.reduce(0) { $0 + $1.duration }
-        let removedDuration = adIndexes.reduce(0) { $0 + segments[$1].duration }
+        func withinValve(_ indexes: Set<Int>) -> Bool {
+            let removed = indexes.reduce(0) { $0 + segments[$1].duration }
+            return segments.count - indexes.count >= 8
+                && indexes.count * 10 <= segments.count * 3
+                && removed <= totalDuration * 0.25
+        }
+        if !withinValve(adIndexes) {
+            guard !strongAdIndexes.isEmpty, withinValve(strongAdIndexes) else { return nil }
+            adIndexes = strongAdIndexes
+        }
         let kept = segments.indices.filter { !adIndexes.contains($0) }
-        guard kept.count >= 10,
-              adIndexes.count * 10 <= segments.count * 3,
-              removedDuration <= totalDuration * 0.25 else { return nil }
 
         // 重组列表：标签里 URI= 改绝对地址，切片改绝对地址直连源站
         func absolutizeTag(_ line: String) -> String {
