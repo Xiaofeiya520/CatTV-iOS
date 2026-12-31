@@ -2862,6 +2862,7 @@ struct LiveView: View {
     @State private var selectedChannel: LiveChannel?
     @State private var liveLineIndex = 0
     @State private var showLiveSourcePicker = false
+    @State private var liveFullscreen = false
     @StateObject private var controller = PlayerController()
 
     private var source: MediaSource? { store.currentLive }
@@ -2951,6 +2952,13 @@ struct LiveView: View {
             .sheet(isPresented: $showLiveSourcePicker) {
                 liveSourcePicker
             }
+            .fullScreenCover(isPresented: $liveFullscreen) {
+                ZStack {
+                    Color.black.ignoresSafeArea()
+                    liveSurface(isFullscreen: true)
+                }
+                .preferredColorScheme(.dark)
+            }
         }
         .navigationViewStyle(.stack)
         .task {
@@ -3037,14 +3045,25 @@ struct LiveView: View {
                         }
                     }
                 }
+            } else if liveFullscreen {
+                // 全屏时内嵌处只留黑占位，同一播放器不被两处同时挂载
+                Color.black
             } else {
-                // 小窗/全屏都在播放器底部控件行里，直播不再叠加原生小窗按钮，避免压住全屏
-                PlayerSurface(controller: controller, title: selectedChannel?.name ?? "直播")
+                liveSurface(isFullscreen: false)
             }
         }
         .aspectRatio(16.0 / 9.0, contentMode: .fit)
         .cornerRadius(14)
         .clipped()
+    }
+
+    private func liveSurface(isFullscreen: Bool) -> some View {
+        PlayerSurface(
+            controller: controller,
+            title: selectedChannel?.name ?? "直播",
+            onBack: isFullscreen ? { liveFullscreen = false } : nil,
+            onFullscreen: { liveFullscreen.toggle() },
+            isFullscreen: isFullscreen)
     }
 
     private var channelPanel: some View {
