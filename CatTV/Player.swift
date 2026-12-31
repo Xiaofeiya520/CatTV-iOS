@@ -44,6 +44,7 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
     var onFullscreenRequest: (() -> Void)?
     var onEpisodesRequest: (() -> Void)?
     var onDanmakuToggle: ((Bool) -> Void)?
+    var onDanmakuSettingsRequest: (() -> Void)?
     var title: String = ""
     var showBack: Bool = false
     var showLines: Bool = false
@@ -257,6 +258,8 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
                     self.danmakuOn = on
                     self.onDanmakuToggle?(on)
                 }
+            case "danmakuSettings":
+                self.onDanmakuSettingsRequest?()
             case "controls":
                 if let visible = body["visible"] as? Bool { self.controlsVisible = visible }
             case "rate":
@@ -265,6 +268,18 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
                 break
             }
         }
+    }
+
+    /// 面板里切换弹幕开关：同步 JS 按钮文字（弹幕开/关），并回调上层（空弹幕时重拉）
+    func setDanmakuOn(_ on: Bool) {
+        danmakuOn = on
+        syncDanmakuButton()
+        onDanmakuToggle?(on)
+    }
+
+    /// 只同步 JS 按钮文字，不触发重拉回调（手动匹配片名时用，避免原片名请求覆盖）
+    func syncDanmakuButton() {
+        if pageReady { js("window.__setDanmaku && window.__setDanmaku(\(danmakuOn))") }
     }
 
     func setPictureFill(_ fill: Bool) {
@@ -587,9 +602,22 @@ struct PlayerSurface: View {
     var episodeNames: [String] = []
     var currentEpisodeIndex: Int = 0
     var onSelectEpisode: ((Int) -> Void)? = nil
+    /// 弹幕手动匹配：当前片名/集数，及上层重拉弹幕回调（带弹幕源）；为空时只走平台弹幕
+    var danmakuTitle: String = ""
+    var danmakuEpisode: String = ""
+    var onRematchDanmaku: ((String) -> Void)? = nil
     @State private var showSourceDrawer = false
     @State private var showEpisodeDrawer = false
+    @State private var showDanmakuDrawer = false
     @State private var showWatchTogether = false
+    @AppStorage("cattv.danmaku.fontSize") private var danmakuFontSize = 15.0
+    @AppStorage("cattv.danmaku.opacity") private var danmakuOpacity = 1.0
+    @AppStorage("cattv.danmaku.area") private var danmakuArea = 0.5
+    @AppStorage("cattv.danmaku.speed") private var danmakuSpeed = 8.0
+    @AppStorage("cattv.danmaku.colorMode") private var danmakuColorMode = "original"
+    @AppStorage("cattv.danmaku.blockWords") private var danmakuBlockWords = ""
+    @State private var blockWordInput = ""
+    @State private var matchTitleInput = ""
 
     var body: some View {
         ZStack {
@@ -681,11 +709,20 @@ struct PlayerSurface: View {
                 episodeDrawer
                     .transition(.move(edge: .trailing).combined(with: .opacity))
             }
+            if showDanmakuDrawer {
+                danmakuDrawer
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
         }
         .animation(.easeInOut(duration: 0.22), value: showSourceDrawer)
         .animation(.easeInOut(duration: 0.22), value: showEpisodeDrawer)
+        .animation(.easeInOut(duration: 0.22), value: showDanmakuDrawer)
         .onAppear { wireController() }
         .onChange(of: title) { _ in wireController() }
+        .onChange(of: danmakuTitle) { newTitle in
+            // 切片/切集后片名输入跟随当前片（手动改过的不覆盖）
+            if matchTitleInput.isEmpty { matchTitleInput = newTitle }
+        }
         .onChange(of: sourceOptions.count) { _ in wireController() }
         .onChange(of: watchEpisode) { _ in wireController() }
         .sheet(isPresented: $showWatchTogether) {
@@ -732,6 +769,7 @@ struct PlayerSurface: View {
         if isFullscreen { controller.controlsVisible = true }
         controller.setPictureFill(false) // 全屏完整显示不裁剪，想满屏点「画面」选填充或拉伸
         controller.onLinesRequest = {
+            withAnimation(.easeInOut(duration: 0.22)) { showDanmakuDrawer = false }
             if showSourceDrawer {
                 withAnimation(.easeInOut(duration: 0.22)) { showSourceDrawer = false }
             } else {
@@ -739,13 +777,210 @@ struct PlayerSurface: View {
             }
         }
         controller.onEpisodesRequest = {
-            withAnimation(.easeInOut(duration: 0.22)) { showEpisodeDrawer.toggle() }
+            withAnimation(.easeInOut(duration: 0.22)) {
+                showDanmakuDrawer = false
+                showEpisodeDrawer.toggle()
+            }
+        }
+        controller.onDanmakuSettingsRequest = {
+            if matchTitleInput.isEmpty {
+                matchTitleInput = danmakuTitle.isEmpty ? title : danmakuTitle
+            }
+            withAnimation(.easeInOut(duration: 0.22)) {
+                showSourceDrawer = false
+                showEpisodeDrawer = false
+                showDanmakuDrawer.toggle()
+            }
         }
         controller.syncChrome(title: title, showBack: onBack != nil,
                               showLines: !lineNames.isEmpty || !sourceOptions.isEmpty,
                               showEpisodes: !episodeNames.isEmpty)
     }
 
+
+    /// 弹幕设置抽屉（照 Panda 参考图）：右侧液态玻璃，开关/不透明度/字号/区域/速度/颜色/屏蔽词/片名匹配
+    private var danmakuDrawer: some View {
+        GeometryReader { geo in
+            HStack(spacing: 0) {
+                Color.black.opacity(0.25)
+                    .onTapGesture {
+                        withAnimation(.easeInOut(duration: 0.22)) { showDanmakuDrawer = false }
+                    }
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 8) {
+                        Text("弹幕设置").font(.headline).foregroundColor(.white)
+                        if !controller.danmakuStatus.isEmpty {
+                            Text(controller.danmakuStatus)
+                                .font(.caption).foregroundColor(.white.opacity(0.55)).lineLimit(1)
+                        }
+                        Spacer()
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.22)) { showDanmakuDrawer = false }
+                        } label: {
+                            Image(systemName: "xmark").foregroundColor(.white)
+                                .frame(width: 32, height: 32).liquidGlass(cornerRadius: 16)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 8)
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            HStack {
+                                Text("弹幕开关").font(.subheadline).foregroundColor(.white)
+                                Spacer()
+                                Toggle("", isOn: Binding(
+                                    get: { controller.danmakuOn },
+                                    set: { controller.setDanmakuOn($0) }))
+                                    .labelsHidden()
+                                    .tint(Theme.accent)
+                            }
+                            HStack(spacing: 10) {
+                                Text("不透明度").font(.subheadline).foregroundColor(.white)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                Slider(value: $danmakuOpacity, in: 0.2...1, step: 0.05)
+                                    .tint(Theme.accent)
+                                Text("\(Int(danmakuOpacity * 100))%")
+                                    .font(.caption).foregroundColor(.white.opacity(0.7))
+                                    .frame(width: 40, alignment: .trailing)
+                            }
+                            danmakuOptionRow(label: "字号",
+                                             options: [16, 20, 22, 26, 30].map { (Double($0), "\($0)") },
+                                             selected: { abs(danmakuFontSize - $0) < 0.5 },
+                                             pick: { danmakuFontSize = $0 })
+                            danmakuOptionRow(label: "显示区域",
+                                             options: [(0.25, "1/4 屏"), (0.5, "半屏"),
+                                                       (0.75, "3/4 屏"), (1.0, "全屏")],
+                                             selected: { abs(danmakuArea - $0) < 0.03 },
+                                             pick: { danmakuArea = $0 })
+                            // speed 存的是滚动时长（秒，默认 8）：倍速 = 8 / 时长
+                            danmakuOptionRow(label: "滚动速度",
+                                             options: [0.75, 1.0, 1.25, 1.5].map {
+                                                 (8.0 / $0, $0 == 1 ? "1x" : "\($0)x")
+                                             },
+                                             selected: { abs(danmakuSpeed - $0) < 0.05 },
+                                             pick: { danmakuSpeed = $0 })
+                            HStack(spacing: 8) {
+                                Text("弹幕颜色").font(.subheadline).foregroundColor(.white)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                ForEach([("colorful", "全彩"), ("original", "原色"), ("white", "纯白")],
+                                        id: \.0) { mode, name in
+                                    danmakuChip(name, selected: danmakuColorMode == mode) {
+                                        danmakuColorMode = mode
+                                    }
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("屏蔽词").font(.subheadline).foregroundColor(.white)
+                                HStack(spacing: 8) {
+                                    danmakuTextField("多个词用逗号分隔", text: $blockWordInput)
+                                    danmakuChip("添加", selected: false) { addBlockWords() }
+                                }
+                                if !blockWordList.isEmpty {
+                                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 8)],
+                                              alignment: .leading, spacing: 8) {
+                                        ForEach(blockWordList, id: \.self) { word in
+                                            Button { removeBlockWord(word) } label: {
+                                                HStack(spacing: 4) {
+                                                    Text(word).lineLimit(1)
+                                                    Image(systemName: "xmark").font(.caption2)
+                                                }
+                                                .font(.caption).foregroundColor(.white)
+                                                .padding(.horizontal, 10).padding(.vertical, 6)
+                                                .background(Color.white.opacity(0.14))
+                                                .cornerRadius(14)
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                }
+                            }
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("片名匹配").font(.subheadline).foregroundColor(.white)
+                                HStack(spacing: 8) {
+                                    danmakuTextField("片名", text: $matchTitleInput)
+                                    danmakuChip("匹配", selected: true) { rematchDanmaku() }
+                                }
+                                Text("匹配不到弹幕时改片名重试，按当前集匹配")
+                                    .font(.caption2).foregroundColor(.white.opacity(0.5))
+                            }
+                        }
+                        .padding(.horizontal, 16).padding(.bottom, 20)
+                    }
+                }
+                .frame(width: min(340, geo.size.width * 0.85))
+                .background(.ultraThinMaterial)
+            }
+        }
+    }
+
+    private var blockWordList: [String] {
+        danmakuBlockWords.split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+
+    private func addBlockWords() {
+        let added = blockWordInput
+            .components(separatedBy: CharacterSet(charactersIn: ",，"))
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard !added.isEmpty else { return }
+        var list = blockWordList
+        for word in added where !list.contains(word) { list.append(word) }
+        danmakuBlockWords = list.joined(separator: ",")
+        blockWordInput = ""
+    }
+
+    private func removeBlockWord(_ word: String) {
+        danmakuBlockWords = blockWordList.filter { $0 != word }.joined(separator: ",")
+    }
+
+    private func rematchDanmaku() {
+        let name = matchTitleInput.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { return }
+        if let onRematchDanmaku = onRematchDanmaku {
+            onRematchDanmaku(name)
+        } else {
+            // 直播/简单播放页没有弹幕源回调：只走五大平台弹幕
+            controller.loadDanmaku(sources: [], title: name, episode: danmakuEpisode)
+            controller.danmakuOn = true
+            controller.syncDanmakuButton()
+        }
+    }
+
+    private func danmakuOptionRow(label: String, options: [(Double, String)],
+                                  selected: @escaping (Double) -> Bool,
+                                  pick: @escaping (Double) -> Void) -> some View {
+        HStack(spacing: 8) {
+            Text(label).font(.subheadline).foregroundColor(.white)
+                .fixedSize(horizontal: true, vertical: false)
+            ForEach(options, id: \.0) { value, name in
+                danmakuChip(name, selected: selected(value)) { pick(value) }
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func danmakuChip(_ name: String, selected: Bool,
+                             action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(name).font(.caption).lineLimit(1)
+                .foregroundColor(selected ? .black : .white)
+                .padding(.horizontal, 11).padding(.vertical, 6)
+                .background(selected ? Theme.accent : Color.white.opacity(0.14))
+                .cornerRadius(14)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func danmakuTextField(_ placeholder: String, text: Binding<String>) -> some View {
+        TextField(placeholder, text: text)
+            .font(.subheadline).foregroundColor(.white)
+            .autocapitalization(.none).disableAutocorrection(true)
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .background(Color.white.opacity(0.12)).cornerRadius(9)
+    }
 
     /// 全屏选集抽屉：右侧液态玻璃，点集切换
     private var episodeDrawer: some View {
@@ -1023,6 +1258,9 @@ struct PlayPageView: View {
     @State private var groupIndex = 0
     @State private var episodeIndex = 0
     @State private var playingEpisodeName = ""
+    /// 实际在播的线路/集序号：标题、网格高亮、选集抽屉都以它为准，避免与 episodeIndex 脱节
+    @State private var playingGroupIndex = 0
+    @State private var playingEpisodeIndex = 0
     @State private var resolutionLabels: [String: String] = [:]
     @State private var related: [VodItem] = []
     @State private var expandedIntro = false
@@ -1055,6 +1293,16 @@ struct PlayPageView: View {
     private var currentEpisode: Episode? {
         guard let group = currentGroup else { return nil }
         return group.episodes.indices.contains(episodeIndex) ? group.episodes[episodeIndex] : group.episodes.first
+    }
+    /// 实际在播集名（还没起播时退回选中集）：标题/一起看/弹幕匹配统一用它
+    private var playingName: String {
+        playingEpisodeName.isEmpty ? (currentEpisode?.name ?? "") : playingEpisodeName
+    }
+    /// 网格/抽屉高亮判定：与标题同一数据源（实际在播集）
+    private func isPlayingEpisode(group: PlayGroup, index: Int, episode: Episode) -> Bool {
+        if playingEpisodeName.isEmpty { return index == episodeIndex }
+        if groupIndex == playingGroupIndex { return index == playingEpisodeIndex }
+        return Self.sameEpisode(episode.name, playingEpisodeName)
     }
 
     var body: some View {
@@ -1146,7 +1394,7 @@ struct PlayPageView: View {
     private func surface(isFullscreen: Bool) -> some View {
         PlayerSurface(
             controller: controller,
-            title: "\(shown.name) \(currentEpisode?.name ?? "")",
+            title: "\(shown.name) \(playingName)",
             lineNames: groups.map { $0.name },
             resolutionLabels: resolutionLabels,
             speedLabels: speedLabels,
@@ -1175,14 +1423,26 @@ struct PlayPageView: View {
             },
             watchManager: watchManager,
             watchFilmTitle: shown.name,
-            watchEpisode: currentEpisode?.name ?? "",
+            watchEpisode: playingName,
             watchPic: shown.pic, watchYear: shown.year, watchTypeName: shown.typeName,
             watchRemarks: shown.remarks, watchScore: shown.score, watchArea: shown.area,
             watchActor: shown.actor,
             onSyncEpisode: { episodeName in syncEpisode(named: episodeName) },
             episodeNames: currentGroup?.episodes.map { $0.name } ?? [],
-            currentEpisodeIndex: currentGroup?.episodes.firstIndex(where: { $0.name == playingEpisodeName }) ?? episodeIndex,
-            onSelectEpisode: { index in selectEpisode(index) })
+            currentEpisodeIndex: playingEpisodeName.isEmpty ? episodeIndex
+                : (groupIndex == playingGroupIndex ? playingEpisodeIndex
+                   : (currentGroup?.episodes.firstIndex(where: {
+                        Self.sameEpisode($0.name, playingEpisodeName)
+                      }) ?? episodeIndex)),
+            onSelectEpisode: { index in selectEpisode(index) },
+            danmakuTitle: shown.name,
+            danmakuEpisode: playingName,
+            onRematchDanmaku: { name in
+                controller.loadDanmaku(sources: store.danmakuSources,
+                                       title: name, episode: playingName)
+                controller.danmakuOn = true
+                controller.syncDanmakuButton()
+            })
     }
 
     private var detailPanel: some View {
@@ -1441,11 +1701,13 @@ struct PlayPageView: View {
                         selectEpisode(index)
                     } label: {
                         Text(episodeShortName(ep.name, index: index))
-                            .font(ep.name == playingEpisodeName ? .subheadline.bold() : .subheadline)
+                            .font(isPlayingEpisode(group: group, index: index, episode: ep)
+                                  ? .subheadline.bold() : .subheadline)
                             .lineLimit(1).minimumScaleFactor(0.7)
                             .foregroundColor(Theme.text)
                             .frame(maxWidth: .infinity).padding(.vertical, 11)
-                            .background(ep.name == playingEpisodeName ? Theme.accent.opacity(0.45) : Color.clear)
+                            .background(isPlayingEpisode(group: group, index: index, episode: ep)
+                                        ? Theme.accent.opacity(0.45) : Color.clear)
                             .liquidGlass(cornerRadius: 9)
                     }
                     .buttonStyle(.plain)
@@ -1512,10 +1774,22 @@ struct PlayPageView: View {
         return na == nb
     }
 
+    /// 在某条线路里定位同一集：集名/集数优先，找不到才退回同序号（夹紧）
+    private func locateEpisode(in group: PlayGroup, name: String, fallbackIndex: Int) -> Int {
+        if !name.isEmpty,
+           let index = group.episodes.firstIndex(where: { Self.sameEpisode($0.name, name) }) {
+            return index
+        }
+        return min(max(0, fallbackIndex), max(0, group.episodes.count - 1))
+    }
+
     private func setup() async {
         if groups.isEmpty, let source = effectiveSource {
             detail = try? await CMSService.fetchDetail(base: source.url, id: item.id)
         }
+        // 已起播后 .task 重跑（全屏往返/视图重建）不能再定位初始集，
+        // 否则 episodeIndex 被重置回初始集、标题与实际在播集脱节（标题第01集/高亮第04集）
+        guard !started else { return }
         // 定位初始集（继续观看进来时）
         var located = false
         if let initial = initialEpisodeURL {
@@ -1567,8 +1841,11 @@ struct PlayPageView: View {
                     return best?.0
                 }
                 if let fastest = fastest, fastest != groupIndex {
+                    let name = currentEpisode?.name ?? ""
                     groupIndex = fastest
-                    episodeIndex = min(episodeIndex, max(0, groups[fastest].episodes.count - 1))
+                    episodeIndex = locateEpisode(in: groups[fastest], name: name,
+                                                 fallbackIndex: episodeIndex)
+                    episodePage = episodeIndex / 20
                 }
             }
             playCurrent(resume: true)
@@ -1691,8 +1968,8 @@ struct PlayPageView: View {
         }
         saveProgress()
         let position = controller.current
-        let episodeName = currentEpisode?.name ?? ""
-        let oldIndex = episodeIndex
+        let episodeName = playingName
+        let oldIndex = playingEpisodeName.isEmpty ? episodeIndex : playingEpisodeIndex
         detail = option.item
         activeSource = option.source
         autoSource = false
@@ -1719,7 +1996,7 @@ struct PlayPageView: View {
 
     /// 同一集在某源的播放地址（集名/集数定位，找不到用第一集）
     private func episodeURL(for option: PlayerSourceOption) -> String? {
-        let episodeName = currentEpisode?.name ?? ""
+        let episodeName = playingName
         let groups = CMSService.playGroups(from: option.item)
         for g in groups {
             if let ep = g.episodes.first(where: {
@@ -1824,7 +2101,17 @@ struct PlayPageView: View {
     }
 
     private func playCurrent(resume: Bool, resumeAtOverride: Double? = nil) {
-        guard let ep = currentEpisode else { return }
+        guard let group = currentGroup, let ep = currentEpisode else { return }
+        // 对齐：episodeIndex 越界时 currentEpisode 会退回第一集，
+        // 这里把序号/线路/在播集名全部钉到实际要播的这一集，标题与高亮永不脱节
+        let actualIndex = group.episodes.indices.contains(episodeIndex)
+            ? episodeIndex
+            : (group.episodes.firstIndex(where: { $0.id == ep.id }) ?? 0)
+        episodeIndex = actualIndex
+        episodePage = actualIndex / 20
+        playingGroupIndex = groupIndex
+        playingEpisodeIndex = actualIndex
+        playingEpisodeName = ep.name
         var resumeAt: Double = resumeAtOverride ?? 0
         let recordID = "title|" + HistoryStore.titleKey(shown.name)
         if resume {
@@ -1866,9 +2153,9 @@ struct PlayPageView: View {
             // 自动下一集（设置→播放→自动连播，默认开）
             let autoNext = UserDefaults.standard.object(forKey: "cattv.playback.autoNext") as? Bool ?? true
             guard autoNext, let group = currentGroup,
-                  episodeIndex + 1 < group.episodes.count else { return }
+                  playingEpisodeIndex + 1 < group.episodes.count else { return }
             toolMessage = "自动播放下一集"
-            selectEpisode(episodeIndex + 1)
+            selectEpisode(playingEpisodeIndex + 1)
         }
         playingEpisodeName = ep.name
         controller.title = "\(shown.name) \(ep.name)"
@@ -1905,15 +2192,19 @@ struct PlayPageView: View {
     private func selectGroup(_ index: Int) {
         guard groups.indices.contains(index), index != groupIndex else { return }
         saveProgress()
+        // 切线路播同一集：按实际在播集名/集数定位，不能只夹紧序号（线路集数/顺序不同会串集）
+        let name = playingName
         groupIndex = index
-        episodeIndex = min(episodeIndex, max(0, groups[index].episodes.count - 1))
+        episodeIndex = locateEpisode(in: groups[index], name: name,
+                                     fallbackIndex: playingEpisodeIndex)
         episodePage = episodeIndex / 20
         playCurrent(resume: false)
     }
 
     private func selectEpisode(_ index: Int) {
         guard let group = currentGroup, group.episodes.indices.contains(index),
-              index != episodeIndex || group.episodes[index].name != playingEpisodeName else { return }
+              !isPlayingEpisode(group: group, index: index, episode: group.episodes[index])
+              || episodeIndex != index else { return }
         saveProgress()
         episodeIndex = index
         episodePage = index / 20
@@ -1925,7 +2216,8 @@ struct PlayPageView: View {
         for (gi, group) in groups.enumerated() {
             for (ei, ep) in group.episodes.enumerated()
             where Self.sameEpisode(ep.name, name) {
-                if gi == groupIndex && ei == episodeIndex { return }
+                if gi == playingGroupIndex && ei == playingEpisodeIndex
+                    && !playingEpisodeName.isEmpty { return }
                 saveProgress()
                 groupIndex = gi
                 episodeIndex = ei
@@ -2260,9 +2552,7 @@ function syncDanmakuBtn(){
 }
 danmakuBtn.addEventListener('click',function(e){
   e.stopPropagation();
-  danmakuOn=!danmakuOn;
-  syncDanmakuBtn();
-  post('danmaku',{on:danmakuOn});
+  post('danmakuSettings');
   showControls();
 });
 var rates=[0.5,0.75,1,1.25,1.5,2,3];
