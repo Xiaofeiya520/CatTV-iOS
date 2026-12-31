@@ -375,14 +375,25 @@ enum TVBoxService {
             return try parse(data: data, baseURL: nil)
         }
         guard let url = URL(string: normalizedURLString(trimmed)) else { throw ServiceError.badURL }
+        // raw.githubusercontent 在没开 VPN 的手机上经常连不上（iPad 开 VPN 能加载、
+        // 手机不行就是这个原因）。原链接失败时自动换 GitHub 镜像重试。
+        var candidates = [url]
+        let host = url.host ?? ""
+        if host.contains("raw.githubusercontent.com") || host == "github.com" {
+            for prefix in ["https://gh-proxy.com/", "https://ghproxy.net/"] {
+                if let mirror = URL(string: prefix + url.absoluteString) {
+                    candidates.append(mirror)
+                }
+            }
+        }
         var lastError: Error = ServiceError.badData
-        for attempt in 0..<2 {
+        for candidate in candidates {
             do {
-                var req = URLRequest(url: url)
+                var req = URLRequest(url: candidate)
                 req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
                 req.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
-                req.timeoutInterval = 25
-                req.cachePolicy = attempt == 0 ? .reloadIgnoringLocalCacheData : .useProtocolCachePolicy
+                req.timeoutInterval = 20
+                req.cachePolicy = .reloadIgnoringLocalCacheData
                 let (data, _) = try await URLSession.shared.data(for: req)
                 return try parse(data: data, baseURL: url)
             } catch { lastError = error }
