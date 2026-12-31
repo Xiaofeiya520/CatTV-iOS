@@ -422,7 +422,7 @@ struct ContentView: View {
         .task { await autoCheckForUpdate() }
         .environmentObject(appearance) // 不用 .id 重建：观察 appearance 的页面当帧刷新文字颜色，保留页面与滚动
         .background(GlassBackground())
-        .preferredColorScheme(Theme.mode == "light" ? .light : (Theme.mode == "system" ? nil : .dark))
+        .preferredColorScheme(appearanceMode == "light" ? .light : (appearanceMode == "system" ? nil : .dark))
         .task { store.autoRefreshSubscriptions() }
         .onChange(of: scenePhase) { phase in
             if phase == .active { store.autoRefreshSubscriptions() }
@@ -3448,15 +3448,14 @@ struct SettingsView: View {
                     HStack {
                         Text("深浅模式").foregroundColor(Theme.text)
                         Spacer()
-                        Picker("", selection: Binding(
-                            get: { appearanceMode },
-                            set: { v in UserDefaults.standard.set(v, forKey: "cattv.appearance.mode"); appearanceMode = v; appearance.bump() })) {
+                        Picker("", selection: $appearanceMode) {
                             Text("深色").tag("dark")
                             Text("浅色").tag("light")
                             Text("跟随系统").tag("system")
                         }
                         .pickerStyle(.segmented)
                         .frame(maxWidth: 300)
+                        .onChange(of: appearanceMode) { _ in appearance.bump() }
                     }
                     HStack {
                         Text("海报大小").foregroundColor(Theme.text)
