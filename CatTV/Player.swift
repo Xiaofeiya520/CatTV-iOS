@@ -74,6 +74,7 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
         view.backgroundColor = .black
         view.isOpaque = false
         view.scrollView.isScrollEnabled = false
+        view.allowsLinkPreview = false // 长按倍速时不要系统空胶囊预览/呼出框
         view.customUserAgent = Net.ua
         view.navigationDelegate = self
         return view
@@ -2441,7 +2442,9 @@ extension PlayerController {
 :root{--accent:#29d98c}
 html,body{width:100%;height:100%;background:#000;overflow:hidden;font-family:-apple-system,"PingFang SC",sans-serif;color:#fff}
 #wrap{position:relative;width:100%;height:100%;background:#000}
-video{width:100%;height:100%;object-fit:contain;background:#000;display:block}
+video{width:100%;height:100%;object-fit:contain;background:#000;display:block;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+video::-webkit-media-controls{display:none!important}
+video::-webkit-media-controls-enclosure{display:none!important}
 #danmakuCanvas{position:absolute;left:0;top:0;width:100%;height:100%;z-index:3;pointer-events:none}
 .bar{position:absolute;left:0;right:0;z-index:5;transition:opacity .25s}
 #top{top:0;display:flex;align-items:center;gap:10px;padding:12px 118px 22px 16px;
