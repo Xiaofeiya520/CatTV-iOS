@@ -4006,6 +4006,50 @@ struct EditSourceView: View {
     var body: some View {
         NavigationView {
             Form {
+                Section(header: Text(source.type.rawValue)) {
+                    TextField("名称", text: $name)
+                    TextField("地址", text: $url)
+                        .autocapitalization(.none).disableAutocorrection(true)
+                }
+            }
+            .navigationTitle("编辑源")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("取消") { presentationMode.wrappedValue.dismiss() }
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("保存") {
+                        var updated = source
+                        updated.name = name
+                        updated.url = url.trimmingCharacters(in: .whitespacesAndNewlines)
+                        store.update(updated)
+                        presentationMode.wrappedValue.dismiss()
+                    }
+                    .disabled(url.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+        }
+        .preferredColorScheme(Theme.mode == "light" ? .light : (Theme.mode == "system" ? nil : .dark))
+    }
+}
+
+struct AddSourceView: View {
+    var initialType: SourceType = .tvbox
+    @EnvironmentObject var store: SourceStore
+    @Environment(\.presentationMode) var presentationMode
+    @State private var name = ""
+    @State private var url = ""
+    @State private var type: SourceType = .tvbox
+    @State private var importing = false
+    @State private var message: String?
+    @State private var configName = ""
+    @State private var autoUpdate = true
+    @State private var successMessage: String?
+
+    var body: some View {
+        NavigationView {
+            Form {
                 Section(header: Text("粘贴配置导入"),
                         footer: Text("复制 TVBox/FongMi JSON 链接、JSON 文本或 M3U 直播链接后，点下面按钮自动识别填入；也可以粘贴并直接导入。")) {
                     Button {
@@ -4058,7 +4102,7 @@ struct EditSourceView: View {
                     }
                 }
             }
-            .alert(Text(successTitle), isPresented: Binding(
+            .alert("添加成功", isPresented: Binding(
                 get: { successMessage != nil },
                 set: { if !$0 { successMessage = nil } })) {
                 Button("完成") {
@@ -4080,7 +4124,6 @@ struct EditSourceView: View {
                     if type != .tvbox {
                         Button("保存") {
                             store.add(name: name, url: url, type: type)
-                            successTitle = "添加成功"
                             successMessage = "已添加 1 个\(type.rawValue)源「\(name.isEmpty ? url : name)」，已经加进去了。"
                         }.disabled(url.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
@@ -4187,15 +4230,7 @@ struct EditSourceView: View {
         message = lines.joined(separator: "\n")
         importing = false
         if !lines.contains(where: { $0.contains("导入失败") }) {
-            let joined = lines.joined(separator: "\n")
-            if joined.contains("点播 0 个") && joined.contains("跳过") && !joined.contains("跳过 0 个") {
-                successTitle = "没有可导入的点播源"
-            } else if joined.contains("新增 0") {
-                successTitle = "已是最新"
-            } else {
-                successTitle = "添加成功"
-            }
-            successMessage = joined
+            successMessage = lines.joined(separator: "\n")
         }
     }
 }

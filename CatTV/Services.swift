@@ -473,25 +473,21 @@ enum AggregateSearch {
             var all: [VodItem] = []
             for await items in group { all.append(contentsOf: items) }
             // 有些源不按关键词过滤、直接返回最新列表，导致搜《美顺与长生》
-            // 后面混进一堆无关影视。按相关性过滤+排序，只保留真匹配的。
-            func norm(_ text: String) -> String {
-                text.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).joined()
+            // 后面混进一堆无关影视。只保留片名/演员/导演真匹配的，完全匹配排前面。
+            let kw = keyword.lowercased().replacingOccurrences(of: " ", with: "")
+            if kw.isEmpty { return all }
+            var exact: [VodItem] = []
+            var matched: [VodItem] = []
+            for item in all {
+                let name = item.name.lowercased().replacingOccurrences(of: " ", with: "")
+                if name == kw {
+                    exact.append(item)
+                } else if name.contains(kw) || item.actor.lowercased().contains(kw)
+                            || item.director.lowercased().contains(kw) {
+                    matched.append(item)
+                }
             }
-            let kw = norm(keyword)
-            guard !kw.isEmpty else { return all }
-            func score(_ item: VodItem) -> Int {
-                let name = norm(item.name)
-                if name == kw { return 100 }
-                if name.contains(kw) { return 80 }
-                if kw.contains(name) && name.count >= 2 { return 60 }
-                if norm(item.actor).contains(kw) || norm(item.director).contains(kw) { return 40 }
-                return 0
-            }
-            return all.enumerated()
-                .map { (offset: $0.offset, item: $0.element, score: score($0.element)) }
-                .filter { $0.score > 0 }
-                .sorted { $0.score != $1.score ? $0.score > $1.score : $0.offset < $1.offset }
-                .map { $0.item }
+            return exact + matched
         }
     }
 }
