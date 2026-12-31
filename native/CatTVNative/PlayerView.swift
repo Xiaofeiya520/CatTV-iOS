@@ -5,7 +5,8 @@ import MediaPlayer
 
 // MARK: - 原生播放器（AVPlayer）
 // 照 MarcoMovie 的原生播放思路自己写：控制层/手势在 SwiftUI，
-// 弹幕二期以 overlay 接入。返回即停声，全屏默认完整显示不裁剪。
+// 弹幕二期已以 Canvas overlay 接入（Danmaku.swift）。返回即停声，
+// 全屏默认完整显示不裁剪。
 
 enum PictureMode: String, CaseIterable {
     case fit = "适应", fill = "填充", stretch = "拉伸"
@@ -172,12 +173,18 @@ enum SystemVolume {
 struct PlayerView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject var history: HistoryStore
+    @EnvironmentObject var store: SourceStore
     @StateObject private var controller = PlayerController()
+    @StateObject private var danmaku = DanmakuLoader()
+    @AppStorage("cattv.danmaku.enabled") private var danmakuEnabled = true
+    /// 手动重匹配的弹幕片名：切集后继续用它对集，不能每集退回原片名
+    @State private var danmakuTitleOverride: String?
     @State var context: PlayContext
     @State private var controlsVisible = true
     @State private var locked = false
     @State private var pictureMode: PictureMode = .fit
     @State private var showEpisodes = false
+    @State private var showDanmaku = false
     @State private var showLines = false
     @State private var showRates = false
     @State private var showPicture = false
@@ -206,7 +213,11 @@ struct PlayerView: View {
                     }
                 }
                 .ignoresSafeArea()
-                DanmakuOverlay().ignoresSafeArea()
+                DanmakuOverlay(items: danmaku.items, version: danmaku.version,
+                               player: controller.player,
+                               isPlaying: controller.isPlaying,
+                               pausedTime: scrubbing ? scrubValue : controller.current)
+                    .ignoresSafeArea()
                 gestureLayer(size: geo.size)
                 if controller.loading && !controller.failed {
                     ProgressView().tint(.white).scaleEffect(1.4)
@@ -245,16 +256,25 @@ struct PlayerView: View {
                 }
                 if showEpisodes { episodePanel }
                 if showLines { linePanel }
+                if showDanmaku {
+                    DanmakuSettingsPanel(
+                        status: danmaku.status,
+                        currentTitle: danmakuTitleOverride ?? context.item.name,
+                        onClose: { showDanmaku = false },
+                        onRematch: { rematchDanmaku(title: $0) })
+                }
             }
         }
         .statusBarHidden(true)
         .onAppear {
             controller.onEnded = { playNext() }
-            controller.load(urlString: episode.url)
+            controller.load(urlString: episode.url, resume: context.resume)
+            loadDanmaku()
             showControls()
         }
         .onDisappear {
             saveHistory()
+            danmaku.cancel()
             controller.stop()
         }
     }
@@ -303,6 +323,13 @@ struct PlayerView: View {
                     Spacer()
                     textButton("选集") { showEpisodes = true }
                     textButton("线路") { showLines = true }
+                    Button { showDanmaku = true } label: {
+                        Text("弹幕").font(.caption)
+                            .foregroundColor(danmakuEnabled
+                                             ? .white : .white.opacity(0.45))
+                            .padding(.horizontal, 12).padding(.vertical, 8)
+                            .glass(cornerRadius: 16)
+                    }
                     Menu {
                         ForEach(rates, id: \.self) { r in
                             Button {
@@ -520,7 +547,27 @@ struct PlayerView: View {
         saveHistory()
         context.episodeIndex = index
         controller.load(urlString: episode.url)
+        loadDanmaku()
         showControls()
+    }
+
+    // MARK: 弹幕
+
+    private func loadDanmaku() {
+        // 手动改了片名就不再带原片的年份/类型打分，避免纠正被旧元数据否掉
+        danmaku.load(
+            sources: store.danmakuSources,
+            title: danmakuTitleOverride ?? context.item.name,
+            episode: episode.name,
+            year: danmakuTitleOverride == nil ? context.item.year : "",
+            typeName: danmakuTitleOverride == nil ? context.item.typeName : "",
+            episodeIndex: context.episodeIndex + 1,
+            episodeCount: context.groups[context.groupIndex].episodes.count)
+    }
+
+    private func rematchDanmaku(title: String) {
+        danmakuTitleOverride = title == context.item.name ? nil : title
+        loadDanmaku()
     }
 
     private func switchLine(_ index: Int) {
@@ -565,7 +612,7 @@ struct PlayerView: View {
         controlsVisible = true
         hideTask?.cancel()
         let task = DispatchWorkItem {
-            if controller.isPlaying && !showEpisodes && !showLines {
+            if controller.isPlaying && !showEpisodes && !showLines && !showDanmaku {
                 controlsVisible = false
             }
         }
