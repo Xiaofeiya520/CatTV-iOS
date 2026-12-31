@@ -3322,10 +3322,13 @@ dmCanvas.id='danmakuCanvas';
 wrap.insertBefore(dmCanvas,document.querySelector('.player__center'));
 var dmCtx=dmCanvas.getContext('2d');
 var dmSettings={fontSize:15,opacity:1,area:0.5,speed:8,colorMode:'original',blockWords:[]};
+var dmCachedOptions=null,dmOptionsDirty=true,dmDpr=1;
 function dmRenderOptions(){
+  if(!dmOptionsDirty&&dmCachedOptions)return dmCachedOptions;
+  dmOptionsDirty=false;
   // danmu-layout.ts renderOptions 移动端字号缩放：按画面宽 720 基准，0.75~1
   var scale=Math.max(0.75,Math.min(1,wrap.clientWidth/720));
-  return {
+  dmCachedOptions={
     opacity:dmSettings.opacity,
     fontSize:Math.round(dmSettings.fontSize*scale),
     area:dmSettings.area,
@@ -3333,12 +3336,13 @@ function dmRenderOptions(){
     colorMode:dmSettings.colorMode,
     blockWords:dmSettings.blockWords
   };
+  return dmCachedOptions;
 }
 var MAX_ACTIVE_ITEMS=80;
 var FIXED_DURATION_SEC=4.0;
 var SCROLL_BASE_DURATION_SEC=8.5;
 var MIN_LANE_GAP_PX=28;
-var MAX_MEASURE_CACHE=512;
+var MAX_MEASURE_CACHE=1024;
 function displayFontSize(size){return Math.max(12,Math.min(36,size));}
 var DANMU_PALETTE=[
   '#ff919e','#ffbd80','#f5e77a','#b4e885','#7be5ae','#79e3df',
@@ -3483,10 +3487,11 @@ DanmuEngine.prototype.arrange=function(width,height,options,videoTime,dt,measure
   var recolor=colorMode!==this.colorMode;
   this.colorMode=colorMode;
   this.lanes.length=0;
+  var limit1=effectiveLaneLimit(1,layout),limit4=effectiveLaneLimit(4,layout),limit5=effectiveLaneLimit(5,layout);
   var kept=0,deferred=[];
   for(var i=0;i<this.active.length;i++){
     var item=this.active[i];
-    if(item.lane>=effectiveLaneLimit(item.mode,layout)||isDanmuBlocked(item.text,blocks))continue;
+    if(item.lane>=(item.mode===1?limit1:item.mode===4?limit4:limit5)||isDanmuBlocked(item.text,blocks))continue;
     if(item.mode===1){
       item.x-=item.vx*dt;
       if(item.x+item.width<-16)continue;
@@ -3549,13 +3554,18 @@ DanmuEngine.prototype.step=function(videoTime,viewportWidth,viewportHeight,optio
   this.lastVideoTime=videoTime;
   var layout=this.arrange(viewportWidth,viewportHeight,options,videoTime,dt,measure);
   var duration=SCROLL_BASE_DURATION_SEC/layout.speed;
+  // 同屏上限自适应：字号越大/轨道越少上限越低（字号30半屏约45条），避免满屏绘制卡顿
+  var maxActive=Math.max(24,Math.min(MAX_ACTIVE_ITEMS,layout.upperLanes*5));
+  if(layout.fontSize>=26)maxActive=Math.min(maxActive,48);
+  else if(layout.fontSize>=22)maxActive=Math.min(maxActive,60);
+  var maxSpawn=maxActive>=60?8:6;
   var spawnedThisTick=0;
   while(this.cursor<this.comments.length){
     var tuple=this.comments[this.cursor];
     if(tuple[0]>videoTime)break;
     this.cursor++;
     if(videoTime-tuple[0]>0.8)continue; // 落后太多或已达在屏上限的过期弹幕丢弃
-    if(this.active.length>=MAX_ACTIVE_ITEMS||spawnedThisTick>=12)continue;
+    if(this.active.length>=maxActive||spawnedThisTick>=maxSpawn)continue;
     var t=tuple[0],mode=tuple[1],color=tuple[2],text=tuple[3];
     if(blocks.length&&isDanmuBlocked(text,blocks))continue;
     var itemWidth=this.measureTextWidth(text,layout.fontSize,measure);
@@ -3579,6 +3589,28 @@ DanmuEngine.prototype.step=function(videoTime,viewportWidth,viewportHeight,optio
   }
   return this.active;
 };
+DanmuEngine.prototype.spriteFor=function(item,options){
+  // 离屏预渲染：文字+阴影只画一次，之后每帧 drawImage。
+  // 原来每帧 fillText+shadowBlur 是 WKWebView Canvas 最贵的操作，满屏必卡。
+  var fontSize=displayFontSize(options.fontSize);
+  var key=fontSize+'|'+item.colorHex+'|'+dmDpr;
+  if(item.sprite&&item.spriteKey===key)return item.sprite;
+  if(item.width>900){item.sprite=null;item.spriteKey=key;return null;}
+  var pad=6,cssW=Math.ceil(item.width)+pad*2,cssH=fontSize+pad*2;
+  var c=document.createElement('canvas');
+  c.width=Math.ceil(cssW*dmDpr);c.height=Math.ceil(cssH*dmDpr);
+  var g=c.getContext('2d');
+  g.setTransform(dmDpr,0,0,dmDpr,0,0);
+  g.font='500 '+fontSize+'px "Inter Variable","Noto Sans SC Variable","PingFang SC","Microsoft YaHei UI",sans-serif';
+  g.textBaseline='top';
+  g.shadowColor='rgba(0, 0, 0, 0.64)';
+  g.shadowBlur=3;g.shadowOffsetY=1;
+  g.fillStyle=item.colorHex;
+  g.fillText(item.text,pad,pad);
+  item.sprite=c;item.spriteKey=key;item.spritePad=pad;
+  item.spriteCssW=cssW;item.spriteCssH=cssH;
+  return c;
+};
 DanmuEngine.prototype.paint=function(ctx,viewportWidth,viewportHeight,options){
   if(!this.active.length){
     if(!this.lastClearedEmpty){
@@ -3591,33 +3623,34 @@ DanmuEngine.prototype.paint=function(ctx,viewportWidth,viewportHeight,options){
   ctx.clearRect(0,0,viewportWidth,viewportHeight);
   ctx.globalAlpha=Math.max(0.2,Math.min(1,options.opacity));
   ctx.textBaseline='top';
-  var pixelRatio=ctx.canvas.width/viewportWidth;
-  ctx.shadowColor='rgba(0, 0, 0, 0.64)';
-  ctx.shadowBlur=1.5*pixelRatio;
-  ctx.shadowOffsetY=pixelRatio;
+  ctx.shadowBlur=0;ctx.shadowOffsetY=0;
   for(var i=0;i<this.active.length;i++){
     var item=this.active[i];
-    // 横坐标保持亚像素；每帧取整会让慢速滚动在高 DPI 屏上变成 1px 台阶（他原版）
     var y=Math.round(item.y);
-    ctx.fillStyle=item.colorHex;
-    ctx.fillText(item.text,item.x,y);
+    var sprite=this.spriteFor(item,options);
+    if(sprite)ctx.drawImage(sprite,item.x-item.spritePad,y-item.spritePad,item.spriteCssW,item.spriteCssH);
+    else{ctx.fillStyle=item.colorHex;ctx.fillText(item.text,item.x,y);}
   }
   ctx.globalAlpha=1;
 };
 DanmuEngine.prototype.setFont=function(ctx,options){
   var fontSize=displayFontSize(options.fontSize);
+  if(ctx._dmFontSize===fontSize)return;
+  ctx._dmFontSize=fontSize;
   ctx.font='500 '+fontSize+'px "Inter Variable","Noto Sans SC Variable","PingFang SC","Microsoft YaHei UI",sans-serif';
 };
 DanmuEngine.prototype.refreshOptions=function(ctx,viewportWidth,viewportHeight,options){
   if(viewportWidth<=0||viewportHeight<=0)return;
   this.setFont(ctx,options);
   var self=this;
-  this.arrange(viewportWidth,viewportHeight,options,this.lastVideoTime,0,function(text){return ctx.measureText(text).width;});
+  if(!this._measure)this._measure=function(text){return ctx.measureText(text).width;};
+  this.arrange(viewportWidth,viewportHeight,options,this.lastVideoTime,0,this._measure);
   this.paint(ctx,viewportWidth,viewportHeight,options);
 };
 DanmuEngine.prototype.draw=function(ctx,videoTime,viewportWidth,viewportHeight,options){
   this.setFont(ctx,options);
-  this.step(videoTime,viewportWidth,viewportHeight,options,function(t){return ctx.measureText(t).width;});
+  if(!this._measure)this._measure=function(t){return ctx.measureText(t).width;};
+  this.step(videoTime,viewportWidth,viewportHeight,options,this._measure);
   this.paint(ctx,viewportWidth,viewportHeight,options);
 };
 // ===== 弹幕层驱动（移植自 PandaTv DanmuOverlay.tsx，MIT License）=====
@@ -3627,7 +3660,7 @@ var dmSmoothTime=0,dmLastFrameAt=0,dmLastMediaTime=0,dmSmoothReady=false;
 function dmResize(){
   var w=Math.floor(wrap.clientWidth),h=Math.floor(wrap.clientHeight);
   dmWidth=w;dmHeight=h;
-  var dpr=Math.min(window.devicePixelRatio||1,2);
+  var dpr=Math.min(window.devicePixelRatio||1,1.5);dmDpr=dpr;dmOptionsDirty=true;
   var targetW=Math.round(w*dpr),targetH=Math.round(h*dpr);
   if(dmCanvas.width!==targetW||dmCanvas.height!==targetH){
     dmCanvas.width=targetW;dmCanvas.height=targetH;
@@ -3654,9 +3687,12 @@ function dmStopLoop(){
   if(dmRaf){cancelAnimationFrame(dmRaf);dmRaf=0;}
   dmSmoothReady=false;dmLastFrameAt=0;
 }
+var dmLastPaintAt=0;
 function dmTick(now){
   dmRaf=0;
   if(!danmakuOn||document.hidden||v.paused||v.ended)return;
+  if(now-dmLastPaintAt<15){dmRaf=requestAnimationFrame(dmTick);return;}
+  dmLastPaintAt=now;
   // readyState<3（缓冲中）不能停循环：停了没人重启，弹幕就再也不出来
   if(v.readyState>=2&&dmWidth>0&&dmHeight>0)
     dmEngine.draw(dmCtx,dmFrameTime(now),dmWidth,dmHeight,dmRenderOptions());
@@ -3709,6 +3745,7 @@ window.__setDanmakuItems=function(rows){
 window.__setDanmakuSettings=function(s){
   if(!s)return;
   for(var k in s)dmSettings[k]=s[k];
+  dmOptionsDirty=true;
   dmResize(); // refreshOptions 按新设置重排在屏弹幕（字号/区域/颜色/屏蔽词即时生效）
   dmStartLoop();
 };
