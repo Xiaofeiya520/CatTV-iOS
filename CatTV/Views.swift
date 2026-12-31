@@ -688,11 +688,16 @@ struct ContentView: View {
     private var tabContent: some View {
         // 首页常驻保活：切 tab 不销毁 HomeView，主页推荐/分类行不会消失重拉
         ZStack {
+            // 不透明底色：切换深浅色时上层页面背景短暂透明，
+            // 没有底色会透出底下常驻的首页，画面闪烁串页
+            Theme.bg.ignoresSafeArea()
             HomeView()
                 .opacity(tab == .home ? 1 : 0)
                 .allowsHitTesting(tab == .home)
             if tab != .home {
                 view(for: tab)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Theme.bg.ignoresSafeArea())
             }
         }
     }
