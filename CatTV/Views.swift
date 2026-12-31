@@ -93,7 +93,15 @@ struct GlassBackground: View {
 extension View {
     /// 液态玻璃卡片：毛玻璃 + 高光描边 + 柔影
     func liquidGlass(cornerRadius: CGFloat = 16) -> some View {
-        self.background(.ultraThinMaterial)
+        // iPhone 上毛玻璃实时模糊是滑动卡顿主因：改半透明纯色，观感接近；
+        // iPad 性能足，保留真毛玻璃
+        self.background {
+                if UIDevice.current.userInterfaceIdiom == .phone {
+                    (Theme.isLight ? Color.white.opacity(0.55) : Color.white.opacity(0.10))
+                } else {
+                    Rectangle().fill(.ultraThinMaterial)
+                }
+            }
             .background(Theme.isLight ? Color.white.opacity(0.35) : Color.white.opacity(0.06))
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
             .overlay(RoundedRectangle(cornerRadius: cornerRadius)
@@ -1934,6 +1942,7 @@ struct VodCell: View {
         // 已播过入场/关闭入场/继续观看：首帧就稳定显示，不自动跳不闪
         let key = item.name + "|" + item.pic
         _appeared = State(initialValue: !animateEntrance
+                          || UIDevice.current.userInterfaceIdiom == .phone
                           || Theme.posterEntrance == "off"
                           || PosterEntranceStore.seen.contains(key))
     }
