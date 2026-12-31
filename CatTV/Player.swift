@@ -1054,6 +1054,14 @@ struct PlayPageView: View {
             .preferredColorScheme(.dark)
         }
         .sheet(isPresented: $showSourcePicker) { sourcePickerSheet }
+        .onChange(of: toolMessage) { message in
+            // 提示条几秒后自动消失，不长期挂在播放器下面；进行中的提示不消失
+            guard let message = message, !message.contains("正在") else { return }
+            Task {
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                if toolMessage == message { toolMessage = nil }
+            }
+        }
         .task { await setup() }
         .onAppear {
             NotificationCenter.default.post(name: Notification.Name("cattv.playerPresented"), object: true)
@@ -1298,26 +1306,6 @@ struct PlayPageView: View {
                         .padding(.horizontal, 8).padding(.vertical, 4)
                         .liquidGlass(cornerRadius: 8)
                 }
-                // 延迟后面显示当前选取的源；点它打开源列表手动选取/换源
-                let currentSourceName = effectiveSource?.name ?? shown.sourceName
-                if !currentSourceName.isEmpty {
-                    Button {
-                        showSourcePicker = true
-                        Task { await loadSourceOptionsIfNeeded() }
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text(currentSourceName).lineLimit(1)
-                            Text("换源").foregroundColor(Theme.accent)
-                            Image(systemName: "chevron.down").font(.caption2.bold())
-                                .foregroundColor(Theme.accent)
-                        }
-                        .font(.caption2.bold()).foregroundColor(Theme.text)
-                        .padding(.horizontal, 8).padding(.vertical, 4)
-                        .liquidGlass(cornerRadius: 8)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
                 Spacer(minLength: 4)
                 if pageCount > 1 {
                     Button {
@@ -1346,6 +1334,26 @@ struct PlayPageView: View {
                 }
             }
             .frame(maxWidth: .infinity)
+            // 当前源单独一行显示，避免被分辨率/延迟/分页挤压竖排；点它打开源列表手动选取/换源
+            let currentSourceName = effectiveSource?.name ?? shown.sourceName
+            if !currentSourceName.isEmpty {
+                Button {
+                    showSourcePicker = true
+                    Task { await loadSourceOptionsIfNeeded() }
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(currentSourceName).lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                        Text("换源").foregroundColor(Theme.accent)
+                        Image(systemName: "chevron.down").font(.caption2.bold())
+                            .foregroundColor(Theme.accent)
+                    }
+                    .font(.caption2.bold()).foregroundColor(Theme.text)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .liquidGlass(cornerRadius: 8)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
             if groups.count > 1 {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -1808,6 +1816,7 @@ struct PlayPageView: View {
             toolMessage = "自动播放下一集"
             selectEpisode(episodeIndex + 1)
         }
+        controller.title = "\(shown.name) \(ep.name)"
         controller.load(urlString: ep.url, resumeAt: resumeAt)
         let activity = NSUserActivity(activityType: "app.cattv.ios.continueWatching")
         activity.title = "继续看 \(shown.name)"
@@ -1886,7 +1895,7 @@ struct PlayPageView: View {
                 await MainActor.run {
                     // 分辨率与延迟分开存、分开显示（v3.4）
                     if let l = l { resolutionLabels[name] = l }
-                    if let m = m { speedLabels[name] = "\(m)ms" }
+                    if let m = m { speedLabels[name] = "\(max(1, m))ms" }
                 }
             }
         }

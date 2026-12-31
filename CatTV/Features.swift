@@ -23,7 +23,7 @@ enum Net {
         let start = Date()
         guard let (data, response) = try? await URLSession.shared.data(for: request(url, timeout: timeout)),
               let http = response as? HTTPURLResponse, http.statusCode < 400, !data.isEmpty else { return nil }
-        return Int(Date().timeIntervalSince(start) * 1000)
+        return max(1, Int(Date().timeIntervalSince(start) * 1000))
     }
 }
 
