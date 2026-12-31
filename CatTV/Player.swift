@@ -2039,6 +2039,12 @@ video{width:100%;height:100%;object-fit:contain;background:#000;display:block}
  padding:6px 0;display:none;min-width:96px}
 #speedMenu div{padding:10px 20px;font-size:15px;text-align:center;cursor:pointer}
 #speedMenu div.on{color:var(--accent)}
+#pictureMenu{position:absolute;right:0;top:0;bottom:0;width:230px;z-index:9;background:rgba(22,24,30,.97);display:none;padding:18px 14px}
+.pmTitle{font-size:16px;font-weight:600;padding:2px 6px 16px;border-bottom:1px solid rgba(255,255,255,.12);display:flex;justify-content:space-between}
+#pmClose{cursor:pointer;opacity:.8;padding:0 4px}
+.pmItem{font-size:15px;padding:14px 12px;margin-top:8px;border-radius:10px;cursor:pointer;display:flex;justify-content:space-between}
+.pmItem.on{background:rgba(41,217,140,.18);color:var(--accent)}
+@media (max-width:640px){#pictureMenu{width:180px}}
 .hidden{opacity:0;pointer-events:none}
 /* 手机窄屏：控件缩小、底栏可横滑、标题不被一起看/投屏压住 */
 @media (max-width:640px){
@@ -2094,6 +2100,10 @@ video{width:100%;height:100%;object-fit:contain;background:#000;display:block}
   </div>
 </div>
 <div id="speedMenu"></div>
+<div id="pictureMenu"><div class="pmTitle">画面<span id="pmClose">&#10005;</span></div>
+<div class="pmItem" data-mode="contain">适应<span class="pmCheck"></span></div>
+<div class="pmItem" data-mode="cover">填充<span class="pmCheck"></span></div>
+<div class="pmItem" data-mode="fill">拉伸<span class="pmCheck"></span></div></div>
 </div>
 <script>
 var v=document.getElementById('v'),wrap=document.getElementById('wrap');
@@ -2175,18 +2185,34 @@ document.getElementById('full').onclick=function(){
   post('fullscreen');
 };
 document.getElementById('episodes').onclick=function(){post('episodes');showControls();};
-var pictureFill=false;
+var pictureMode='contain';
 function applyPictureFill(){
-  v.style.objectFit=pictureFill?'cover':'contain';
-  document.getElementById('picture').textContent=pictureFill?'填充':'画面';
+  v.style.objectFit=pictureMode;
+  document.getElementById('picture').textContent='画面';
+  Array.prototype.forEach.call(document.querySelectorAll('.pmItem'),function(d){
+    var on=d.getAttribute('data-mode')===pictureMode;
+    d.classList.toggle('on',on);
+    d.querySelector('.pmCheck').textContent=on?'\u2713':'';
+  });
 }
 document.getElementById('picture').onclick=function(){
-  pictureFill=!pictureFill;
-  applyPictureFill();
+  var m=document.getElementById('pictureMenu');
+  m.style.display=m.style.display==='block'?'none':'block';
   showControls();
 };
+document.getElementById('pmClose').onclick=function(){
+  document.getElementById('pictureMenu').style.display='none';
+};
+Array.prototype.forEach.call(document.querySelectorAll('.pmItem'),function(d){
+  d.onclick=function(){
+    pictureMode=d.getAttribute('data-mode');
+    applyPictureFill();
+    document.getElementById('pictureMenu').style.display='none';
+    showControls();
+  };
+});
 window.__setFill=function(on){
-  pictureFill=!!on;
+  pictureMode=on?'cover':'contain';
   applyPictureFill();
 };
 var locked=false;
