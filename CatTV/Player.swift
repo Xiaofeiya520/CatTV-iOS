@@ -3608,10 +3608,17 @@ DanmuEngine.prototype.spriteFor=function(item,options){
   // 单帧新建 sprite 限额：超额的这帧先不画，下一帧再建，摊开分配开销
   if(dmSpriteBudget<=0)return undefined;
   dmSpriteBudget--;
-  var pad=6,cssW=Math.ceil(item.width)+pad*2,cssH=fontSize+pad*2;
+  var pad=8;
   var c=document.createElement('canvas');
-  c.width=Math.ceil(cssW*dmDpr);c.height=Math.ceil(cssH*dmDpr);
   var g=c.getContext('2d');
+  g.font='500 '+fontSize+'px "Inter Variable","Noto Sans SC Variable","PingFang SC","Microsoft YaHei UI",sans-serif';
+  // 以 sprite 自身字体实测为准：主画布 resize 后字体会被重置，
+  // item.width 可能按小字体测出偏小，sprite 太窄会把右边文字裁掉一半。
+  var realW=g.measureText(item.text).width;
+  if(realW>item.width)item.width=realW;
+  var cssW=Math.ceil(item.width)+pad*2,cssH=fontSize+pad*2;
+  c.width=Math.ceil(cssW*dmDpr);c.height=Math.ceil(cssH*dmDpr);
+  g=c.getContext('2d');
   g.setTransform(dmDpr,0,0,dmDpr,0,0);
   g.font='500 '+fontSize+'px "Inter Variable","Noto Sans SC Variable","PingFang SC","Microsoft YaHei UI",sans-serif';
   g.textBaseline='top';
@@ -3651,9 +3658,11 @@ DanmuEngine.prototype.paint=function(ctx,viewportWidth,viewportHeight,options){
 };
 DanmuEngine.prototype.setFont=function(ctx,options){
   var fontSize=displayFontSize(options.fontSize);
-  if(ctx._dmFontSize===fontSize)return;
+  // 不能只看缓存：canvas 改宽高会把 ctx.font 重置成默认 10px，
+  // 缓存还以为是目标字号，measureText 测出偏小宽度，sprite 裁掉右边一半。
+  var want='500 '+fontSize+'px "Inter Variable","Noto Sans SC Variable","PingFang SC","Microsoft YaHei UI",sans-serif';
+  if(ctx.font!==want)ctx.font=want;
   ctx._dmFontSize=fontSize;
-  ctx.font='500 '+fontSize+'px "Inter Variable","Noto Sans SC Variable","PingFang SC","Microsoft YaHei UI",sans-serif';
 };
 DanmuEngine.prototype.refreshOptions=function(ctx,viewportWidth,viewportHeight,options){
   if(viewportWidth<=0||viewportHeight<=0)return;
@@ -3682,6 +3691,10 @@ function dmResize(){
     dmCanvas.width=targetW;dmCanvas.height=targetH;
   }
   dmCtx.setTransform(dpr,0,0,dpr,0,0);
+  // resize 重置了 ctx 状态，旧的宽度测量/sprite 可能已裁切，全部失效重建
+  dmEngine.widthCache={};dmEngine.widthCacheSize=0;dmEngine.cachedFontSize=null;
+  dmSpriteCache={};dmSpriteCacheSize=0;
+  for(var i=0;i<dmEngine.active.length;i++){dmEngine.active[i].sprite=null;dmEngine.active[i].spriteKey=null;}
   if(danmakuOn)dmEngine.refreshOptions(dmCtx,w,h,dmRenderOptions());
 }
 function dmFrameTime(now){
