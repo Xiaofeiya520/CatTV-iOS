@@ -375,8 +375,9 @@ final class VoiceSearcher: NSObject, ObservableObject {
         }
         engine.prepare()
         do { try engine.start() } catch { errorText = "麦克风启动失败"; return }
+        guard let request = request else { errorText = "语音识别不可用"; return }
         listening = true
-        task = recognizer.recognitionTask(with: request!) { [weak self] result, _ in
+        task = recognizer.recognitionTask(with: request) { [weak self] result, _ in
             if let result = result { self?.text = result.bestTranscription.formattedString }
         }
     }

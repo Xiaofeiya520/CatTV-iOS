@@ -101,6 +101,15 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
         }
     }
 
+    /// 网页进程被系统因内存回收杀掉时自动重建播放页并续播，
+    /// 不闪退/不白屏回首页（手机内存紧时常见）
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard !stopped, !lastURLString.isEmpty else { return }
+        pageReady = false
+        let resume = current > 5 ? current : lastResumeAt
+        load(urlString: lastURLString, resumeAt: resume)
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard !pageReady else { return }
         pageReady = true
@@ -456,7 +465,11 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
     /// 把当前弹幕数据注入网页层（紧凑数组 [time, text, color, mode]，几千条也不大）
     func pushDanmakuItems() {
         guard pageReady else { return }
-        let rows: [[Any]] = danmakuItems.map { [$0.time, $0.text, Int($0.color), $0.mode] }
+        let source = danmakuItems.filter { $0.time.isFinite && $0.time >= 0 }
+        let capped: [DanmakuItem] = source.count <= 6000 ? source : stride(
+            from: 0, to: source.count,
+            by: max(1, source.count / 6000)).map { source[$0] }
+        let rows: [[Any]] = capped.map { [$0.time, $0.text, Int($0.color), $0.mode] }
         guard let data = try? JSONSerialization.data(withJSONObject: rows),
               let json = String(data: data, encoding: .utf8) else { return }
         js("window.__setDanmakuItems && window.__setDanmakuItems(\(json))")
@@ -1806,7 +1819,7 @@ struct PlayPageView: View {
     }
 
     private func timeLabel(_ seconds: Double) -> String {
-        let t = Int(seconds)
+        let t = seconds.isFinite ? max(0, Int(seconds)) : 0
         return String(format: "%02d:%02d", t / 60, t % 60)
     }
 

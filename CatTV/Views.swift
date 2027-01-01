@@ -345,6 +345,12 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             keyboardVisible = false
         }
+        .onReceive(NotificationCenter.default.publisher(
+            for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            // 内存警告先清海报缓存保播放，别被系统杀掉闪退回首页
+            PosterCache.shared.removeAllObjects()
+            URLCache.shared.removeAllCachedResponses()
+        }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("cattv.playerPresented"))) { note in
             playerPresented = (note.object as? Bool) ?? false
         }
