@@ -703,7 +703,23 @@ struct PlayerSourceOption: Identifiable {
     }
 }
 
+
+/// 播放页禁用系统边缘滑动返回：横滑快进从左边缘起手会被识别成返回，
+/// 播放中突然跳回首页。返回只走播放器左上角返回键。
+struct DisableInteractivePop: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> UIViewController { UIViewController() }
+    func updateUIViewController(_ vc: UIViewController, context: Context) {
+        DispatchQueue.main.async {
+            vc.navigationController?.interactivePopGestureRecognizer?.isEnabled = false
+        }
+    }
+    static func dismantleUIViewController(_ vc: UIViewController, coordinator: ()) {
+        vc.navigationController?.interactivePopGestureRecognizer?.isEnabled = true
+    }
+}
+
 struct PlayerSurface: View {
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @ObservedObject var controller: PlayerController
     var title: String
     var lineNames: [String] = []
@@ -808,36 +824,45 @@ struct PlayerSurface: View {
             }
             // 右上角：一起看（投屏左边，液态玻璃）+ 原生投屏，与网页控件同步显隐
             VStack {
-                HStack(spacing: 8) {
+                // 一起看/投屏小胶囊：手机 12pt 紧凑，不挤标题；液态玻璃
+                let compact = sizeClass != .regular
+                HStack(spacing: compact ? 6 : 8) {
                     Spacer()
                     if watchManager != nil {
                         Button { showWatchTogether = true } label: {
-                            HStack(spacing: 5) {
+                            HStack(spacing: 4) {
                                 Image(systemName: "person.2.fill")
+                                    .font(.system(size: compact ? 11 : 13))
                                 Text("一起看")
                             }
-                            .font(.system(size: 15))
+                            .font(.system(size: compact ? 12 : 13, weight: .medium))
                             .foregroundColor(.white.opacity(0.95))
-                            .padding(.horizontal, 14).padding(.vertical, 9)
-                            .liquidGlass(cornerRadius: 20)
+                            .padding(.horizontal, compact ? 9 : 11)
+                            .padding(.vertical, compact ? 6 : 7)
+                            .liquidGlass(cornerRadius: 16)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("一起看")
                     }
                     ZStack(alignment: .trailing) {
                         RoutePicker(tint: .clear)
-                            .frame(width: 92, height: 46)
-                        HStack(spacing: 5) {
+                            .frame(width: compact ? 56 : 64, height: compact ? 30 : 34)
+                        HStack(spacing: 4) {
                             Image(systemName: "airplayvideo")
+                                .font(.system(size: compact ? 11 : 13))
                             Text("投屏")
                         }
-                        .font(.system(size: 15))
+                        .font(.system(size: compact ? 12 : 13, weight: .medium))
                         .foregroundColor(.white.opacity(0.95))
+                        .padding(.horizontal, compact ? 9 : 11)
+                        .padding(.vertical, compact ? 6 : 7)
+                        .liquidGlass(cornerRadius: 16)
                         .allowsHitTesting(false)
                     }
                 }
                 Spacer()
             }
-            .padding(.top, 4).padding(.trailing, 14)
+            .padding(.top, 6).padding(.trailing, 10)
             .opacity(controller.controlsVisible ? 1 : 0)
             .allowsHitTesting(controller.controlsVisible)
             .animation(.easeInOut(duration: 0.25), value: controller.controlsVisible)
@@ -1530,6 +1555,7 @@ struct PlayPageView: View {
             }
         }
         .background(GlassBackground())
+        .background(DisableInteractivePop().frame(width: 0, height: 0))
         .navigationBarHidden(true)
         .fullScreenCover(isPresented: $fullscreen) {
             ZStack {
@@ -2668,11 +2694,11 @@ video::-webkit-media-controls-enclosure{display:none!important}
 /* 顶栏（他的 .player__top 移动端） */
 #top{position:absolute;inset:0 0 auto;z-index:5;display:flex;gap:var(--sp-3);align-items:center;
   height:calc(56px + var(--sat));padding-top:var(--sat);
-  padding-right:118px;padding-left:max(var(--sp-3),var(--sal));
+  padding-right:148px;padding-left:max(var(--sp-3),var(--sal));
   transition:opacity var(--dur-3) var(--ease-out),translate var(--dur-3) var(--ease-out)}
 .player__heading{display:flex;gap:var(--sp-3);align-items:baseline;min-width:0}
 #title{overflow:hidden;font-size:16px;font-weight:600;line-height:1.4;text-overflow:ellipsis;white-space:nowrap}
-#ep{flex:none;max-width:60%;overflow:hidden;font-size:14px;line-height:1.4;color:var(--c-text-2);
+#ep{display:none;flex:none;max-width:60%;overflow:hidden;font-size:14px;line-height:1.4;color:var(--c-text-2);
   text-overflow:ellipsis;white-space:nowrap}
 #cast{display:none}
 /* 中央大播放键 / 缓冲圈（他的 .player__center/.player__bigplay/.spinner） */
@@ -2777,13 +2803,22 @@ video::-webkit-media-controls-enclosure{display:none!important}
 #wrap[data-locked] #bigplay,#wrap[data-locked] .osd,#wrap[data-locked] #lockBtn{display:none}
 /* 手机窄屏：按钮收紧，底栏可横滑（他的 phone 嵌入式尺寸） */
 @media (max-width:640px){
-  #top{padding-right:238px}
-  #title{font-size:14px}
-  #row{overflow-x:auto;scrollbar-width:none}
-  #row::-webkit-scrollbar{display:none}
-  #row .icon-btn{width:40px;height:40px}
-  #row .btn--ghost{padding-inline:10px;font-size:13px}
-  #time{margin-left:var(--sp-2);font-size:12px}
+  #top{height:calc(46px + var(--sat));padding-right:142px;gap:6px}
+  #top .icon-btn--lg{width:36px;height:36px}
+  #top .icon-btn--lg .icon{--icon:19px}
+  #title{font-size:13px}
+  #bottom{padding-inline:8px}
+  .seek{height:26px;margin-inline:4px}
+  .seek__track{inset:11px 0 auto}
+  .seek__thumb{top:6px;width:12px;height:12px}
+  #row{height:42px;overflow:hidden}
+  #row .icon-btn{width:34px;height:34px}
+  #play .icon{--icon:23px}
+  #row .btn--ghost{height:34px;padding-inline:7px;font-size:12px;gap:0}
+  #danmaku .icon{display:none}
+  #time{margin-left:3px;font-size:11px}
+  #lockBtn,#unlock{width:40px;height:40px;left:8px}
+  #lockBtn .icon,#unlock .icon{--icon:21px}
   .menu{min-width:140px}
 }
 </style>
@@ -2994,7 +3029,7 @@ progress.addEventListener('pointercancel',function(e){endSeekDrag(e,false);});
 progress.addEventListener('lostpointercapture',function(e){endSeekDrag(e,false);});
 document.getElementById('bigplay').onclick=function(){v.play();};
 playBtn.onclick=function(){v.paused?v.play():v.pause();};
-document.getElementById('back').onclick=function(){post('back');};
+document.getElementById('back').onclick=function(){if(controlsVisible()&&!locked)post('back');};
 document.getElementById('lines').onclick=function(){post('lines');};
 document.getElementById('cast').onclick=function(){
   if(v.webkitShowPlaybackTargetPicker)v.webkitShowPlaybackTargetPicker();

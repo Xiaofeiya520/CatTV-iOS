@@ -69,7 +69,13 @@ enum Theme {
     }
     /// v2.2 全部海报大小统一：所有海报墙（推荐/分类/豆瓣/搜索/继续观看/相关推荐）
     /// 共用同一列数与同一格宽，不再一处 8 列一处 11 列
-    static var posterColumns: Int { UIScreen.main.bounds.width > 700 ? 8 : 3 }
+    static var posterColumns: Int {
+        let w = UIScreen.main.bounds.width
+        if w >= 1000 { return 8 }       // iPad 全屏横屏
+        if w >= 700 { return 6 }        // iPad 竖屏
+        if w >= 520 { return 4 }        // iPad 分屏 / iPhone 横屏
+        return 3                        // 所有 iPhone 竖屏（含 SE/mini）
+    }
     static var posterGrid: [GridItem] {
         Array(repeating: GridItem(.flexible(), spacing: 14), count: posterColumns)
     }
@@ -902,7 +908,9 @@ struct EmptySourceView: View {
 final class PosterCache {
     static let shared: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
-        cache.countLimit = 400
+        let phone = UIDevice.current.userInterfaceIdiom == .phone
+        cache.countLimit = phone ? 160 : 300
+        cache.totalCostLimit = (phone ? 48 : 96) * 1024 * 1024
         return cache
     }()
     /// 常见图床小图地址升级高清：TMDB w500→original、豆瓣 s_ratio→l_ratio、
@@ -934,7 +942,8 @@ final class PosterCache {
         let candidates = maxPixel >= 1000 ? hdCandidates(urlString) : [urlString]
         for candidate in candidates {
             if let image = await loadOne(candidate, maxPixel: maxPixel) {
-                shared.setObject(image, forKey: key)
+                shared.setObject(image, forKey: key,
+                                 cost: Int(image.size.width * image.size.height * 4))
                 return image
             }
         }
@@ -1039,6 +1048,87 @@ func sourceForItem(_ item: VodItem, fallback: MediaSource?) -> MediaSource? {
     return fallback
 }
 
+
+/// 叠摞卡（继续观看/片库/收藏/历史共用）：拖动状态只在本子视图内，
+/// 左右拉动时不重绘整个首页/片库（之前 dragX 在父视图，每帧全页重排导致卡屏）。
+/// 卡片加 drawingGroup 合成一层，拖动只做位移/旋转，不反复光栅化液态玻璃。
+struct StackedCardStack<Content: View>: View {
+    let ids: [String]
+    @Binding var index: Int
+    let cardWidth: CGFloat
+    let cardHeight: CGFloat
+    var onTapCurrent: () -> Void
+    @ViewBuilder var card: (Int) -> Content
+    @State private var dragX: CGFloat = 0
+
+    private var current: Int {
+        ids.isEmpty ? 0 : min(max(index, 0), ids.count - 1)
+    }
+    private var orderedIndices: [Int] {
+        guard !ids.isEmpty else { return [] }
+        return Array(current..<ids.count) + Array(0..<current)
+    }
+
+    var body: some View {
+        let visible = Array(orderedIndices.prefix(4))
+        ZStack(alignment: .topLeading) {
+            ForEach(Array(visible.enumerated().reversed()), id: \.element) { depth, originalIndex in
+                card(originalIndex)
+                    .frame(width: cardWidth, height: cardHeight, alignment: .top)
+                    .drawingGroup()
+                    .scaleEffect(1 - CGFloat(depth) * 0.025, anchor: .topLeading)
+                    .rotationEffect(.degrees(depth == 0
+                        ? Double(dragX / 28)
+                        : Double(depth) * 2.2),
+                        anchor: .bottomLeading)
+                    .offset(x: depth == 0 ? dragX : CGFloat(depth) * 26,
+                            y: CGFloat(depth) * 7)
+                    .opacity(depth >= 3 ? 0.55 : 1)
+                    .shadow(color: .black.opacity(depth == 0 && dragX != 0 ? 0.12 : 0.25),
+                            radius: depth == 0 && dragX != 0 ? 4 : 10, y: 5)
+                    .zIndex(Double(visible.count - depth))
+                    .allowsHitTesting(depth == 0)
+            }
+        }
+        .frame(width: cardWidth + 78, height: cardHeight + 21, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .center)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if abs(dragX) < 8 { onTapCurrent() }
+        }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 14)
+                .onChanged { value in
+                    // 只认横向拉动，纵向交给页面滚动；变化小于 1pt 不更新状态
+                    if abs(value.translation.width) > abs(value.translation.height),
+                       abs(value.translation.width - dragX) > 1 {
+                        var transaction = Transaction()
+                        transaction.disablesAnimations = true
+                        withTransaction(transaction) { dragX = value.translation.width }
+                    }
+                }
+                .onEnded { value in
+                    let dx = value.translation.width
+                    let predicted = value.predictedEndTranslation.width
+                    let count = ids.count
+                    withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
+                        dragX = 0
+                        guard count > 1 else { return }
+                        if dx < -55 || predicted < -110 {
+                            index = (current + 1) % count
+                        } else if dx > 55 || predicted > 110 {
+                            index = (current - 1 + count) % count
+                        }
+                    }
+                }
+        )
+        .onChange(of: ids.count) { count in
+            if index >= count { index = max(0, count - 1) }
+            dragX = 0
+        }
+    }
+}
+
 // MARK: - 首页
 
 struct HomeView: View {
@@ -1064,7 +1154,6 @@ struct HomeView: View {
     @State private var showSourcePicker = false
     // 继续观看叠加一摞：当前在最前，左右拉动把当前送到后面/拉回前一张
     @State private var continueIndex = 0
-    @State private var continueDragX: CGFloat = 0
     @State private var continuePlayRecord: WatchRecord?
     // 继续观看点击散开/拉开全部，收起回叠加（跟片库收藏一样）
     @State private var continueExpanded = false
@@ -1264,7 +1353,7 @@ struct HomeView: View {
                 ForEach(Array(bannerItems.enumerated()), id: \.element.id) { index, item in
                     NavigationLink(destination: DetailView(item: item, source: sourceForItem(item, fallback: source))) {
                         ZStack {
-                            PosterImage(urlString: item.pic, maxPixel: 2400)
+                            PosterImage(urlString: item.pic, maxPixel: sizeClass == .regular ? 1600 : 1100)
                                 .frame(maxWidth: .infinity)
                                 .frame(height: bannerHeight)
                                 .clipped()
@@ -1340,19 +1429,11 @@ struct HomeView: View {
         min(max(continueIndex, 0), max(history.records.count - 1, 0))
     }
 
-    /// 叠加顺序：当前在最前，后面依次是下一部……拉到最后循环回第一部
-    private var orderedContinueRecords: [WatchRecord] {
-        guard !history.records.isEmpty else { return [] }
-        let start = continueCurrentIndex
-        return Array(history.records[start...]) + Array(history.records[..<start])
-    }
-
     private var continueWatching: some View {
         // 继续观看叠加成一摞：当前在最前、后面的露边叠在后面；
         // 左右拉动当前卡片看后面的；点击散开全部，收起回叠加
         let cardWidth = Theme.stackedPosterWidth
         let cardHeight = cardWidth * 1.5 + 36
-        let visible = Array(orderedContinueRecords.prefix(4))
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("继续观看").font(.title3.bold()).foregroundColor(Theme.text)
@@ -1388,27 +1469,21 @@ struct HomeView: View {
             if continueExpanded {
                 expandedContinueGrid
             } else {
-            ZStack(alignment: .topLeading) {
-                ForEach(Array(visible.enumerated().reversed()), id: \.element.id) { depth, record in
-                    continueCard(record, isCurrent: depth == 0)
-                        .frame(width: cardWidth, height: cardHeight, alignment: .top)
-                        .scaleEffect(1 - CGFloat(depth) * 0.025, anchor: .topLeading)
-                        .rotationEffect(.degrees(depth == 0
-                            ? Double(continueDragX / 28)
-                            : Double(depth) * 2.2),
-                            anchor: .bottomLeading)
-                        .offset(x: depth == 0 ? continueDragX : CGFloat(depth) * 26,
-                                y: CGFloat(depth) * 7)
-                        .opacity(depth >= 3 ? 0.55 : 1)
-                        .shadow(color: .black.opacity(0.25), radius: 10, y: 5)
-                        .zIndex(Double(visible.count - depth))
-                        .allowsHitTesting(depth == 0)
+            // 首页继续观看叠摞卡不显示删除×；删除走点击散开后长按海报，
+            // 全部清空用标题旁的「清空」键。拖动状态隔离在子视图，拉动不卡屏。
+            StackedCardStack(
+                ids: history.records.map { $0.id },
+                index: $continueIndex,
+                cardWidth: cardWidth,
+                cardHeight: cardHeight,
+                onTapCurrent: {
+                    withAnimation(.spring(response: 0.5, dampingFraction: 0.82)) {
+                        continueExpanded = true
+                    }
                 }
-                // 首页继续观看叠摞卡不显示删除×；删除走点击散开后长按海报，
-                // 全部清空用标题旁的「清空」键
+            ) { originalIndex in
+                continueCard(history.records[originalIndex], isCurrent: false)
             }
-            .frame(width: cardWidth + 78, height: cardHeight + 21, alignment: .topLeading)
-            .frame(maxWidth: .infinity, alignment: .center)
             if history.records.count > 1 {
                 Text("\(continueCurrentIndex + 1) / \(history.records.count)")
                     .font(.caption).foregroundColor(Theme.secondary)
@@ -1440,13 +1515,11 @@ struct HomeView: View {
         .onChange(of: history.records.count) { count in
             if continueIndex >= count { continueIndex = max(0, count - 1) }
             if count == 0 { continueExpanded = false }
-            continueDragX = 0
         }
         .confirmationDialog("清空继续观看？", isPresented: $showClearContinueConfirm,
                             titleVisibility: .visible) {
             Button("清空全部", role: .destructive) {
-                continueDragX = 0
-                continueIndex = 0
+                    continueIndex = 0
                 continueExpanded = false
                 history.clear()
             }
@@ -1465,8 +1538,7 @@ struct HomeView: View {
                     .onTapGesture { continuePlayRecord = record }
                     .contextMenu {
                         Button(role: .destructive) {
-                            continueDragX = 0
-                            history.remove(record)
+                                            history.remove(record)
                         } label: {
                             Label("删除", systemImage: "trash")
                         }
@@ -1500,44 +1572,7 @@ struct HomeView: View {
                     .padding(.bottom, 52)
                 }
             }
-        if isCurrent {
-            card
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    // 点击散开/拉开全部（跟片库收藏一样），散开后点海报播放
-                    if abs(continueDragX) < 8 {
-                        withAnimation(.spring(response: 0.5, dampingFraction: 0.82)) {
-                            continueExpanded = true
-                        }
-                    }
-                }
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 14)
-                        .onChanged { value in
-                            // 只认横向拉动，纵向交给主页滚动
-                            if abs(value.translation.width) > abs(value.translation.height) {
-                                continueDragX = value.translation.width
-                            }
-                        }
-                        .onEnded { value in
-                            let dx = value.translation.width
-                            let predicted = value.predictedEndTranslation.width
-                            let count = history.records.count
-                            withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
-                                continueDragX = 0
-                                guard count > 1 else { return }
-                                if dx < -55 || predicted < -110 {
-                                    // 当前往后拉到一摞后面，下一部到最前
-                                    continueIndex = (continueCurrentIndex + 1) % count
-                                } else if dx > 55 || predicted > 110 {
-                                    continueIndex = (continueCurrentIndex - 1 + count) % count
-                                }
-                            }
-                        }
-                )
-        } else {
-            card
-        }
+        return card
     }
 
     private func continueSubtitle(_ record: WatchRecord) -> String {
@@ -2192,7 +2227,6 @@ struct MineView: View {
     @State private var libraryIndex = 0
     @State private var favoritesIndex = 0
     @State private var historyIndex = 0
-    @State private var mineDragX: CGFloat = 0
     // 叠摞点击散开展开全部，收起回叠摞
     @State private var libraryExpanded = false
     @State private var favoritesExpanded = false
@@ -2234,7 +2268,7 @@ struct MineView: View {
                     }
                 }
             )
-            .onChange(of: segment) { _ in mineDragX = 0 }
+            .onChange(of: segment) { _ in }
             .navigationTitle("片库")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -2366,8 +2400,8 @@ struct MineView: View {
                 }
                 .padding(16).padding(.bottom, 150)
             }
-            .onChange(of: libraryKeyword) { _ in libraryIndex = 0; mineDragX = 0 }
-            .onChange(of: libraryFilter) { _ in libraryIndex = 0; mineDragX = 0 }
+            .onChange(of: libraryKeyword) { _ in libraryIndex = 0 }
+            .onChange(of: libraryFilter) { _ in libraryIndex = 0 }
         }
     }
 
@@ -2458,7 +2492,6 @@ struct MineView: View {
         let current = entries.isEmpty ? 0 : min(max(index.wrappedValue, 0), entries.count - 1)
         let ordered: [LibraryEntry] = entries.isEmpty ? []
             : Array(entries[current...]) + Array(entries[..<current])
-        let visible = Array(ordered.prefix(4))
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text(title).font(.title3.bold()).foregroundColor(Theme.text)
@@ -2469,62 +2502,25 @@ struct MineView: View {
                         .font(.caption).foregroundColor(Theme.secondary)
                 }
             }
-            ZStack(alignment: .topLeading) {
-                ForEach(Array(visible.enumerated().reversed()), id: \.element.id) { depth, entry in
-                    card(entry)
-                        .frame(width: cardWidth, height: cardHeight, alignment: .top)
-                        .scaleEffect(1 - CGFloat(depth) * 0.025, anchor: .topLeading)
-                        .rotationEffect(.degrees(depth == 0
-                            ? Double(mineDragX / 28)
-                            : Double(depth) * 2.2),
-                            anchor: .bottomLeading)
-                        .offset(x: depth == 0 ? mineDragX : CGFloat(depth) * 26,
-                                y: CGFloat(depth) * 7)
-                        .opacity(depth >= 3 ? 0.55 : 1)
-                        .shadow(color: .black.opacity(0.25), radius: 10, y: 5)
-                        .zIndex(Double(visible.count - depth))
-                        .allowsHitTesting(depth == 0)
-                }
-                // 片库/收藏/历史（含票根）叠摞卡不显示删除×；
-                // 删除走点击散开后长按海报/票根的删除菜单
-            }
-            .frame(width: cardWidth + 78, height: cardHeight + 21, alignment: .topLeading)
-            .frame(maxWidth: .infinity, alignment: .center)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                guard abs(mineDragX) < 8 else { return }
-                if let onExpand = onExpand {
-                    // 点击散开展开全部
-                    withAnimation(.spring(response: 0.5, dampingFraction: 0.82)) {
-                        onExpand()
-                    }
-                } else if let entry = ordered.first {
-                    playEntry = entry
-                }
-            }
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 14)
-                    .onChanged { value in
-                        if abs(value.translation.width) > abs(value.translation.height) {
-                            mineDragX = value.translation.width
+            // 片库/收藏/历史（含票根）叠摞卡不显示删除×；
+            // 删除走点击散开后长按海报/票根的删除菜单。拖动状态隔离，拉动不卡屏。
+            StackedCardStack(
+                ids: entries.map { $0.id },
+                index: index,
+                cardWidth: cardWidth,
+                cardHeight: cardHeight,
+                onTapCurrent: {
+                    if let onExpand = onExpand {
+                        withAnimation(.spring(response: 0.5, dampingFraction: 0.82)) {
+                            onExpand()
                         }
+                    } else if let entry = ordered.first {
+                        playEntry = entry
                     }
-                    .onEnded { value in
-                        let dx = value.translation.width
-                        let predicted = value.predictedEndTranslation.width
-                        let count = entries.count
-                        withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
-                            mineDragX = 0
-                            guard count > 1 else { return }
-                            if dx < -55 || predicted < -110 {
-                                // 当前往后拉到一摞后面，下一部到最前
-                                index.wrappedValue = (current + 1) % count
-                            } else if dx > 55 || predicted > 110 {
-                                index.wrappedValue = (current - 1 + count) % count
-                            }
-                        }
-                    }
-            )
+                }
+            ) { originalIndex in
+                card(entries[originalIndex])
+            }
             if let entry = ordered.first {
                 VStack(spacing: 4) {
                     if entries.count > 1 {
@@ -2540,7 +2536,6 @@ struct MineView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .onChange(of: entries.count) { count in
             if index.wrappedValue >= count { index.wrappedValue = max(0, count - 1) }
-            mineDragX = 0
         }
     }
 
