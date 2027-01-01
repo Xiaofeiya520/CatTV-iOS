@@ -172,7 +172,7 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
         lastResolvedURLString = trimmed
         // m3u8 去广告：先过滤广告切片（约3秒预算），失败/无广告直连原地址
         let removeAds = UserDefaults.standard.object(forKey: "cattv.playback.removeAds") as? Bool ?? true
-        if allowAdFilter, removeAds, trimmed.lowercased().contains(".m3u8") {
+        if allowAdFilter, removeAds, HLSAdFilter.looksLikeHLS(trimmed.lowercased()) {
             let generation = loadGeneration
             let headers = lastHeaders
             let fetchReferer = referer ?? url.host.map { "https://\($0)/" }
@@ -199,7 +199,7 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
         let effectiveReferer = triedWithoutReferer ? nil
             : (referer ?? URL(string: trimmed)?.host.map { "https://\($0)/" })
         let isMedia = CMSService.isDirectMedia(trimmed)
-            || trimmed.lowercased().contains(".m3u8")
+            || HLSAdFilter.looksLikeHLS(trimmed.lowercased())
         ensurePage(referer: effectiveReferer)
         pendingLoad = { [weak self] in
             guard let self = self, !self.stopped else { return }

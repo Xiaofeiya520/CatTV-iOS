@@ -207,7 +207,7 @@ enum CMSService {
     static func isDirectMedia(_ url: String) -> Bool {
         let lower = url.lowercased()
         return lower.contains(".m3u8") || lower.contains(".mp4") || lower.contains(".mov")
-            || lower.contains(".m4v") || lower.contains("index.m3u8")
+            || lower.contains(".m4v") || HLSAdFilter.looksLikeHLS(lower)
     }
 
     static func playGroups(from item: VodItem) -> [PlayGroup] {
@@ -2577,6 +2577,16 @@ return fields
 import Network
 
 enum HLSAdFilter {
+    /// 无 .m3u8 后缀的 HLS 地址（type=m3u8、/hls/ 路径等）也要过滤，
+    /// 否则这类源的广告整段漏过。抓取时会校验 #EXTM3U，误判只浪费一次请求。
+    static func looksLikeHLS(_ lower: String) -> Bool {
+        if lower.contains(".m3u8") || lower.contains("playlist.m3u") { return true }
+        if lower.contains(".m3u?") || lower.contains(".m3u&") || lower.hasSuffix(".m3u") { return true }
+        if lower.contains("type=m3u8") || lower.contains("format=m3u8") { return true }
+        if lower.contains("/hls/") || lower.contains("/hls?") { return true }
+        return false
+    }
+
     /// 返回本地转发地址（过滤后列表）；无广告或任何失败返回 nil，调用方播原地址。
     /// 整体预算约 5 秒，慢源也尽量等到列表，不阻塞起播太久。
     static func filteredPlaylistURL(original: URL, referer: String?,
@@ -2585,23 +2595,49 @@ enum HLSAdFilter {
         guard let text = await fetchPlaylist(original, referer: referer,
                                              headers: headers, deadline: deadline)
         else { return nil }
-        var mediaText = text
-        var mediaBase = original
-        if text.contains("#EXT-X-STREAM-INF") {
-            // 主列表：选最高码率子列表再过滤
-            guard let variant = highestVariant(in: text, base: original),
-                  let variantText = await fetchPlaylist(variant, referer: referer,
-                                                        headers: headers, deadline: deadline)
-            else { return nil }
-            mediaText = variantText
-            mediaBase = variant
-        }
-        guard let filtered = filterAds(playlist: mediaText, base: mediaBase) else { return nil }
+        guard let filtered = await resolveMedia(text: text, base: original, depth: 0,
+                                                referer: referer, headers: headers,
+                                                deadline: deadline)
+        else { return nil }
         return await LocalPlaylistServer.shared.publish(filtered)
+    }
+
+    /// 主列表可能套主列表（多级 CDN 跳转），递归到媒体列表再过滤；
+    /// 最高码率子列表抓不到时依次试次高码率，别整单放弃漏掉广告。
+    private static func resolveMedia(text: String, base: URL, depth: Int,
+                                     referer: String?, headers: [String: String],
+                                     deadline: Date) async -> String? {
+        if text.contains("#EXT-X-STREAM-INF") {
+            guard depth < 3 else { return nil }
+            for variant in variantsByBandwidth(in: text, base: base).prefix(3) {
+                guard let variantText = await fetchPlaylist(variant, referer: referer,
+                                                            headers: headers, deadline: deadline)
+                else { continue }
+                if let filtered = await resolveMedia(text: variantText, base: variant,
+                                                     depth: depth + 1, referer: referer,
+                                                     headers: headers, deadline: deadline) {
+                    return filtered
+                }
+            }
+            return nil
+        }
+        return filterAds(playlist: text, base: base)
     }
 
     private static func fetchPlaylist(_ url: URL, referer: String?,
                                       headers: [String: String], deadline: Date) async -> String? {
+        if let text = await fetchOnce(url, referer: referer, headers: headers, deadline: deadline) {
+            return text
+        }
+        // 带 Referer 被源站拒（403）时不带再试一次，别整单放弃漏掉广告
+        if let referer = referer, !referer.isEmpty, deadline.timeIntervalSinceNow > 0.5 {
+            return await fetchOnce(url, referer: nil, headers: headers, deadline: deadline)
+        }
+        return nil
+    }
+
+    private static func fetchOnce(_ url: URL, referer: String?,
+                                  headers: [String: String], deadline: Date) async -> String? {
         let remaining = deadline.timeIntervalSinceNow
         guard remaining > 0.3 else { return nil }
         var req = URLRequest(url: url)
@@ -2609,6 +2645,8 @@ enum HLSAdFilter {
         req.cachePolicy = .reloadIgnoringLocalCacheData
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
                      forHTTPHeaderField: "User-Agent")
+        req.setValue("application/vnd.apple.mpegurl, application/x-mpegURL, */*",
+                     forHTTPHeaderField: "Accept")
         if let referer = referer, !referer.isEmpty {
             req.setValue(referer, forHTTPHeaderField: "Referer")
         }
@@ -2617,32 +2655,37 @@ enum HLSAdFilter {
         }
         guard let (data, response) = try? await URLSession.shared.data(for: req),
               let http = response as? HTTPURLResponse, http.statusCode < 400,
-              data.count < 5_000_000,
-              let text = String(data: data, encoding: .utf8),
-              text.contains("#EXTM3U") else { return nil }
+              data.count < 5_000_000 else { return nil }
+        // 个别源列表不是 UTF-8 或带 BOM，解码失败就整单漏过滤，这里兜底
+        let decoded = String(data: data, encoding: .utf8)
+            ?? String(data: data, encoding: .isoLatin1)
+        guard var text = decoded, text.contains("#EXTM3U") else { return nil }
+        if text.hasPrefix("\u{FEFF}") { text.removeFirst() }
         return text
     }
 
-    private static func highestVariant(in text: String, base: URL) -> URL? {
-        var best: (bandwidth: Int, url: URL)?
+    private static func variantsByBandwidth(in text: String, base: URL) -> [URL] {
+        var found: [(bandwidth: Int, url: URL)] = []
         var pendingBandwidth = 0
+        var pendingVariant = false
         for rawLine in text.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             if line.hasPrefix("#EXT-X-STREAM-INF") {
+                pendingVariant = true
                 pendingBandwidth = 0
                 if let range = line.range(of: "BANDWIDTH=") {
                     let rest = line[range.upperBound...]
                     pendingBandwidth = Int(rest.prefix(while: { $0.isNumber })) ?? 0
                 }
-            } else if !line.isEmpty, !line.hasPrefix("#") {
-                if let url = URL(string: line, relativeTo: base)?.absoluteURL,
-                   best == nil || pendingBandwidth > (best?.bandwidth ?? 0) {
-                    best = (pendingBandwidth, url)
+            } else if pendingVariant, !line.isEmpty, !line.hasPrefix("#") {
+                if let url = URL(string: line, relativeTo: base)?.absoluteURL {
+                    found.append((pendingBandwidth, url))
                 }
+                pendingVariant = false
                 pendingBandwidth = 0
             }
         }
-        return best?.url
+        return found.sorted { $0.bandwidth > $1.bandwidth }.map { $0.url }
     }
 
     // MARK: 切片解析与广告判定（保守：宁可漏删，不可误删正片）
@@ -2652,6 +2695,10 @@ enum HLSAdFilter {
         var duration: Double
         var url: URL
         var discontinuityBefore: Bool
+        var cueAd: Bool             // 处于 SCTE-35 / CUE-OUT 广告区间内
+        var programDate: Double?    // EXT-X-PROGRAM-DATE-TIME 时间戳
+        var keySignature: String    // 生效中的 EXT-X-KEY（广告常不加密或换 key）
+        var mapSignature: String    // 生效中的 EXT-X-MAP
     }
 
     static func filterAds(playlist text: String, base: URL) -> String? {
@@ -2662,6 +2709,14 @@ enum HLSAdFilter {
         var pendingDuration: Double?
         var pendingDiscontinuity = false
         var seenSegment = false
+        var inCueAd = false
+        var pendingProgramDate: Double?
+        var activeKeySignature = ""
+        var activeMapSignature = ""
+        let pdtFormatter = ISO8601DateFormatter()
+        pdtFormatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let pdtFormatterPlain = ISO8601DateFormatter()
+        pdtFormatterPlain.formatOptions = [.withInternetDateTime]
 
         for rawLine in text.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
@@ -2670,13 +2725,42 @@ enum HLSAdFilter {
             if line.hasPrefix("#") {
                 if line.hasPrefix("#EXT-X-DISCONTINUITY") && !line.hasPrefix("#EXT-X-DISCONTINUITY-SEQUENCE") {
                     pendingDiscontinuity = true
+                } else if line.hasPrefix("#EXT-X-CUE-OUT-CONT") {
+                    continue // 广告区间延续标记，不进输出列表
+                } else if line.hasPrefix("#EXT-X-CUE-OUT") {
+                    inCueAd = true
+                    continue
+                } else if line.hasPrefix("#EXT-X-CUE-IN") {
+                    inCueAd = false
+                    continue
+                } else if line.hasPrefix("#EXT-X-DATERANGE:") {
+                    let upper = line.uppercased()
+                    if upper.contains("SCTE35-OUT") || upper.contains("SCTE35_OUT") {
+                        inCueAd = true
+                        continue
+                    }
+                    if upper.contains("SCTE35-IN") || upper.contains("SCTE35_IN") {
+                        inCueAd = false
+                        continue
+                    }
+                    pendingTags.append(line)
+                } else if line.hasPrefix("#EXT-X-PROGRAM-DATE-TIME:") {
+                    let value = String(line.dropFirst("#EXT-X-PROGRAM-DATE-TIME:".count))
+                        .trimmingCharacters(in: .whitespaces)
+                    pendingProgramDate = (pdtFormatter.date(from: value)
+                        ?? pdtFormatterPlain.date(from: value))?.timeIntervalSince1970
+                    pendingTags.append(line)
                 } else if line.hasPrefix("#EXTINF:") {
                     let value = line.dropFirst("#EXTINF:".count).split(separator: ",").first ?? ""
                     pendingDuration = Double(value)
                     pendingTags.append(line)
                 } else if !seenSegment && pendingDuration == nil {
+                    if line.hasPrefix("#EXT-X-KEY:") { activeKeySignature = line }
+                    if line.hasPrefix("#EXT-X-MAP:") { activeMapSignature = line }
                     header.append(line)
                 } else {
+                    if line.hasPrefix("#EXT-X-KEY:") { activeKeySignature = line }
+                    if line.hasPrefix("#EXT-X-MAP:") { activeMapSignature = line }
                     pendingTags.append(line)
                 }
             } else {
@@ -2685,18 +2769,28 @@ enum HLSAdFilter {
                     return nil // 结构看不懂就放弃过滤
                 }
                 segments.append(Segment(tagLines: pendingTags, duration: duration, url: url,
-                                        discontinuityBefore: pendingDiscontinuity))
+                                        discontinuityBefore: pendingDiscontinuity,
+                                        cueAd: inCueAd,
+                                        programDate: pendingProgramDate,
+                                        keySignature: activeKeySignature,
+                                        mapSignature: activeMapSignature))
                 seenSegment = true
                 pendingTags = []
                 pendingDuration = nil
                 pendingDiscontinuity = false
+                pendingProgramDate = nil
             }
         }
-        guard segments.count >= 8 else { return nil }
-        // 无 ENDLIST：直播窗口通常只有几分钟；超长列表多半是漏写 ENDLIST 的点播，照样过滤
+        guard segments.count >= 6 else { return nil }
+        // 无 ENDLIST：直播窗口通常只有几分钟；标了 VOD/EVENT 或超长列表
+        // 多半是漏写 ENDLIST 的点播，照样过滤（之前门槛太高，短剧整单漏过）
         if !hasEndList {
             let total = segments.reduce(0) { $0 + $1.duration }
-            guard segments.count >= 100, total >= 900 else { return nil }
+            let declaredVOD = header.contains {
+                $0.uppercased().contains("PLAYLIST-TYPE:VOD")
+                    || $0.uppercased().contains("PLAYLIST-TYPE:EVENT")
+            }
+            guard declaredVOD || (segments.count >= 60 && total >= 600) else { return nil }
         }
 
         // 主流特征：出现最多的域名与目录、时长中位数
@@ -2737,8 +2831,33 @@ enum HLSAdFilter {
         }
         let mainPattern = dominant(segments.map { namePattern($0.url) })
         let adKeywords = ["/ad/", "/ads/", "_ad_", "_ads_", "-ad-", "-ads-", "guanggao",
-                          "advert", "/promo/", "_promo", "adsegment", "/gg/", "_gg_"]
+                          "advert", "/promo/", "_promo", "adsegment", "/gg/", "_gg_",
+                          "doubleclick", "googlesyndication", "googleadservices",
+                          "adservice", "adsystem", "/adserver", "smartadserver",
+                          "adnxs", "rubiconproject", "pubmatic", "openx", "criteo",
+                          "taboola", "outbrain", "exoclick", "trafficjunky",
+                          "juicyads", "popads", "propellerads", "adsterra",
+                          "clickadu", "onclickads", "/adx/", "adcreative"]
         let mainGroupShare = Double(groupCounts[mainGroup]) / Double(max(1, segments.count))
+        // 中插广告会把正片切成多个大组，主组占比可能不到一半，旧规则因此漏判。
+        // 改看大组总时长占比：大组（≥4分钟或≥18%总时长）合计占绝大多数时，
+        // 夹在中间/两端的小组（≤3分钟、≤15%总时长）就是插入的广告块。
+        let totalDurationAll = segments.reduce(0) { $0 + $1.duration }
+        func isLargeGroup(_ group: Int) -> Bool {
+            groupDurations[group] >= 240
+                || (totalDurationAll > 0 && groupDurations[group] >= totalDurationAll * 0.18)
+        }
+        let largeGroupShare = totalDurationAll > 0
+            ? groupDurations.indices.filter { isLargeGroup($0) }
+                .reduce(0) { $0 + groupDurations[$1] } / totalDurationAll
+            : 0
+        func isSmallAdGroup(_ group: Int) -> Bool {
+            discontinuityUsable && !isLargeGroup(group)
+                && groupDurations[group] <= 180
+                && groupCounts[group] * 4 <= segments.count
+                && (totalDurationAll <= 0 || groupDurations[group] <= totalDurationAll * 0.15)
+                && largeGroupShare >= 0.6
+        }
 
         // 序号分析：正片切片文件名序号通常连续递增（seg001, seg002…）。
         // 同域名同目录同时长、无 DISCONTINUITY 的广告，靠序号断裂能抓出来：
@@ -2761,7 +2880,7 @@ enum HLSAdFilter {
         let numberedShare = Double(numbers.compactMap { $0 }.count) / Double(max(1, segments.count))
         var sequenceAdIndexes = Set<Int>()
         var sequenceSignalIndexes = Set<Int>()
-        if numberedShare >= 0.7 {
+        if numberedShare >= 0.6 {
             // 主步长：相邻序号差里最常见的正差（通常 1）
             var diffCounts: [Int: Int] = [:]
             for i in 1..<segments.count {
@@ -2834,9 +2953,42 @@ enum HLSAdFilter {
         }
         let titles = segments.map { extinfTitle($0) }
         let mainTitle = dominant(titles)
+        // 查询串形态 / 路径深度 / 文件名长度 / KEY / MAP：广告块常与正片不一致
+        func queryShape(_ url: URL) -> String {
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            return items.map { $0.name.lowercased() }.sorted().joined(separator: ",")
+        }
+        let mainQuery = dominant(segments.map { queryShape($0.url) })
+        let mainDepth = dominant(segments.map { String($0.url.pathComponents.count) })
+        let mainStemLength = dominant(segments.map {
+            String($0.url.deletingPathExtension().lastPathComponent.count)
+        })
+        let mainKey = dominant(segments.map { $0.keySignature })
+        let mainMap = dominant(segments.map { $0.mapSignature })
+        // 重复切片：同一广告素材常在片头/中插/片尾重复出现，正片切片不重复
+        var urlCounts: [String: Int] = [:]
+        for segment in segments { urlCounts[segment.url.absoluteString, default: 0] += 1 }
+        var duplicateIndexes = Set<Int>()
+        for (index, segment) in segments.enumerated()
+        where (urlCounts[segment.url.absoluteString] ?? 0) >= 2 {
+            let adjacentDuplicate = (index > 0 && segments[index - 1].url == segment.url)
+                || (index + 1 < segments.count && segments[index + 1].url == segment.url)
+            if !adjacentDuplicate { duplicateIndexes.insert(index) }
+        }
+        // PROGRAM-DATE-TIME 跳变：广告插入后时间戳常倒退或跳跃，正片应连续推进
+        var pdtSignalIndexes = Set<Int>()
+        for index in 1..<segments.count {
+            guard let prev = segments[index - 1].programDate,
+                  let current = segments[index].programDate else { continue }
+            let expected = prev + segments[index - 1].duration
+            if current < prev - 1 || abs(current - expected) > max(3, segments[index - 1].duration) {
+                pdtSignalIndexes.insert(index)
+            }
+        }
 
         var adIndexes = Set<Int>()
         var strongAdIndexes = Set<Int>()
+        var signalCounts = [Int](repeating: 0, count: segments.count)
         for (index, segment) in segments.enumerated() {
             var signals = 0
             let differentHost = (segment.url.host ?? "") != mainHost.value && mainHost.share >= 0.7
@@ -2846,9 +2998,10 @@ enum HLSAdFilter {
             // DISCONTINUITY 包围的小段（赌博广告常见：同域名同目录，只靠这个标记区分）
             let inSmallGroup = discontinuityUsable
                 && groupOf[index] != mainGroup
-                && groupDurations[groupOf[index]] <= 150
+                && groupDurations[groupOf[index]] <= 180
                 && groupCounts[groupOf[index]] * 4 <= segments.count
             if inSmallGroup { signals += 1 }
+            if segment.cueAd { signals += 2 }
             if median > 0, segment.duration < median * 0.5 || segment.duration > median * 1.8 {
                 signals += 1
             } else if modeShare >= 0.5, let mode = modeDuration?.key, mode > 0 {
@@ -2868,9 +3021,33 @@ enum HLSAdFilter {
             if namePattern(segment.url) != mainPattern.value && mainPattern.share >= 0.7 {
                 signals += 1
             }
+            if mainQuery.share >= 0.8, queryShape(segment.url) != mainQuery.value {
+                signals += 1
+            }
+            if mainDepth.share >= 0.8,
+               String(segment.url.pathComponents.count) != mainDepth.value {
+                signals += 1
+            }
+            if mainStemLength.share >= 0.7, let mainLength = Int(mainStemLength.value),
+               abs(segment.url.deletingPathExtension().lastPathComponent.count - mainLength) >= 8 {
+                signals += 1
+            }
+            if mainKey.share >= 0.6, segment.keySignature != mainKey.value {
+                signals += 1
+            }
+            if mainMap.share >= 0.6, !mainMap.value.isEmpty,
+               segment.mapSignature != mainMap.value {
+                signals += 1
+            }
+            if duplicateIndexes.contains(index) { signals += 1 }
+            if pdtSignalIndexes.contains(index) { signals += 1 }
             let path = segment.url.absoluteString.lowercased()
+            let fileName = segment.url.lastPathComponent.lowercased()
             let keywordHit = adKeywords.contains { path.contains($0) }
+                || fileName.hasPrefix("ad_") || fileName.hasPrefix("ads_")
+                || fileName.hasPrefix("ad-") || fileName.hasPrefix("ads-")
             if keywordHit { signals += 1 }
+            signalCounts[index] = signals
             // 片头/片尾段更激进：广告最常插在开头结尾
             let atEdge = groupOf[index] == 0 || groupOf[index] == groupDurations.count - 1
             // 强信号单判：
@@ -2878,18 +3055,87 @@ enum HLSAdFilter {
             // - 主组占绝大多数时，DISCONTINUITY 小段（≤90秒）直接判广告
             // - URL 含广告关键词且不在主组
             let strongHost = differentHost && mainHost.share >= 0.8
-            let strongGroup = inSmallGroup && mainGroupShare >= 0.5
+            let strongGroup = isSmallAdGroup(groupOf[index])
+                || (inSmallGroup && mainGroupShare >= 0.5)
             let strongKeyword = keywordHit && groupOf[index] != mainGroup
+            let strongCue = segment.cueAd
             let edgeAd = atEdge && discontinuityUsable && groupOf[index] != mainGroup
                 && groupDurations[groupOf[index]] <= 180 && signals >= 1
             let strongSequence = sequenceAdIndexes.contains(index)
             if signals >= 2 || strongHost || strongGroup || strongKeyword || edgeAd
-                || strongSequence {
+                || strongSequence || strongCue {
                 adIndexes.insert(index)
-                if strongHost || strongGroup || strongKeyword || strongSequence {
+                if strongHost || strongGroup || strongKeyword || strongSequence || strongCue {
                     strongAdIndexes.insert(index)
                 }
             }
+        }
+
+        // 整块判定：广告块每片可能只有一个弱信号（如只换了目录），逐片看漏判，
+        // 整块看很明显——被正片夹住（或在两端）、时长≤2.5分钟、占少数、
+        // 块内共享同一非主流特征，就整块判广告。正片换 CDN 通常换了不换回，
+        // 被正片两边夹住的异类块基本是插入的。
+        let mainLikeDuration = segments.indices
+            .filter { signalCounts[$0] == 0 }
+            .reduce(0) { $0 + segments[$1].duration }
+        if totalDurationAll > 0, mainLikeDuration >= totalDurationAll * 0.6 {
+            var blockStart: Int?
+            func flushBlock(end: Int) {
+                guard let start = blockStart else { return }
+                blockStart = nil
+                let count = end - start + 1
+                let duration = (start...end).reduce(0) { $0 + segments[$1].duration }
+                guard duration <= 150, count * 5 <= segments.count else { return }
+                let boundedLeft = start == 0 || signalCounts[start - 1] == 0
+                let boundedRight = end == segments.count - 1 || signalCounts[end + 1] == 0
+                guard boundedLeft, boundedRight else { return }
+                let atEdgeBlock = start == 0 || end == segments.count - 1
+                let hasDiscontinuityBoundary = segments[start].discontinuityBefore
+                    || (end + 1 < segments.count && segments[end + 1].discontinuityBefore)
+                // 块内共享特征：同目录/同域名/同命名/同 key 且都不是主流
+                func sharedTrait(_ values: [String], main: String, mainShare: Double) -> Bool {
+                    guard mainShare >= 0.6, let first = values.first, first != main else {
+                        return false
+                    }
+                    return values.allSatisfy { $0 == first }
+                }
+                let range = Array(start...end)
+                let shared = sharedTrait(range.map {
+                        segments[$0].url.deletingLastPathComponent().absoluteString
+                    }, main: mainDir.value, mainShare: mainDir.share)
+                    || sharedTrait(range.map { segments[$0].url.host ?? "" },
+                                   main: mainHost.value, mainShare: mainHost.share)
+                    || sharedTrait(range.map { namePattern(segments[$0].url) },
+                                   main: mainPattern.value, mainShare: mainPattern.share)
+                    || sharedTrait(range.map { segments[$0].keySignature },
+                                   main: mainKey.value, mainShare: mainKey.share)
+                    || range.allSatisfy { sequenceSignalIndexes.contains($0) }
+                    || range.allSatisfy { segments[$0].cueAd }
+                let averageSignals = Double(range.reduce(0) { $0 + signalCounts[$1] })
+                    / Double(max(1, count))
+                // 两边夹住 + 共享特征：强判；两端块更谨慎，要有断点标记或信号更密
+                let promote = shared && (!atEdgeBlock || hasDiscontinuityBoundary
+                    || averageSignals >= 1.5
+                    || (duration <= 90 && mainLikeDuration >= totalDurationAll * 0.75))
+                if promote {
+                    for i in range {
+                        adIndexes.insert(i)
+                        strongAdIndexes.insert(i)
+                    }
+                }
+            }
+            for index in segments.indices {
+                if signalCounts[index] >= 1 {
+                    if blockStart == nil { blockStart = index }
+                } else if blockStart != nil {
+                    flushBlock(end: index - 1)
+                }
+            }
+            if blockStart != nil { flushBlock(end: segments.count - 1) }
+        }
+        // 短列表只信强信号，避免误删
+        if segments.count < 12 {
+            adIndexes = strongAdIndexes
         }
         guard !adIndexes.isEmpty else { return nil }
 
@@ -2897,7 +3143,7 @@ enum HLSAdFilter {
         let totalDuration = segments.reduce(0) { $0 + $1.duration }
         func withinValve(_ indexes: Set<Int>) -> Bool {
             let removed = indexes.reduce(0) { $0 + segments[$1].duration }
-            return segments.count - indexes.count >= 8
+            return segments.count - indexes.count >= 5
                 && indexes.count * 10 <= segments.count * 3
                 && removed <= totalDuration * 0.25
         }
