@@ -63,6 +63,8 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
     private var stopped = false
     private var pageReady = false
     private var pendingLoad: (() -> Void)?
+    private var lastTerminateReload = Date.distantPast
+    private var terminateReloadCount = 0
 
     lazy var webView: WKWebView = {
         let config = WKWebViewConfiguration()
@@ -105,6 +107,12 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
     /// 不闪退/不白屏回首页（手机内存紧时常见）
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard !stopped, !lastURLString.isEmpty else { return }
+        // 防重建循环：短时间反复被杀时不再反复重载闪屏，最多续播 3 次
+        if Date().timeIntervalSince(lastTerminateReload) < 10 {
+            terminateReloadCount += 1
+            if terminateReloadCount > 3 { return }
+        } else { terminateReloadCount = 0 }
+        lastTerminateReload = Date()
         pageReady = false
         let resume = current > 5 ? current : lastResumeAt
         load(urlString: lastURLString, resumeAt: resume)
@@ -276,7 +284,7 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
         guard let body = message.body as? [String: Any],
               let type = body["type"] as? String else { return }
         DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
+            guard let self = self, !self.stopped else { return }
             if let current = body["current"] as? NSNumber, current.doubleValue.isFinite {
                 self.current = current.doubleValue
                 self.currentUpdatedAt = Date()
@@ -440,6 +448,13 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
         onProgress?(current, duration)
         onFailure = nil
         onEnded = nil
+        onBackRequest = nil
+        onLinesRequest = nil
+        onFullscreenRequest = nil
+        onEpisodesRequest = nil
+        lastURLString = ""
+        pageReady = false
+        danmakuGeneration += 1
         // 不只依赖 __stop：脚本中途出错时 __stop 可能不存在或先抛错，
         // 直接对 video 暂停/静音/清 src/退 PiP 兜底，保证返回即停声。
         // PiP 小窗开着时只 pause 不够，系统 PiP 会在后台继续出声，必须退回 inline。
@@ -448,6 +463,10 @@ final class PlayerController: NSObject, ObservableObject, WKScriptMessageHandler
            + "if(vv.webkitSetPresentationMode)vv.webkitSetPresentationMode('inline');"
            + "vv.removeAttribute('src');vv.load();}}catch(e){}"
            + "try{window.__stop&&window.__stop();}catch(e){}")
+        // 硬停：JS 是异步的，页面被移除后可能根本不执行，后退就会残声。
+        // 直接停加载并换空白页，媒体会话随页面销毁，声音必停。
+        webView.stopLoading()
+        webView.load(URLRequest(url: URL(string: "about:blank")!))
         isPlaying = false
         isLoading = false
         // 远程控制（锁屏/耳机）不能在退出后把已停的播放器重新拉起来
@@ -1591,7 +1610,8 @@ struct PlayPageView: View {
             NotificationCenter.default.post(name: Notification.Name("cattv.playerPresented"), object: true)
         }
         .onDisappear {
-            guard !fullscreen else { return }
+            // 全屏/选源弹窗呈现也会触发 onDisappear，那不是退出，不能停播/置 exited
+            guard !fullscreen, !showSourcePicker else { return }
             exited = true
             NotificationCenter.default.post(name: Notification.Name("cattv.playerPresented"), object: false)
             saveProgress()
@@ -2532,6 +2552,7 @@ struct PlayPageView: View {
 
     /// 一起看：观众跟随房主切到同一集（集名/集数定位，跨线路找）
     private func syncEpisode(named name: String) {
+        guard !exited else { return }
         for (gi, group) in groups.enumerated() {
             if let ei = locateEpisodeIndex(in: group, name: name) {
                 if gi == playingGroupIndex && ei == playingEpisodeIndex

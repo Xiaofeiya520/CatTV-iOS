@@ -2980,7 +2980,7 @@ struct LiveView: View {
         .task {
             if channels.isEmpty { await reload() }
         }
-        .onDisappear { controller.stop() }
+        .onDisappear { if !liveFullscreen && !showLiveSourcePicker { controller.stop() } }
     }
 
     /// 直播源选取：整行可点，当前源打勾，同名源显示域名区分
